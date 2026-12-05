@@ -1,0 +1,33 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "native-components",
+      "binaryDir": "${sourceDir}/../../build/native-components",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "native-components",
+      "configurePreset": "native-components"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "native-components",
+      "configurePreset": "native-components",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

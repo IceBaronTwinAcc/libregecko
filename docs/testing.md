@@ -1,0 +1,86 @@
+# Testing & Verification
+
+## Native-Width Component Tests
+
+Native-width component checks can be built separately without SDL or host audio:
+
+```sh
+cd tests/native
+cmake --preset native-components
+cmake --build --preset native-components
+ctest --preset native-components
+```
+
+These checks use test connectors and are not a native-width game build. They cover:
+
+- Native archive ownership, block initializer, scheduler, completion, link resolver, and release routines with odd-address buffers and the original N+1 recycle ring.
+- Packed parallax traversal, overflow behavior, script cursor preservation, and return lifetimes.
+- Intrusive list sentinels, terrain/object texture traversal, packed extra-image cache setup, and the actual texture rectangle allocator (discarding uploads through test connectors and verifying unchanged packed links and released sector ownership).
+- Deferred VRAM upload queue and uploader (deferred source edits, FIFO order, odd-address pixels, empty/edge rectangles, invalid bounds).
+- Palette adjustment (odd-address 16/256-color conversion and extreme adjustment inputs).
+- Object-introduction tracker (odd-address entries, signed coordinates, empty groups, invalid counts/indices, reference-verified horizontal/vertical scan behavior).
+- Positional sound request capture without producing audio.
+- In-memory music startup, wraparound, underrun, and EOF routines (also run on both desktop builds without opening an audio device).
+- Primary sprite submitter (multi-image cache links and list termination).
+- Desktop asset fixtures seeking beyond 2 GiB and back without creating large files.
+
+## Retail Resource & Terrain Fixtures (`gex_cdio_test`)
+
+Run `gex_cdio_test --retail` from your original retail asset directory (the directory containing `IDL/GEX000.IDL` and `LEV`):
+
+- Opens the IDL, loads the font atlas from `LEV/GEX001.LEV`, and resolves/releases the global object archive `LEV/GEX002.LEV`.
+- Opens the Graveyard archive read-only, checks its packed map link, and runs the recovered map-only loader and block scheduler on its 38 map blocks.
+- Runs the recovered level-section opener and terrain/object texture loaders against software VRAM, then runs the recovered map resolver and checks its tile and object tables (using the primary level record without touching the transition level record).
+- Exercises recovered texture/palette cache initialization, camera scroll apply/restore, terrain packet generation, priority-list linking, palette upload submission, and software rasterizer dispatch.
+- Verifies both draw buffers against the reference 320×240 offscreen terrain output at Graveyard camera `(0, 704)` (35 packets, 15,634 nonzero pixels).
+- Uses the Graveyard map's HUD animation group to run the recovered HUD init and draw callbacks on a fixture object and checks that HUD pixels reach the framebuffer.
+- Exercises literal and formatted text through the original font packet routine using native variadic formatting.
+
+Additional `gex_cdio_test` modes:
+
+- `--retail-window` — Presents the terrain sample in a native window.
+- `--retail /path/to/levels.bin /path/to/demo-levels.bin` — Exercises the original level directory selector and reads all three retail demo recordings through the recovered async read and completion routines (does not play back recordings or run the demo loop).
+- `--retail-selector` (with `GEX_LEVEL_SELECTOR` and `GEX_MENU_GRAPHICS` configured) — Renders the original selector and confirms a level choice without opening a desktop window.
+- `--retail-strings build/linux/strings.bin` — Checks original menu and demo prompt string catalog initialization on either platform.
+- `--retail-title build/linux/retail-strings.bin` (with `GEX_TITLE_DATA` and `GEX_VOICE_SITUATIONS` configured) — Uses fixture button objects to verify the original title controller binds retail labels and enters the hub when Start is selected.
+- `--retail-sfx build/linux/sound-sizes.bin` — Exercises the recovered sound bank loader, checks all 281 sample offsets, and releases the bank (no sound device needed).
+
+These modes do not run the level loop or full retail object dispatcher.
+
+## Sprite, Rectangle, and Object Fixtures
+
+- Separate fixtures check the sprite and solid rectangle kernels, including 768 reference cases from the original x86 routines (no original executable needed).
+- The object fixture runs the recovered intro tracker through immediate and camera-triggered introduction using test callbacks (not game objects), and checks retail bonus-level progress slots, camera scroll bounds, and the original CRT random sequence shared by object callbacks.
+
+## Input Fixture (`gex_input_test`)
+
+- Default mode checks recovered controller initialization, polling, and held/just-pressed game actions with both retail desktop bindings and a backend emitting actions without keyboard events.
+- `--window` exercises the native event path: hold Left and X together, release both, then close the window.
+- `--posted-close` exercises the game-initiated close path without keyboard input.
+- Linux does not provide a joystick backend yet. This fixture does not load a level or control a player.
+
+## Sound Fixture (`gex_sound_test`)
+
+With a native window and audio device, `gex_sound_test /path/to/sound-sizes.bin` exercises recovered preview and gameplay SFX, voice loading, music loop selection and refill, and a PCM write wrapping across the end of a buffer. It also checks that the worker can pause and resume music and shut down while paused. Run from the retail asset directory using the silent audio settings below.
+
+## Headless Retail Boot Fixture (`gex_boot_test`)
+
+`gex_boot_test` takes the same four startup extract arguments as `gex_desktop` and uses a headless frame sink to select Start through the action interface. It requires:
+
+- Twelve presented hub frames with an active retail player
+- Nonblack hub pixels
+- Observed voice and music playback
+- No open asset handles after shutdown
+
+The boot fixture covers audio in a running level, but does not establish full-game parity (and the retail terrain check covers the sampled terrain view, not general renderer parity or a full game frame with objects and UI).
+
+### Silent / Headless Execution
+
+- **`NULL` backend:** Needs no audio configuration.
+- **SDL2:** Set `SDL_AUDIODRIVER=dummy` to discard sound without disabling playback.
+- **MinGW under Wine:** Use `Xvfb` and a disposable `WINEPREFIX`:
+  1. Set `ALSA_CONFIG_PATH` to the absolute path of `tests/alsa-null.conf`.
+  2. Set `PULSE_SERVER="unix:$WINEPREFIX/no-pulse"`.
+  3. Run `wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /t REG_SZ /d alsa /f` in that prefix before launching the tests.
+  These settings route DirectSound to a null PCM device without changing host audio settings.
+- **Disable sound worker:** Append `--silent` to `gex_boot_test` or set `GEX_BOOT_SILENT=1`.

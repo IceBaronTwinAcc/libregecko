@@ -1,0 +1,47 @@
+#include "gex/game/collision_api.h"
+#include "gex/game/player_api.h"
+#include "gex/game/input_api.h"
+#include "gex/game/level_api.h"
+#include "gex/game/globals.h"
+#include "gex/game/player.h"
+#include "gex/game/object.h"
+
+extern "C" {
+int player_has_overhead_collision(GXObject *);
+
+void InitPlayerDuckTongueLash(GXObject *);
+void InitPlayerDuck(GXObject *);
+
+void PlayerDuckUnspin(GXObject *player) {
+    int hasOverheadCollision = player_has_overhead_collision(player);
+    if (draw_character(gBlockAnims, reinterpret_cast<GXObject *>(player)) == 0) {
+        InitPlayerFall(reinterpret_cast<GXObject *>(player));
+        return;
+    }
+    if (reinterpret_cast<unsigned char *>(&gInputControllers)[0x13] != 0 &&
+        reinterpret_cast<unsigned char *>(&gInputControllers)[0x15] == 0) {
+        InitPlayerDuckTongueLash(player);
+        return;
+    }
+    if (hasOverheadCollision == 0 && reinterpret_cast<unsigned char *>(&gInputControllers)[0x14] != 0 &&
+        reinterpret_cast<unsigned char *>(&gInputControllers)[0x15] == 0) {
+        InitPlayerStandJumpStart(player);
+        return;
+    }
+    gPlayerPlayerSideCrawlAttacksStateFlag = 1;
+    PlayerBreakSomething(player);
+    int v = player->gob_work0 + 0x8000;
+    player->gob_work0 = v;
+    if (v >= 0x10000) {
+        player->gob_work0 = v - 0x10000;
+        int frame = player->gob_currentFrameIndex + 1;
+        player->gob_currentFrameIndex = frame;
+        if (frame > 5) {
+            InitPlayerDuck(player);
+            return;
+        }
+    }
+    player_update_horizontal_motion(reinterpret_cast<GXObject *>(player));
+    player_check_horizontal_tile_collision(gBlockAnims, reinterpret_cast<GXObject *>(player));
+}
+}

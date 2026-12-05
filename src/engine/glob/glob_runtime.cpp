@@ -1,0 +1,215 @@
+#include "gex/engine/glob_runtime.h"
+#include "gex/engine/block_requests.h"
+#include "gex/engine/fixed_arithmetic.h"
+#include "gex/engine/glob_scripts.h"
+#include "gex/platform/timer.h"
+#include "gex/platform/fs.h"
+
+#include <cstdlib>
+#include <new>
+
+extern "C" {
+void assert_fail(const char *, ...);
+void gob_resolve_extra_texture_materials(unsigned char *);
+}
+
+namespace {
+enum class Kind { glob, frame, extra, frame_links, array };
+struct Allocation {
+    Allocation *next;
+    unsigned char **sectors;
+    const unsigned char *asset;
+    Kind kind;
+    void *data;
+    void (*destroy)(void *);
+};
+Allocation *allocations;
+
+[[noreturn]] void invalid(const char *message) {
+    assert_fail("%s", message);
+    gex_debug_break();
+    std::abort();
+}
+
+template <class T> void destroy(void *data) {
+    delete[] static_cast<T *>(data);
+}
+
+template <class T> T *allocate(unsigned char **sectors, const unsigned char *asset, Kind kind, size_t count = 1) {
+    auto *data = new (std::nothrow) T[count]{};
+    if (!data)
+        invalid("GLOB runtime allocation failed");
+    auto *owner = new (std::nothrow) Allocation{allocations, sectors, asset, kind, data, destroy<T>};
+    if (!owner) {
+        delete[] data;
+        invalid("GLOB runtime ownership allocation failed");
+    }
+    allocations = owner;
+    return data;
+}
+
+template <class T> T *existing(unsigned char **sectors, const unsigned char *asset, Kind kind) {
+    for (auto *owner = allocations; owner; owner = owner->next)
+        if (owner->sectors == sectors && owner->asset == asset && owner->kind == kind)
+            return static_cast<T *>(owner->data);
+    return nullptr;
+}
+
+unsigned char *reference(unsigned char **sectors, const unsigned char *field) {
+    const auto link = gex::archive_word(field);
+    return link ? LINK_RESOLVE(sectors, link) : nullptr;
+}
+
+size_t list_length(const unsigned char *list) {
+    if (!list)
+        return 0;
+    size_t count = 0;
+    while (gex::archive_word(list + count * 4) & 1u) {
+        if (++count >= gex::retail_block_bytes / 4)
+            invalid("Unterminated GLOB link list");
+    }
+    return count;
+}
+
+GlobExtra *extra(unsigned char **sectors, const unsigned char *asset) {
+    if (auto *result = existing<GlobExtra>(sectors, asset, Kind::extra))
+        return result;
+    auto *result = allocate<GlobExtra>(sectors, asset, Kind::extra);
+    result->offset = gex::archive_word(asset);
+    result->flags = gex::archive_word(asset + 4);
+    result->image = reference(sectors, asset + 8);
+    result->palette = reference(sectors, asset + 12);
+    if (result->palette)
+        result->palette += 4;
+    result->color = gex::archive_word(asset + 16);
+    if (result->image)
+        gob_resolve_extra_texture_materials(result->image);
+    return result;
+}
+
+GXObFrame *frame(unsigned char **sectors, const unsigned char *asset) {
+    if (auto *result = existing<GXObFrame>(sectors, asset, Kind::frame))
+        return result;
+    auto *result = allocate<GXObFrame>(sectors, asset, Kind::frame);
+    result->flags = gex::archive_word(asset);
+    result->word4 = gex::archive_word(asset + 4);
+    result->word8 = gex::archive_word(asset + 8);
+    result->word12 = gex::archive_word(asset + 12);
+    result->data = reference(sectors, asset + 16);
+    const auto *links = reference(sectors, asset + 20);
+    if (links) {
+        auto *runtime = existing<GlobFrameLinks>(sectors, links, Kind::frame_links);
+        if (!runtime) {
+            runtime = allocate<GlobFrameLinks>(sectors, links, Kind::frame_links);
+            runtime->last = gex::signed_word_value(gex::archive_word(links));
+            const auto *entries = reference(sectors, links + 4);
+            if (entries) {
+                if (runtime->last >= static_cast<int32_t>(gex::retail_block_bytes / 4))
+                    invalid("Invalid GLOB frame link count");
+                const size_t count = runtime->last < 0 ? 0 : static_cast<size_t>(runtime->last) + 1;
+                runtime->frames = allocate<unsigned char *>(sectors, nullptr, Kind::array, count + 1);
+                for (size_t i = 0; i < count; ++i)
+                    runtime->frames[i] = reference(sectors, entries + i * 4);
+            }
+        }
+        result->frames = runtime;
+    }
+    const auto *parts = reference(sectors, asset + 24);
+    if (parts) {
+        const auto count = list_length(parts);
+        result->extras = allocate<GlobExtra *>(sectors, nullptr, Kind::array, count + 1);
+        for (size_t i = 0; i < count; ++i)
+            result->extras[i] = extra(sectors, reference(sectors, parts + i * 4));
+    }
+    if (result->flags & 1u)
+        result->hotspot_a = reference(sectors, asset + 28);
+    if (result->flags & 2u)
+        result->hotspot_b = reference(sectors, asset + 32);
+    return result;
+}
+} // namespace
+
+Glob *gex::build_glob(unsigned char **sectors, const unsigned char *asset) {
+    if (auto *result = existing<Glob>(sectors, asset, Kind::glob))
+        return result;
+    auto *result = allocate<Glob>(sectors, asset, Kind::glob);
+    result->asset = asset;
+    result->sectors = sectors;
+    result->gxlob_version = archive_word(asset + 8);
+    result->gxlob_numAnims = signed_word_value(archive_word(asset + 12));
+    const auto *groups = reference(sectors, asset);
+    result->group_count = list_length(groups);
+    result->gxlob_anims = allocate<GXObFrame **>(sectors, nullptr, Kind::array, result->group_count + 1);
+    result->frame_counts = allocate<size_t>(sectors, nullptr, Kind::array, result->group_count);
+    for (size_t group = 0; group < result->group_count; ++group) {
+        const auto *entries = reference(sectors, groups + group * 4);
+        const auto count = list_length(entries);
+        auto **frames = allocate<GXObFrame *>(sectors, nullptr, Kind::array, count + 1);
+        result->frame_counts[group] = count + 1;
+        result->gxlob_anims[group] = frames;
+        for (size_t i = 0; i < count; ++i)
+            frames[i] = frame(sectors, reference(sectors, entries + i * 4));
+    }
+    const auto *scripts = reference(sectors, asset + 4);
+    if (scripts) {
+        const auto count = list_length(scripts);
+        result->gxlob_scripts = allocate<unsigned char *>(sectors, nullptr, Kind::array, count + 1);
+        for (size_t i = 0; i < count; ++i)
+            result->gxlob_scripts[i] = reference(sectors, scripts + i * 4);
+    }
+    if (result->gxlob_version) {
+        const auto *counts = reference(sectors, asset + 16);
+        if (result->group_count && !counts)
+            invalid("Missing GLOB frame counts");
+        result->gxlob_numFrames = allocate<int32_t>(sectors, nullptr, Kind::array, result->group_count);
+        for (size_t i = 0; i < result->group_count; ++i)
+            result->gxlob_numFrames[i] = signed_word_value(archive_word(counts + i * 4));
+    }
+    return result;
+}
+
+Glob *gex::find_glob(const void *address) {
+    for (auto *owner = allocations; owner; owner = owner->next)
+        if (owner->kind == Kind::glob && (owner->asset == address || owner->data == address))
+            return static_cast<Glob *>(owner->data);
+    return nullptr;
+}
+
+GXObFrame *gex::glob_frame(Glob *glob, int32_t group, int32_t index) {
+    if (!glob || group < 0 || static_cast<size_t>(group) >= glob->group_count)
+        invalid("Invalid GLOB animation group");
+    if (index < 0 || static_cast<size_t>(index) >= glob->frame_counts[group])
+        invalid("Invalid GLOB animation frame");
+    return glob->gxlob_anims[group][index];
+}
+
+void gex::release_glob_runtime(unsigned char **sectors) {
+    auto **link = &allocations;
+    while (*link) {
+        auto *owner = *link;
+        if (owner->sectors != sectors) {
+            link = &owner->next;
+            continue;
+        }
+        *link = owner->next;
+        owner->destroy(owner->data);
+        delete owner;
+    }
+}
+
+unsigned char *gex::first_glob_script_set(const void *address) {
+    if (!address)
+        return nullptr;
+    if (const auto *glob = find_glob(address))
+        return glob->gxlob_scripts ? glob->gxlob_scripts[0] : nullptr;
+    auto **sectors = find_sector_table(address);
+    if (!sectors) {
+        gex_cdio_debug("GLOB script lookup outside a loaded archive\n");
+        return nullptr;
+    }
+    const auto link = archive_word(static_cast<const unsigned char *>(address) + 4);
+    if (!link)
+        return nullptr;
+    const auto *entry = LINK_RESOLVE(sectors, link);
+    return (archive_word(entry) & 1u) ? reference(sectors, entry) : nullptr;
+}

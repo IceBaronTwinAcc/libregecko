@@ -1,0 +1,209 @@
+#include "gex/platform/video.h"
+#include "gex/platform/input.h"
+#include "gex/platform/video.h"
+#include "gex/game/input_api.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+
+extern "C" {
+void GXINP_InitPads();
+void GXINP_ReadPads();
+void input_save_bindings_and_set_defaults();
+void input_restore_saved_bindings();
+unsigned int read_controller_state(int);
+void PostMessageCloseWindow();
+extern unsigned char gInputCharacterCode;
+extern unsigned char gInputActionButtonBindings[15];
+extern int gInputSecondaryButtonState;
+extern int gInputActionBits;
+extern int gInputMovementFrozen;
+extern volatile int gGameMainLoopState;
+}
+
+namespace {
+
+class FixtureWindow final : public gex::VideoWindow {
+  public:
+    bool present(gex::FrameView) override {
+        return true;
+    }
+    bool pump() override {
+        return open;
+    }
+
+    bool open = true;
+};
+
+bool check(unsigned buttons, unsigned char character = 0, int controller = 0) {
+    const auto actual = read_controller_state(controller);
+    if (actual == buttons && gInputCharacterCode == character)
+        return true;
+    std::fprintf(stderr, "controller %d: buttons %08x (expected %08x), key %02x (expected %02x)\n", controller, actual,
+                 buttons, unsigned(gInputCharacterCode), unsigned(character));
+    return false;
+}
+
+bool test_input() {
+    FixtureWindow window;
+    gex::bind_video_window(&window);
+    GXINP_InitPads();
+    auto &keys = window.keyboard();
+    keys.focus(true);
+    keys.key(0x25, true);
+    keys.key('X', true);
+    keys.character('x');
+    bool ok = check(0x04000001, 'x');
+    ok = check(0x04000001) && ok;
+    ok = check(0, 0, 1) && ok;
+    gInputMovementFrozen = 1;
+    ok = check(0) && ok;
+    gInputMovementFrozen = 0;
+    keys.key('X', false);
+    ok = check(1) && ok;
+    keys.focus(false);
+    keys.focus(true);
+    ok = check(0) && ok;
+    keys.key(0x27, true);
+    ok = check(2, 0x27) && ok;
+    ok = check(2) && ok;
+    window.open = false;
+    ok = check(0) && ok;
+    gex::bind_video_window(nullptr);
+    if (gGameMainLoopState != 2) {
+        std::fputs("window closure did not request original game shutdown\n", stderr);
+        return false;
+    }
+    return ok;
+}
+
+bool test_actions() {
+    class ActionWindow final : public gex::VideoWindow {
+      public:
+        bool present(gex::FrameView) override {
+            return true;
+        }
+        bool pump() override {
+            return true;
+        }
+        gex::InputFrame read_actions(bool) override {
+            return frame;
+        }
+        gex::InputFrame frame{};
+    } window;
+    gex::bind_video_window(&window);
+    GXINP_InitPads();
+    window.frame.primary = gex::action(gex::Action::Left) | gex::action(gex::Action::Jump);
+    GXINP_ReadPads();
+    auto *input = reinterpret_cast<unsigned char *>(&gInputControllers);
+    const bool first = input[0] == 1 && input[0x05] == 1 && input[0x0F] == 1 &&
+                       input[0x14] == 1 && *reinterpret_cast<int *>(input + 0x20) == 7 &&
+                       gInputSecondaryButtonState == 1 && gInputActionBits == 0x04000001;
+    GXINP_ReadPads();
+    const bool held = input[0] == 1 && input[0x05] == 1 && !input[0x0F] && !input[0x14];
+    window.frame.primary = 0;
+    GXINP_ReadPads();
+    const bool released = !input[0] && !input[0x05] && !*reinterpret_cast<int *>(input + 0x20) &&
+                          !gInputSecondaryButtonState && !gInputActionBits;
+    window.frame.primary = gex::action(gex::Action::Left);
+    window.frame.secondary = gex::action(gex::Action::Right);
+    window.frame.direction = gex::MenuDirection::Down;
+    window.frame.character = 'x';
+    gInputMovementFrozen = 1;
+    const bool frozen = check(2, 'x');
+    window.frame.character = 0;
+    const bool menu_direction = check(2, 0x28);
+    gInputMovementFrozen = 0;
+    window.frame.focused = false;
+    const bool unfocused = check(0);
+    gex::bind_video_window(nullptr);
+    if (first && held && released && frozen && menu_direction && unfocused)
+        return true;
+    std::fputs("recovered pad actions did not preserve gameplay aliases or edge state\n", stderr);
+    return false;
+}
+
+bool test_menu_bindings() {
+    const unsigned char expected_defaults[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+    constexpr int configurable[]{4, 5, 6, 8, 9, 12, 13, 14};
+    unsigned char remapped[15];
+    std::memcpy(remapped, expected_defaults, sizeof(remapped));
+    for (int action : configurable)
+        remapped[action] = static_cast<unsigned char>(18 - action);
+    std::memcpy(gInputActionButtonBindings, remapped, sizeof(remapped));
+    input_save_bindings_and_set_defaults();
+    const bool reset = std::memcmp(gInputActionButtonBindings, expected_defaults, sizeof(remapped)) == 0;
+    input_restore_saved_bindings();
+    const bool restored = std::memcmp(gInputActionButtonBindings, remapped, sizeof(remapped)) == 0;
+    std::memcpy(gInputActionButtonBindings, expected_defaults, sizeof(remapped));
+    if (!reset || !restored)
+        std::fputs("recovered menu did not restore custom controller bindings\n", stderr);
+    return reset && restored;
+}
+
+bool test_window() {
+    auto window = gex::VideoWindow::create();
+    if (!window)
+        return false;
+    gex::bind_video_window(window.get());
+    GXINP_InitPads();
+    const unsigned states[]{0x04000001, 0};
+    unsigned phase = 0;
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + seconds(15);
+    while (steady_clock::now() < deadline) {
+        GXINP_ReadPads();
+        const auto buttons = static_cast<unsigned>(gInputActionBits);
+        if (gGameMainLoopState == 2)
+            break;
+        if (phase < 2 && buttons == states[phase]) {
+            std::puts(phase++ == 0 ? "pressed" : "released");
+            std::fflush(stdout);
+        }
+        std::this_thread::sleep_for(milliseconds(10));
+    }
+    gex::bind_video_window(nullptr);
+    if (phase == 2 && gGameMainLoopState == 2)
+        return true;
+    std::fprintf(stderr, "native input did not complete press/release/close (phase %u)\n", phase);
+    return false;
+}
+
+bool test_posted_close() {
+    auto window = gex::VideoWindow::create();
+    if (!window)
+        return false;
+    gex::bind_video_window(window.get());
+    GXINP_InitPads();
+    PostMessageCloseWindow();
+    const bool deferred = gGameMainLoopState != 2;
+    GXINP_ReadPads();
+    gex::bind_video_window(nullptr);
+    if (deferred && gGameMainLoopState == 2)
+        return true;
+    std::fputs("game-initiated close did not reach the original shutdown flag on the next poll\n", stderr);
+    return false;
+}
+
+bool test_unavailable_intro_video() {
+    volatile int32_t completion = 0;
+    if (!gex_queue_intro_video("fixture.avi", &completion) && completion == 0)
+        return true;
+    std::fputs("unsupported AVI request was queued or marked complete\n", stderr);
+    return false;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc == 1)
+        return test_menu_bindings() && test_actions() && test_input() && test_unavailable_intro_video() ? 0 : 1;
+    if (argc == 2 && std::strcmp(argv[1], "--window") == 0)
+        return test_window() ? 0 : 1;
+    if (argc == 2 && std::strcmp(argv[1], "--posted-close") == 0)
+        return test_posted_close() ? 0 : 1;
+    std::fputs("usage: gex_input_test [--window | --posted-close]\n", stderr);
+    return 2;
+}

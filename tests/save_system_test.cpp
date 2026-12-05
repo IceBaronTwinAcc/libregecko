@@ -1,0 +1,125 @@
+#include "gex/game/save.h"
+
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+
+extern "C" {
+extern int gCurrentLevelIndex;
+extern int gCurrentLevelId;
+extern unsigned char gLevelRemoteCollectionFlags[0x90];
+extern unsigned char gLevelRemoteDiscoveryFlags[0x90];
+extern unsigned char gRemotesGained[0x90];
+extern unsigned char gLevelStartDoorFlags[0x90];
+extern int gPlayerBonusRemoteCollectionMask;
+extern unsigned char gBonusLevelState[7];
+extern int gPlayerExtraLifeCount;
+extern int gPlayerMaxHitPoints;
+extern int gShowMapTutorials;
+extern int gTitleScreenCheatProcessed;
+extern char gRemoteObjectId[19];
+}
+
+int main() {
+    const auto save_path = std::filesystem::current_path() / "test_gex_save.bin";
+    std::error_code ec;
+    std::filesystem::remove(save_path, ec);
+
+#if defined(_WIN32)
+    _putenv_s("GEX_SAVE_PATH", save_path.string().c_str());
+#else
+    setenv("GEX_SAVE_PATH", save_path.string().c_str(), 1);
+#endif
+
+    /* Initial reload on missing file -> all 3 decks empty. */
+    assert(gex_save_reload() == 0);
+    for (int i = 0; i < GEX_SAVE_SLOT_COUNT; ++i) {
+        GexSaveSlotSummary s{};
+        assert(gex_save_get_slot_summary(i, &s) == 1);
+        assert(s.occupied == 0);
+        assert(s.levels_cleared == 0);
+    }
+
+    /* Populate globals and commit into Deck 1 (slot 0). */
+    gTitleScreenCheatProcessed = 0;
+    gCurrentLevelIndex = 0x33;
+    gCurrentLevelId = 0x12;
+    std::memset(gLevelRemoteCollectionFlags, 0, sizeof(gLevelRemoteCollectionFlags));
+    std::memset(gLevelRemoteDiscoveryFlags, 0, sizeof(gLevelRemoteDiscoveryFlags));
+    std::memset(gRemotesGained, 0, sizeof(gRemotesGained));
+    std::memset(gLevelStartDoorFlags, 0, sizeof(gLevelStartDoorFlags));
+    gLevelRemoteCollectionFlags[static_cast<unsigned char>(gRemoteObjectId[0])] = 3;
+    gLevelRemoteCollectionFlags[static_cast<unsigned char>(gRemoteObjectId[1])] = 3;
+    gLevelRemoteCollectionFlags[static_cast<unsigned char>(gRemoteObjectId[2])] = 2;
+    gLevelRemoteDiscoveryFlags[static_cast<unsigned char>(gRemoteObjectId[0])] = 2;
+    gLevelStartDoorFlags[10] = 1;
+    gPlayerBonusRemoteCollectionMask = 0x15;
+    gBonusLevelState[2] = 7;
+    gPlayerExtraLifeCount = 9;
+    gPlayerMaxHitPoints = 5;
+    gShowMapTutorials = 0;
+
+    assert(gex_save_commit_slot(0) == 1);
+    assert(gex_save_get_active_slot() == 0);
+
+    /* Reload from disk and verify Deck 1 summary + full field restore. */
+    assert(gex_save_reload() == 1);
+    GexSaveSlotSummary s0{};
+    assert(gex_save_get_slot_summary(0, &s0) == 1);
+    assert(s0.occupied == 1);
+    assert(s0.levels_cleared == 3);
+    assert(s0.extra_lives == 9);
+    assert(s0.max_hit_points == 5);
+
+    /* Clobber globals, then restore Deck 1. */
+    gCurrentLevelIndex = 0;
+    gPlayerExtraLifeCount = 1;
+    gPlayerMaxHitPoints = 1;
+    gPlayerBonusRemoteCollectionMask = 0;
+    std::memset(gLevelRemoteCollectionFlags, 0, sizeof(gLevelRemoteCollectionFlags));
+
+    assert(gex_save_load_slot(0) == 1);
+    assert(gCurrentLevelIndex == 0x33);
+    assert(gCurrentLevelId == 0x12);
+    assert(gLevelRemoteCollectionFlags[static_cast<unsigned char>(gRemoteObjectId[0])] == 3);
+    assert(gLevelRemoteCollectionFlags[static_cast<unsigned char>(gRemoteObjectId[2])] == 2);
+    assert(gLevelRemoteDiscoveryFlags[static_cast<unsigned char>(gRemoteObjectId[0])] == 2);
+    assert(gLevelStartDoorFlags[10] == 1);
+    assert(gPlayerBonusRemoteCollectionMask == 0x15);
+    assert(gBonusLevelState[2] == 7);
+    assert(gPlayerExtraLifeCount == 9);
+    assert(gPlayerMaxHitPoints == 5);
+    assert(gShowMapTutorials == 0);
+
+    /* Copy Deck 1 -> Deck 2 and erase Deck 1. */
+    assert(gex_save_copy_slot(0, 1) == 1);
+    assert(gex_save_erase_slot(0) == 1);
+    assert(gex_save_reload() == 1);
+
+    GexSaveSlotSummary s1{};
+    assert(gex_save_get_slot_summary(0, &s0) == 1 && s0.occupied == 0);
+    assert(gex_save_get_slot_summary(1, &s1) == 1 && s1.occupied == 1 && s1.levels_cleared == 3);
+
+    /* Password mode (active_slot == -1) must NOT overwrite any deck on commit_active. */
+    gex_save_set_active_slot(-1);
+    assert(gex_save_commit_active() == 0);
+
+    /* Corrupt one byte in the save file and verify CRC rejects it cleanly. */
+    {
+        std::FILE *fp = std::fopen(save_path.string().c_str(), "r+b");
+        assert(fp != nullptr);
+        std::fseek(fp, 32, SEEK_SET);
+        int b = std::fgetc(fp);
+        std::fseek(fp, 32, SEEK_SET);
+        std::fputc(b ^ 0xFF, fp);
+        std::fclose(fp);
+    }
+    assert(gex_save_reload() == 0);
+    assert(gex_save_get_slot_summary(1, &s1) == 1 && s1.occupied == 0);
+
+    std::filesystem::remove(save_path, ec);
+    std::puts("save_system_test: OK");
+    return 0;
+}

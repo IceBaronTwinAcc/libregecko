@@ -1,0 +1,90 @@
+cmake_minimum_required(VERSION 3.20)
+project(gex_native_component_tests LANGUAGES CXX)
+
+get_filename_component(port "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+
+add_executable(native-script-callbacks "${port}/tests/script_native.cpp"
+    "${port}/src/engine/script/script_native.cpp"
+    "${port}/src/engine/script/script_set_frame_group.cpp" "${port}/src/engine/script/script_set_frame_index.cpp"
+    "${port}/src/engine/script/script_clear_mid_point.cpp"
+    "${port}/src/engine/script/script_add_work_field.cpp" "${port}/src/engine/script/script_sub_work_field.cpp"
+    "${port}/src/engine/script/script_get_level_status.cpp"
+    "${port}/src/engine/script/script_mod_work_field.cpp" "${port}/src/engine/script/script_draw_object.cpp"
+    "${port}/src/engine/script/event_extract_short.cpp")
+target_compile_definitions(native-script-callbacks PRIVATE GEX_NATIVE_SCRIPT_PROBE)
+
+add_executable(native-runtime "${port}/tests/native_runtime.cpp"
+    "${port}/tests/native_blocks.cpp"
+    "${port}/src/engine/archive/bloc_init_table.cpp" "${port}/src/engine/archive/bloc_loaded.cpp"
+    "${port}/src/engine/archive/bloc_block_loader.cpp" "${port}/src/engine/archive/bloc_free_blocks.cpp"
+    "${port}/tests/glob_extras.cpp" "${port}/src/game/objects/gob_extra_resolve.cpp"
+    "${port}/src/engine/render/rm_extra_resolve.cpp"
+    "${port}/tests/native_textures.cpp"
+    "${port}/tests/native_cache_release.cpp" "${port}/src/engine/render/image_cache_release_draw_entry.cpp"
+    "${port}/src/engine/render/image_cache_clear_linked_entry.cpp"
+    "${port}/tests/native_cache_owners.cpp"
+    "${port}/src/engine/render/draw_cache_init.cpp" "${port}/src/engine/render/draw_cache_clear.cpp"
+    "${port}/src/engine/render/image_cache_evict_overlapping_slots.cpp"
+    "${port}/src/engine/render/image_cache_allocate_texture_rectangle.cpp"
+    "${port}/src/engine/render/image_cache_get_single_record.cpp" "${port}/src/engine/render/image_cache_get_record_chain.cpp"
+    "${port}/src/engine/render/tile_cache_get_palette_slot.cpp" "${port}/src/engine/render/image_cache_queue_tile_draw_record.cpp"
+    "${port}/src/engine/render/img_unpack.cpp" "${port}/src/engine/render/graphics_pack_clut_id.cpp"
+    "${port}/src/engine/render/rm_load_textures.cpp" "${port}/src/game/objects/gob_load_textures.cpp"
+    "${port}/src/engine/archive/archive_storage.cpp" "${port}/src/engine/glob/glob_runtime.cpp" "${port}/src/engine/script/script_images.cpp"
+    "${port}/src/engine/script/script_returns.cpp"
+    "${port}/src/game/level/par_draw_parallax.cpp" "${port}/src/engine/archive/link_resolve.cpp")
+target_sources(native-runtime PRIVATE
+    "${port}/src/engine/math/lst_insert_before.cpp"
+    "${port}/src/engine/math/lst_insert_after.cpp"
+    "${port}/src/engine/math/lst_remove.cpp"
+    "${port}/src/engine/math/lst_add_tail.cpp"
+    "${port}/src/engine/math/lst_rem_tail.cpp"
+    "${port}/src/engine/math/lst_init.cpp")
+target_compile_definitions(native-runtime PRIVATE GEX_NATIVE_RUNTIME_PROBE)
+
+add_executable(native-vram "${port}/tests/native_vram.cpp"
+    "${port}/src/engine/render/vram_uploads.cpp"
+    "${port}/src/engine/render/software/graphics_upload_vram_rectangle.cpp"
+    "${port}/src/platform/renderer.cpp"
+    "${port}/src/game/core/game_pause.cpp")
+target_compile_definitions(native-vram PRIVATE GEX_RENDERER_SOFTWARE=1)
+
+add_executable(native-sprites "${port}/tests/native_sprites.cpp" "${port}/src/engine/render/graphics_queue_sprite_draw_packets.cpp")
+add_executable(native-script-math "${port}/tests/native_script_math.cpp")
+add_executable(native-intros "${port}/tests/native_intros.cpp"
+    "${port}/src/engine/glob/obi_initialize_object_intro_tracker.cpp" "${port}/src/engine/glob/obi_new_object_intro_tracker.cpp"
+    "${port}/src/engine/glob/obi_introduce_all_immediate.cpp" "${port}/src/engine/glob/obi_introduce_objects.cpp")
+add_executable(native-spatial-sound "${port}/tests/native_spatial_sound.cpp"
+    "${port}/src/engine/audio/snd_play_ob_sound.cpp")
+add_executable(native-music "${port}/tests/native_music.cpp" "${port}/src/engine/audio/sound_storage.cpp"
+    "${port}/src/engine/audio/music_copy_stream_to_playback_buffer.cpp" "${port}/src/engine/audio/sound_thread_close_music.cpp"
+    "${port}/src/engine/audio/music_refill_stream_buffer.cpp" "${port}/src/engine/audio/music_clear_playback_buffer.cpp"
+    "${port}/src/engine/audio/music_create_playback_buffer.cpp" "${port}/src/engine/audio/sound_thread_open_music.cpp")
+
+add_executable(native-archive "${port}/tests/native_archive.cpp"
+    "${port}/src/engine/archive/file_open.cpp" "${port}/src/engine/archive/file_read_maybe_from_idl.cpp")
+
+add_executable(native-palettes "${port}/tests/native_palettes.cpp"
+    "${port}/src/engine/render/adjust_plut.cpp" "${port}/src/engine/render/color_convert_rgb_to_hsv.cpp"
+    "${port}/src/engine/render/color_convert_hsv_to_rgb.cpp")
+
+add_executable(native-globs "${port}/tests/native_globs.cpp" "${port}/src/engine/glob/glob_runtime.cpp"
+    "${port}/src/engine/archive/archive_storage.cpp" "${port}/src/engine/script/script_images.cpp" "${port}/src/engine/archive/link_resolve.cpp"
+    "${port}/src/game/objects/gob_resolve_load_object.cpp" "${port}/src/engine/render/background_draw_visible_parts.cpp")
+
+foreach(target native-script-callbacks native-runtime native-vram native-sprites native-archive native-palettes native-globs native-script-math native-intros native-spatial-sound native-music)
+    target_include_directories(${target} PRIVATE "${port}/include")
+    target_compile_features(${target} PRIVATE cxx_std_14)
+endforeach()
+enable_testing()
+add_test(NAME native-script-callbacks COMMAND native-script-callbacks)
+add_test(NAME native-runtime COMMAND native-runtime)
+add_test(NAME native-vram COMMAND native-vram)
+add_test(NAME native-sprites COMMAND native-sprites)
+add_test(NAME native-archive COMMAND native-archive)
+add_test(NAME native-palettes COMMAND native-palettes)
+add_test(NAME native-globs COMMAND native-globs)
+add_test(NAME native-script-math COMMAND native-script-math)
+add_test(NAME native-intros COMMAND native-intros)
+add_test(NAME native-spatial-sound COMMAND native-spatial-sound)
+add_test(NAME native-music COMMAND native-music)

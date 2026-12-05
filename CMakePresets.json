@@ -1,0 +1,143 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "retail-data",
+      "hidden": true,
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "GEX_COLLISION_EFFECTS": "${sourceDir}/build/linux/collision-effects.bin",
+        "GEX_CORNER_MOTION": "${sourceDir}/build/linux/retail-corner-motion.bin",
+        "GEX_ENCOUNTER_MOTION": "${sourceDir}/build/linux/encounter-motion.bin",
+        "GEX_HUB_TV": "${sourceDir}/build/linux/retail-hub-tv.bin",
+        "GEX_LEVEL_SELECTOR": "${sourceDir}/build/linux/retail-level-selector.bin",
+        "GEX_MENU_GRAPHICS": "${sourceDir}/build/linux/retail-menu-graphics.bin",
+        "GEX_OBJECT_DEFINITIONS": "${sourceDir}/build/linux/retail-object-definitions.bin",
+        "GEX_OBJECT_EFFECTS": "${sourceDir}/build/linux/object-effects.bin",
+        "GEX_OBJECT_PALETTES": "${sourceDir}/build/linux/object-palettes.bin",
+        "GEX_OBJECT_RUNTIME": "${sourceDir}/build/linux/object-runtime.bin",
+        "GEX_PLAYER_EFFECTS": "${sourceDir}/build/linux/retail-player-effects-full.bin",
+        "GEX_PLAYER_MOTION": "${sourceDir}/build/linux/player-motion.bin",
+        "GEX_PLAYER_STATES": "${sourceDir}/build/linux/retail-player-states.bin",
+        "GEX_RESULTS_UI": "${sourceDir}/build/linux/retail-results-ui.bin",
+        "GEX_SCRIPT_ROUTINES": "${sourceDir}/build/linux/script-routines.bin",
+        "GEX_SCRIPT_TABLES": "${sourceDir}/build/linux/retail-script-tables.bin",
+        "GEX_STATE_NAMES": "${sourceDir}/build/linux/retail-state-names.bin",
+        "GEX_TILE_ATTRIBUTES": "${sourceDir}/build/linux/retail-tile-attributes.bin",
+        "GEX_TITLE_DATA": "${sourceDir}/build/linux/retail-title-data.bin",
+        "GEX_VOICE_SITUATIONS": "${sourceDir}/build/linux/retail-voice-situations.bin"
+      }
+    },
+    {
+      "name": "linux-native",
+      "inherits": "retail-data",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-native",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+        "CMAKE_CXX_FLAGS": "-fsanitize=alignment"
+      }
+    },
+    {
+      "name": "linux-null",
+      "inherits": "retail-data",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-null",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+        "CMAKE_CXX_FLAGS": "-fsanitize=alignment",
+        "GEX_PLATFORM_BACKEND": "NULL"
+      }
+    },
+    {
+      "name": "linux-alignment",
+      "inherits": "retail-data",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-alignment",
+      "toolchainFile": "${sourceDir}/cmake/linux-x86.cmake",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-m32 -fsanitize=alignment"
+      }
+    },
+    {
+      "name": "mingw",
+      "inherits": "retail-data",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/mingw",
+      "toolchainFile": "${sourceDir}/cmake/mingw-x86.cmake",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": ""
+      }
+    },
+    {
+      "name": "dreamcast",
+      "inherits": "retail-data",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/dreamcast",
+      "toolchainFile": "/opt/toolchains/dc/kos/utils/cmake/kallistios.toolchain.cmake",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "CMAKE_BUILD_TYPE": "Release",
+        "GEX_PLATFORM_BACKEND": "DREAMCAST",
+        "GEX_RENDERER_BACKEND": "CUSTOM"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-native",
+      "configurePreset": "linux-native"
+    },
+    {
+      "name": "linux-null",
+      "configurePreset": "linux-null"
+    },
+    {
+      "name": "linux-alignment",
+      "configurePreset": "linux-alignment"
+    },
+    {
+      "name": "mingw",
+      "configurePreset": "mingw"
+    },
+    {
+      "name": "dreamcast",
+      "configurePreset": "dreamcast"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-native",
+      "configurePreset": "linux-native",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-null",
+      "configurePreset": "linux-null",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-alignment",
+      "configurePreset": "linux-alignment",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "mingw",
+      "configurePreset": "mingw",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
