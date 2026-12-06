@@ -62,6 +62,18 @@ class VideoWindow {
     virtual void *native_handle() const {
         return nullptr;
     }
+    virtual void set_output_mode(int mode) {
+        (void)mode;
+    }
+    virtual void set_aspect_ratio(int mode) {
+        (void)mode;
+    }
+    virtual void set_scaling_filter(int filter) {
+        (void)filter;
+    }
+    virtual void set_vsync(int enabled) {
+        (void)enabled;
+    }
 
     Keyboard &keyboard() {
         return keys;
@@ -99,4 +111,5 @@ void gex_cancel_intro_video();
 int gex_present_frame(const std::uint16_t *pixels);
 int gex_present_frame_sized(const std::uint16_t *pixels, int width);
 bool gex_present_rgb32_frame(const std::uint32_t *pixels, int width, int height);
+void gex_video_apply_settings(int output_mode, int aspect_ratio, int scaling_filter, int vsync);
 }

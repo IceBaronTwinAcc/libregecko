@@ -88,6 +88,10 @@ void graphics_operation_secondary(GXObject *object) {
         return;
     screenOriginX = object->gob_xpos - gLevelM1PlayLevelStateFlag + (gRenderCameraOffsetX << 16);
     screenOriginY = object->gob_ypos - gLevelM1PlayLevelStateFlagSlot3;
+    // Snap scaled-sprite origins to whole pixels so sub-pixel motion (e.g. wavy menu text)
+    // cannot flip (screenBottom - screenTop) or (screenRight - screenLeft) by +/-1 px.
+    screenOriginX = static_cast<int>(static_cast<unsigned>(screenOriginX + 0x8000) & ~0xffffu);
+    screenOriginY = static_cast<int>(static_cast<unsigned>(screenOriginY + 0x8000) & ~0xffffu);
     tileOverride = static_cast<struct_select_tile_ptr *>(object->plut());
     if (((object->gob_flags2 & 0x1000000U) == 0) && (object->gob_lastDrawFrame - gGameFrameCounter == -1)) {
         fixedPointResult = object->gob_xpos - object->gob_lastDrawX;

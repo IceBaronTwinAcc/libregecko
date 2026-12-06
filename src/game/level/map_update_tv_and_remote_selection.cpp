@@ -9,6 +9,7 @@
 #include "gex/game/level_api.h"
 #include "gex/game/player_api.h"
 #include "gex/game/save.h"
+#include "gex/game/settings.h"
 
 extern "C" {
 
@@ -94,7 +95,7 @@ void map_update_tv_and_remote_selection(GXObject *gob) {
                 GEX_AdvanceFrameTowardTarget(gob);
                 gLevelMapRemoteSelectionBusy = 0;
                 if (gob->gob_work7 && static_cast<unsigned int>(gob->gob_work0) == 0xffc00000u &&
-                    !gHasShownMapRemoteTutorial && gShowMapTutorials) {
+                    !gHasShownMapRemoteTutorial && gShowMapTutorials && gex_settings_hints_on_level_map()) {
                     gHasShownMapRemoteTutorial = 1;
                     HelpBoxNew(0xa00000, 0x6e0000, STRING_PRESSTAILWHIPTOTURNONATV, 1);
                 }
@@ -111,7 +112,8 @@ void map_update_tv_and_remote_selection(GXObject *gob) {
         break;
     case 1:
         if (GEX_AdvanceFrameTowardTarget(gob)) {
-            if (gob->gob_work7 && !gLevelTransitionProxyCoordinates[6][0] && gShowMapTutorials) {
+            if (gob->gob_work7 && !gLevelTransitionProxyCoordinates[6][0] && gShowMapTutorials &&
+                gex_settings_hints_on_level_map()) {
                 gLevelTransitionProxyCoordinates[6][0] = 1;
                 HelpBoxNew(0xa00000, 0x6e0000, STRING_CHOOSEREMOTEANDPRESSJUMP, 2);
             }
@@ -133,8 +135,10 @@ void map_update_tv_and_remote_selection(GXObject *gob) {
                 gob->gob_work2 = gob->gob_work7;
         } else if ((reinterpret_cast<GXInputRecord *>(&gInputControllers)[0].gxir_padJustOnButtons.buttonB ||
                     gInputCharacterCode == 0xd) &&
-                   !gob->gob_work2)
-            HelpBoxNew(0xa00000, 0x6e0000, STRING_CHOOSEREMOTEANDPRESSJUMP, 2);
+                   !gob->gob_work2) {
+            if (gex_settings_hints_on_level_map())
+                HelpBoxNew(0xa00000, 0x6e0000, STRING_CHOOSEREMOTEANDPRESSJUMP, 2);
+        }
         else if ((reinterpret_cast<GXInputRecord *>(&gInputControllers)[0].gxir_padJustOnButtons.buttonB ||
                   gInputCharacterCode == 0xd) &&
                  gob->gob_work7) {

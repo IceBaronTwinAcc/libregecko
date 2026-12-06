@@ -1,11 +1,14 @@
 #include "gex/platform/video.h"
 #include "gex/engine/render_api.h"
+#include "gex/game/settings.h"
 
 #include <SDL.h>
 
 #include <cstdio>
 #include <cstdint>
 #include <vector>
+
+extern "C" int gCelDrawInHalfStep;
 
 namespace {
 
@@ -72,23 +75,40 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     bool open() {
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+        const GexSettings *settings = gex_settings_get();
+        output_mode = settings ? settings->output_mode : GEX_OUTPUT_FULLSCREEN_WINDOW;
+        scaling_filter = settings ? settings->scaling_filter : GEX_SCALING_NEAREST;
+        vsync = settings ? (settings->vsync ? 1 : 0) : 1;
+        const int aspect_ratio = settings ? settings->aspect_ratio : GEX_ASPECT_DISPLAY;
+
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scaling_filter == GEX_SCALING_BILINEAR ? "1" : "0");
         if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
             std::fprintf(stderr, "GEX SDL2 video initialization failed: %s\n", SDL_GetError());
             return false;
         }
         video_initialized = true;
 
-        window = SDL_CreateWindow("GEX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width * windowed_scale,
-                                  height * windowed_scale, SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_RESIZABLE);
+        const int init_logical_w = (aspect_ratio == GEX_ASPECT_16_9) ? 398 : width;
+        Uint32 window_flags = SDL_WINDOW_RESIZABLE;
+        if (output_mode == GEX_OUTPUT_FULLSCREEN_WINDOW)
+            window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+
+        window = SDL_CreateWindow("GEX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                  init_logical_w * windowed_scale, height * windowed_scale, window_flags);
         if (!window) {
             std::fprintf(stderr, "GEX SDL2 window creation failed: %s\n", SDL_GetError());
             return false;
         }
-        fullscreen = true;
-        SDL_ShowCursor(SDL_DISABLE);
+        if (output_mode == GEX_OUTPUT_EXCLUSIVE_FULLSCREEN) {
+            apply_native_exclusive_display_mode();
+            if (SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN) != 0)
+                SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        }
+        fullscreen = (output_mode != GEX_OUTPUT_WINDOWED);
+        SDL_ShowCursor(fullscreen ? SDL_DISABLE : SDL_ENABLE);
 
-        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        const Uint32 renderer_flags = SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0u);
+        renderer = SDL_CreateRenderer(window, -1, renderer_flags);
         if (!renderer)
             renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
         if (!renderer) {
@@ -124,11 +144,13 @@ class SdlWindow final : public gex::VideoWindow {
                         paint();
                     break;
                 case SDL_WINDOWEVENT_RESIZED:
-                case SDL_WINDOWEVENT_SIZE_CHANGED:
+                case SDL_WINDOWEVENT_SIZE_CHANGED: {
+                    const int prev_width = texture_width;
                     sync_viewport();
-                    if (has_frame)
+                    if (has_frame && texture_width == prev_width)
                         paint();
                     break;
+                }
                 default:
                     break;
                 }
@@ -185,6 +207,10 @@ class SdlWindow final : public gex::VideoWindow {
             return false;
         has_frame = true;
         paint();
+        if (pending_aspect_sync && !gCelDrawInHalfStep) {
+            pending_aspect_sync = false;
+            apply_aspect_ratio_now(pending_aspect_mode);
+        }
         return true;
     }
 
@@ -219,7 +245,8 @@ class SdlWindow final : public gex::VideoWindow {
             return false;
         }
 #if SDL_VERSION_ATLEAST(2, 0, 12)
-        SDL_SetTextureScaleMode(rgb_texture, SDL_ScaleModeNearest);
+        SDL_SetTextureScaleMode(rgb_texture,
+                                scaling_filter == GEX_SCALING_BILINEAR ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
 #endif
         rgb_width = targetWidth;
         rgb_height = targetHeight;
@@ -240,7 +267,8 @@ class SdlWindow final : public gex::VideoWindow {
             return false;
         }
 #if SDL_VERSION_ATLEAST(2, 0, 12)
-        SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest);
+        SDL_SetTextureScaleMode(texture,
+                                scaling_filter == GEX_SCALING_BILINEAR ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
 #endif
         texture_width = targetWidth;
         pixels.assign(static_cast<size_t>(targetWidth) * height, 0xff000000u);
@@ -261,17 +289,118 @@ class SdlWindow final : public gex::VideoWindow {
         return true;
     }
 
-    void toggle_fullscreen() {
-        fullscreen = !fullscreen;
-        SDL_SetWindowFullscreen(window, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    void set_output_mode(int mode) override {
+        if (mode < GEX_OUTPUT_EXCLUSIVE_FULLSCREEN || mode > GEX_OUTPUT_WINDOWED)
+            mode = GEX_OUTPUT_FULLSCREEN_WINDOW;
+        if (!window) {
+            output_mode = mode;
+            return;
+        }
+        if (output_mode == mode)
+            return;
+        output_mode = mode;
+        fullscreen = (mode != GEX_OUTPUT_WINDOWED);
+        Uint32 fs_flag = 0;
+        if (mode == GEX_OUTPUT_EXCLUSIVE_FULLSCREEN)
+            fs_flag = SDL_WINDOW_FULLSCREEN;
+        else if (mode == GEX_OUTPUT_FULLSCREEN_WINDOW)
+            fs_flag = SDL_WINDOW_FULLSCREEN_DESKTOP;
+
+        // Switching directly between exclusive and desktop fullscreen can be ignored on some WMs;
+        // step through windowed briefly if both old and new are fullscreen modes.
+        const Uint32 cur_flags = SDL_GetWindowFlags(window);
+        const bool was_fs = (cur_flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+        if (was_fs && fs_flag != 0)
+            SDL_SetWindowFullscreen(window, 0);
+        if (fs_flag == SDL_WINDOW_FULLSCREEN)
+            apply_native_exclusive_display_mode();
+        if (SDL_SetWindowFullscreen(window, fs_flag) != 0 && fs_flag == SDL_WINDOW_FULLSCREEN)
+            SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
         if (!fullscreen) {
-            SDL_SetWindowSize(window, texture_width * windowed_scale, height * windowed_scale);
+            const int win_w = (texture_width > 0 ? texture_width : width) * windowed_scale;
+            SDL_SetWindowSize(window, win_w, height * windowed_scale);
             SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         }
         SDL_ShowCursor(fullscreen ? SDL_DISABLE : SDL_ENABLE);
+        const int prev_width = texture_width;
         sync_viewport();
+        if (has_frame && texture_width == prev_width)
+            paint();
+    }
+
+    void apply_aspect_ratio_now(int mode) {
+        if (!window || !renderer)
+            return;
+        int outW = 0, outH = 0;
+        if (SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
+            SDL_GetWindowSize(window, &outW, &outH);
+        const int targetWidth = gex_renderer_configured_width(outW, outH);
+        gex_renderer_set_viewport_width(targetWidth);
+        if (!fullscreen && mode != GEX_ASPECT_DISPLAY && targetWidth > 0) {
+            int cur_w = 0, cur_h = 0;
+            SDL_GetWindowSize(window, &cur_w, &cur_h);
+            const int target_h = cur_h > 0 ? cur_h : height * windowed_scale;
+            const int target_w = (target_h * targetWidth + height / 2) / height;
+            if (target_w > 0 && target_w != cur_w)
+                SDL_SetWindowSize(window, target_w, target_h);
+        }
+    }
+
+    void set_aspect_ratio(int mode) override {
+        if (!window || !renderer)
+            return;
+        if (has_frame) {
+            pending_aspect_mode = mode;
+            pending_aspect_sync = true;
+            return;
+        }
+        apply_aspect_ratio_now(mode);
+    }
+
+    void apply_native_exclusive_display_mode() {
+        if (!window)
+            return;
+        int display_index = SDL_GetWindowDisplayIndex(window);
+        if (display_index < 0)
+            display_index = 0;
+        SDL_DisplayMode desktop_mode{};
+        if (SDL_GetDesktopDisplayMode(display_index, &desktop_mode) == 0)
+            SDL_SetWindowDisplayMode(window, &desktop_mode);
+    }
+
+    void set_scaling_filter(int filter) override {
+        if (filter < GEX_SCALING_NEAREST || filter > GEX_SCALING_BILINEAR)
+            filter = GEX_SCALING_NEAREST;
+        scaling_filter = filter;
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scaling_filter == GEX_SCALING_BILINEAR ? "1" : "0");
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+        const SDL_ScaleMode mode =
+            scaling_filter == GEX_SCALING_BILINEAR ? SDL_ScaleModeLinear : SDL_ScaleModeNearest;
+        if (texture)
+            SDL_SetTextureScaleMode(texture, mode);
+        if (rgb_texture)
+            SDL_SetTextureScaleMode(rgb_texture, mode);
+#endif
         if (has_frame)
             paint();
+    }
+
+    void set_vsync(int enabled) override {
+        const int next = enabled ? 1 : 0;
+        if (vsync == next)
+            return;
+        vsync = next;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        if (renderer)
+            SDL_RenderSetVSync(renderer, vsync);
+#endif
+    }
+
+    void toggle_fullscreen() {
+        const int next_mode = fullscreen ? GEX_OUTPUT_WINDOWED : GEX_OUTPUT_FULLSCREEN_WINDOW;
+        gex_settings_mut()->output_mode = next_mode;
+        gex_settings_save();
+        set_output_mode(next_mode);
     }
 
     void paint() {
@@ -289,10 +418,15 @@ class SdlWindow final : public gex::VideoWindow {
     int texture_width = 0;
     int rgb_width = 0;
     int rgb_height = 0;
+    int output_mode = GEX_OUTPUT_FULLSCREEN_WINDOW;
+    int scaling_filter = GEX_SCALING_NEAREST;
+    int vsync = 1;
     bool video_initialized = false;
     bool fullscreen = false;
     bool has_frame = false;
     bool presenting_rgb = false;
+    bool pending_aspect_sync = false;
+    int pending_aspect_mode = GEX_ASPECT_DISPLAY;
     std::vector<std::uint32_t> pixels;
 };
 

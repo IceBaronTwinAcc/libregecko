@@ -7,6 +7,7 @@
 #include "gex/game/level_api.h"
 #include "gex/game/object_api.h"
 #include "gex/game/player_api.h"
+#include "gex/game/settings.h"
 
 extern "C" {
 
@@ -84,7 +85,8 @@ extern "C" void MapPlayerInit(GXObject *player) {
         VFX_Play(0x39);
         break;
     }
-    if (gCurrentLevelIndex == 0x37 && !gLevelMapPlayerInitialized && gShowMapTutorials) {
+    if (gCurrentLevelIndex == 0x37 && !gLevelMapPlayerInitialized && gShowMapTutorials &&
+        gex_settings_hints_on_level_map()) {
         gLevelMapPlayerInitialized = 1;
         HelpBoxNew(0xa00000, 0x640000, STRING_TOENTERALEVEL, 3);
     }

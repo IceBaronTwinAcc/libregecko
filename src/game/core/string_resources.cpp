@@ -40,23 +40,21 @@ void gex_copy_retail_string(unsigned int id, char *destination, int capacity) {
 }
 }
 
-bool gex::load_retail_strings(const char *path) {
-    decltype(catalog) bytes;
-    if (!read_retail_table(path, bytes, 0xb1739e3fu))
-        return false;
+namespace {
+bool init_retail_strings(const char *source_name, const std::array<std::uint8_t, 1130> &bytes) {
     decltype(offsets) index;
     auto next = bytes.begin();
     for (auto &offset : index) {
         offset = next - bytes.begin();
         next = std::find(next, bytes.end(), 0);
         if (next == bytes.end()) {
-            std::fprintf(stderr, "%s: truncated retail string catalog\n", path);
+            std::fprintf(stderr, "%s: truncated retail string catalog\n", source_name);
             return false;
         }
         ++next;
     }
     if (next != bytes.end()) {
-        std::fprintf(stderr, "%s: excess data in retail string catalog\n", path);
+        std::fprintf(stderr, "%s: excess data in retail string catalog\n", source_name);
         return false;
     }
     catalog = bytes;
@@ -64,4 +62,24 @@ bool gex::load_retail_strings(const char *path) {
     loaded = true;
     STRING_Init();
     return true;
+}
+} // namespace
+
+bool gex::load_retail_strings(const char *path) {
+    decltype(catalog) bytes;
+    if (!read_retail_table(path, bytes, 0xb1739e3fu))
+        return false;
+    return init_retail_strings(path, bytes);
+}
+
+bool gex::load_retail_strings_from_bytes(const std::uint8_t *data, std::size_t size, const char *source_name) {
+    decltype(catalog) bytes;
+    if (!data || size != bytes.size()) {
+        std::fprintf(stderr, "%s: expected %zu bytes of retail string data, got %zu\n", source_name, bytes.size(), size);
+        return false;
+    }
+    std::memcpy(bytes.data(), data, bytes.size());
+    if (!verify_retail_table(source_name, bytes, 0xb1739e3fu))
+        return false;
+    return init_retail_strings(source_name, bytes);
 }

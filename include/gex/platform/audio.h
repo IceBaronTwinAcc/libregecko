@@ -25,6 +25,7 @@ int audio_seek(AudioBuffer *buffer, std::uint32_t position);
 int audio_volume(AudioBuffer *buffer, std::int32_t level);
 int audio_pan(AudioBuffer *buffer, std::int32_t balance);
 int audio_stop(AudioBuffer *buffer);
+void audio_set_master_volume(int percent);
 bool audio_retry_open(const char *message, const char *title);
 
 namespace gex {

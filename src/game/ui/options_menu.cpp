@@ -1,0 +1,734 @@
+#include "gex/engine/audio_api.h"
+#include "gex/engine/quarter_sine.h"
+#include "gex/game/globals.h"
+#include "gex/game/input_api.h"
+#include "gex/game/level_api.h"
+#include "gex/game/object.h"
+#include "gex/game/save.h"
+#include "gex/game/settings.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+extern "C" {
+
+extern int gMenuHelpBoxTextOriginX;
+extern int gMenuHelpBoxTextOriginY;
+extern int gObjectPalWaitFadeStateFlag;
+extern int gTimerCurrentFrameCount;
+
+void MainMenuButtonDraw(GXObject *);
+GXObject *GOB_FindWithWork0(int, int);
+void graphics_operation_secondary(GXObject *);
+void menu_advance_text_wave_phase(int);
+void GFX_DrawRectHelper(int, int, int, int, unsigned int, unsigned int);
+void GFX_Fade(int duration, int redMin, int redMax, int greenMin, int greenMax, int blueMin, int blueMax);
+
+} // extern "C"
+
+namespace {
+
+enum OptionsPage {
+    kPageRoot = 0,
+    kPageVideo = 1,
+    kPageAudio = 2,
+    kPageGameplay = 3,
+};
+
+enum FadeState {
+    kFadeIdle = 0,
+    kFadeInPending = 1,
+    kFadeOutToPage = 2,
+    kFadeOutToExit = 3,
+    kFadeInSaving = 4,
+    kSavingCommit = 5,
+    kFadeOutAfterSave = 6,
+    kFadeInMainMenu = 7,
+};
+
+constexpr int kTitleScale10 = 9;
+constexpr int kRootItemScale10 = 8;
+constexpr int kSubItemScale10 = 7;
+constexpr int kSubLineStepFp = 14 << 16;
+constexpr int kBaseAdvanceFp = 0x110000;
+constexpr int kExtraGapFp = 0x20000;
+constexpr int kScreenWidthFp = 320 << 16;
+constexpr int kLeftMarginFp = 12 << 16;
+constexpr int kRightEdgeFp = 308 << 16;
+
+int g_options_page = kPageRoot;
+int g_options_cursor = 0;
+int g_root_cursor = 0;
+bool g_options_dirty = false;
+FadeState g_fade_state = kFadeIdle;
+int g_pending_page = kPageRoot;
+int g_pending_cursor = 0;
+
+int scaled_advance_fp(int scale10) {
+    if (scale10 != 0 && scale10 != 10)
+        return (scale10 * kBaseAdvanceFp) / 10;
+    return kBaseAdvanceFp;
+}
+
+int measure_text_fp(const char *text, int scale10) {
+    if (!text)
+        return 0;
+    const int adv = scaled_advance_fp(scale10);
+    int total = 0;
+    for (const char *p = text; *p != '\0'; ++p) {
+        if (*p == ' ')
+            total += (adv >> 1) + kExtraGapFp;
+        else if (*p == ':')
+            total += ((adv * 3) / 5) + kExtraGapFp;
+        else
+            total += adv + kExtraGapFp;
+    }
+    return total;
+}
+
+int eval_wave_offset(int phase) {
+    const int p = phase & 0xff;
+    if (p > 0x80) {
+        if (p - 0x80 > 0x40)
+            return -gex::quarter_sine(256, -p);
+        return -gex::quarter_sine(-128, p);
+    }
+    if (p <= 0x40)
+        return gex::quarter_sine(0, p);
+    return gex::quarter_sine(128, -p);
+}
+
+void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text) {
+    if (!text)
+        return;
+
+    const int savedX = gob->gob_xpos;
+    const int savedY = gob->gob_ypos;
+    const int savedLastDrawX = gob->gob_lastDrawX;
+    const int savedLastDrawY = gob->gob_lastDrawY;
+    const int savedXScale = gob->gob_xScale;
+    const int savedYScale = gob->gob_yScale;
+    const int savedFrame = gob->gob_currentFrameIndex;
+
+    const int scaleFp = (scale10 > 0 && scale10 != 10) ? ((scale10 * 0x10000) / 10) : 0x10000;
+    const int adv = scaled_advance_fp(scale10);
+    const int waveOffset = wavy ? gMenuMainTextWavePhase : -1;
+
+    gob->gob_xScale = scaleFp;
+    gob->gob_yScale = scaleFp;
+    gob->gob_xpos = x_fp;
+    gob->gob_ypos = y_fp;
+    gob->gob_lastDrawX = x_fp;
+    gob->gob_lastDrawY = y_fp;
+
+    for (const char *p = text; *p != '\0'; ++p) {
+        if (*p == ' ') {
+            const int step = (adv >> 1) + kExtraGapFp;
+            gob->gob_xpos += step;
+            gob->gob_lastDrawX += step;
+            continue;
+        }
+
+        if (*p == ':') {
+            const int dotIdx = '.' - 0x20;
+            const int colonAdv = (adv * 3) / 5;
+            const int savedCharX = gob->gob_xpos;
+            const int savedCharLastX = gob->gob_lastDrawX;
+            const int centerShift = (adv - colonAdv) / 2;
+
+            gob->gob_currentFrameIndex = dotIdx;
+            gob->gob_flags2 |= 0x1000000;
+            gob->gob_xpos = savedCharX + centerShift;
+            gob->gob_lastDrawX = savedCharLastX + centerShift;
+
+            int baseY = y_fp;
+            if (waveOffset != -1) {
+                const int waveCoord = ((gob->gob_xpos + y_fp + waveOffset) * 0x17) >> 16;
+                const int waveVal = eval_wave_offset(dotIdx * 0xd + waveCoord);
+                baseY += (waveVal * 3 * scale10) / 10;
+            }
+
+            const int lowDy = -(((2 * scale10) / 10) << 16);
+            const int highDy = -(((8 * scale10) / 10) << 16);
+
+            gob->gob_ypos = baseY + lowDy;
+            gob->gob_lastDrawY = baseY + lowDy;
+            graphics_operation_secondary(gob);
+
+            gob->gob_ypos = baseY + highDy;
+            gob->gob_lastDrawY = baseY + highDy;
+            graphics_operation_secondary(gob);
+
+            const int step = colonAdv + kExtraGapFp;
+            gob->gob_xpos = savedCharX + step;
+            gob->gob_lastDrawX = savedCharLastX + step;
+            continue;
+        }
+
+        const int glyphIdx = static_cast<unsigned char>(*p) - 0x20;
+        gob->gob_currentFrameIndex = glyphIdx;
+        gob->gob_flags2 |= 0x1000000;
+
+        if (waveOffset != -1) {
+            const int waveCoord = ((gob->gob_xpos + y_fp + waveOffset) * 0x17) >> 16;
+            const int waveVal = eval_wave_offset(glyphIdx * 0xd + waveCoord);
+            const int dy = (waveVal * 3 * scale10) / 10;
+            gob->gob_ypos = y_fp + dy;
+            gob->gob_lastDrawY = y_fp + dy;
+        } else {
+            gob->gob_ypos = y_fp;
+            gob->gob_lastDrawY = y_fp;
+        }
+
+        graphics_operation_secondary(gob);
+
+        const int step = adv + kExtraGapFp;
+        gob->gob_xpos += step;
+        gob->gob_lastDrawX += step;
+    }
+
+    gob->gob_xpos = savedX;
+    gob->gob_ypos = savedY;
+    gob->gob_lastDrawX = savedLastDrawX;
+    gob->gob_lastDrawY = savedLastDrawY;
+    gob->gob_xScale = savedXScale;
+    gob->gob_yScale = savedYScale;
+    gob->gob_currentFrameIndex = savedFrame;
+}
+
+void draw_centered_text(GXObject *gob, int y_fp, int scale10, bool wavy, const char *text) {
+    const int w = measure_text_fp(text, scale10);
+    const int x = (kScreenWidthFp - w) / 2;
+    draw_text(gob, x, y_fp, scale10, wavy, text);
+}
+
+void draw_left_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text) {
+    if (!text)
+        return;
+    const char *line_start = text;
+    int line_y = y_fp;
+    while (true) {
+        const char *nl = std::strchr(line_start, '\n');
+        if (!nl) {
+            draw_text(gob, x_fp, line_y, scale10, wavy, line_start);
+            break;
+        }
+        char buf[64];
+        const std::size_t len = static_cast<std::size_t>(nl - line_start);
+        const std::size_t copy_len = (len < sizeof(buf) - 1) ? len : (sizeof(buf) - 1);
+        std::memcpy(buf, line_start, copy_len);
+        buf[copy_len] = '\0';
+        draw_text(gob, x_fp, line_y, scale10, wavy, buf);
+        line_start = nl + 1;
+        line_y += kSubLineStepFp;
+    }
+}
+
+void draw_right_text(GXObject *gob, int right_fp, int y_fp, int scale10, bool wavy, const char *text) {
+    if (!text)
+        return;
+    const char *line_start = text;
+    int line_y = y_fp;
+    while (true) {
+        const char *nl = std::strchr(line_start, '\n');
+        if (!nl) {
+            const int w = measure_text_fp(line_start, scale10);
+            draw_text(gob, right_fp - w, line_y, scale10, wavy, line_start);
+            break;
+        }
+        char buf[64];
+        const std::size_t len = static_cast<std::size_t>(nl - line_start);
+        const std::size_t copy_len = (len < sizeof(buf) - 1) ? len : (sizeof(buf) - 1);
+        std::memcpy(buf, line_start, copy_len);
+        buf[copy_len] = '\0';
+        const int w = measure_text_fp(buf, scale10);
+        draw_text(gob, right_fp - w, line_y, scale10, wavy, buf);
+        line_start = nl + 1;
+        line_y += kSubLineStepFp;
+    }
+}
+
+void draw_option_row(GXObject *gob, int y_fp, bool selected, const char *label, const char *value) {
+    draw_left_text(gob, kLeftMarginFp, y_fp, kSubItemScale10, selected, label);
+    const bool label_multiline = label && std::strchr(label, '\n') != nullptr;
+    const bool value_multiline = value && std::strchr(value, '\n') != nullptr;
+    const int value_y = (label_multiline && !value_multiline) ? (y_fp + kSubLineStepFp / 2) : y_fp;
+    draw_right_text(gob, kRightEdgeFp, value_y, kSubItemScale10, selected, value);
+}
+
+void draw_volume_slider(GXObject *gob, int y_fp, bool selected, int volume_pct) {
+    if (volume_pct < 0)
+        volume_pct = 0;
+    if (volume_pct > 100)
+        volume_pct = 100;
+
+    const int bar_x = (108 << 16) - gLevelM1PlayLevelStateFlag;
+    constexpr int kBarW = 144 << 16;
+    constexpr int kBarH = 10 << 16;
+    const int bar_y = y_fp + (1 << 16);
+
+    GFX_DrawRectHelper(bar_x, bar_y, kBarW, kBarH, static_cast<unsigned int>(gMenuHelpBoxTextOriginX),
+                       static_cast<unsigned int>(gMenuHelpBoxTextOriginY));
+
+    if (volume_pct > 0) {
+        constexpr int kInset = 2 << 16;
+        const int max_fill_w = kBarW - kInset * 2;
+        const int fill_w = static_cast<int>((static_cast<std::int64_t>(max_fill_w) * volume_pct) / 100);
+        if (fill_w > 0) {
+            const unsigned int fill_color = selected ? 0x0000e820u : 0x00008818u;
+            GFX_DrawRectHelper(bar_x + kInset, bar_y + kInset, fill_w, kBarH - kInset * 2, fill_color, 0x1f001f00u);
+        }
+    }
+
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "%d", volume_pct);
+    draw_right_text(gob, kRightEdgeFp, y_fp, kSubItemScale10, selected, buf);
+}
+
+#ifndef __DREAMCAST__
+const char *output_mode_label(int mode) {
+    switch (mode) {
+    case GEX_OUTPUT_EXCLUSIVE_FULLSCREEN:
+        return "Exclusive\nfullscreen";
+    case GEX_OUTPUT_WINDOWED:
+        return "Windowed";
+    case GEX_OUTPUT_FULLSCREEN_WINDOW:
+    default:
+        return "Fullscreen\nwindow";
+    }
+}
+
+const char *scaling_filter_label(int filter) {
+    return (filter == GEX_SCALING_BILINEAR) ? "Bilinear" : "Nearest";
+}
+#endif
+
+const char *aspect_ratio_label(int mode) {
+    switch (mode) {
+    case GEX_ASPECT_16_9:
+        return "16:9";
+#ifndef __DREAMCAST__
+    case GEX_ASPECT_DISPLAY:
+        return "Display";
+#endif
+    case GEX_ASPECT_ORIGINAL:
+    default:
+        return "Original";
+    }
+}
+
+const char *framerate_label(int fps60) {
+    return fps60 ? "60 FPS" : "30 FPS";
+}
+
+const char *on_off_label(int enabled) {
+    return enabled ? "On" : "Off";
+}
+
+int item_count_for_page(int page) {
+    switch (page) {
+    case kPageRoot:
+        return 4; // Video, Audio, Gameplay, Exit
+    case kPageVideo:
+#ifdef __DREAMCAST__
+        return 3; // Aspect ratio, Framerate, Back
+#else
+        return 6; // Output mode, Aspect ratio, Scaling filter, Framerate, VSync, Back
+#endif
+    case kPageAudio:
+        return 4; // Master, Music, SFX, Back
+    case kPageGameplay:
+        return 5; // Company logos, Intro, Hints in levels, Hints on level map, Back
+    default:
+        return 1;
+    }
+}
+
+void mark_dirty() {
+#ifdef __DREAMCAST__
+    g_options_dirty = true;
+#else
+    gex_settings_save();
+    g_options_dirty = false;
+#endif
+}
+
+void save_if_dirty() {
+    if (g_options_dirty) {
+        gex_settings_save();
+        g_options_dirty = false;
+    }
+}
+
+void begin_page_transition(int page, int cursor) {
+    g_pending_page = page;
+    g_pending_cursor = cursor;
+    g_fade_state = kFadeOutToPage;
+    SND_PlaySoundNoPosition(0x44, 0xff);
+    GFX_Fade(6, 0, 0, 0, 0, 0, 0);
+}
+
+void begin_exit_transition() {
+    g_fade_state = kFadeOutToExit;
+    SND_PlaySoundNoPosition(0x44, 0xff);
+    GFX_Fade(8, 0, 0, 0, 0, 0, 0);
+}
+
+void finish_exit_options_menu(GXObject *gob) {
+    gob->set_draw_fn(MainMenuButtonDraw);
+    gLevelMapPasswordRestoreMode = 0;
+    if (GXObject *b1 = GOB_FindWithWork0(0x7b, 1))
+        b1->gob_work7 &= ~1;
+    if (GXObject *b2 = GOB_FindWithWork0(0x7b, 2))
+        b2->gob_work7 &= ~1;
+    if (GXObject *b4 = GOB_FindWithWork0(0x7b, 4)) {
+        b4->gob_work7 |= 1;
+        b4->set_draw_fn(MainMenuButtonDraw);
+    }
+    gInputMovementFrozen = 0;
+    g_fade_state = kFadeIdle;
+    GFX_Fade(8, 0, 255, 0, 255, 0, 255);
+}
+
+void adjust_video_option(int row, int delta) {
+    GexSettings *s = gex_settings_mut();
+#ifdef __DREAMCAST__
+    if (row == 0) {
+        s->aspect_ratio = (s->aspect_ratio == GEX_ASPECT_16_9) ? GEX_ASPECT_ORIGINAL : GEX_ASPECT_16_9;
+        gex_settings_apply_video();
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    } else if (row == 1) {
+        s->framerate_60 = s->framerate_60 ? 0 : 1;
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    }
+    (void)delta;
+#else
+    if (row == 0) {
+        s->output_mode = (s->output_mode + delta + 3) % 3;
+        gex_settings_apply_video();
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    } else if (row == 1) {
+        s->aspect_ratio = (s->aspect_ratio + delta + 3) % 3;
+        gex_settings_apply_video();
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    } else if (row == 2) {
+        s->scaling_filter = s->scaling_filter ? 0 : 1;
+        gex_settings_apply_video();
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    } else if (row == 3) {
+        s->framerate_60 = s->framerate_60 ? 0 : 1;
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    } else if (row == 4) {
+        s->vsync = s->vsync ? 0 : 1;
+        gex_settings_apply_video();
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    }
+#endif
+}
+
+void adjust_audio_option(int row, int delta) {
+    GexSettings *s = gex_settings_mut();
+    int *target = nullptr;
+    if (row == 0)
+        target = &s->master_volume;
+    else if (row == 1)
+        target = &s->music_volume;
+    else if (row == 2)
+        target = &s->sfx_volume;
+    if (!target)
+        return;
+
+    int next = *target + delta * 10;
+    if (next < 0)
+        next = 0;
+    if (next > 100)
+        next = 100;
+    if (next != *target) {
+        *target = next;
+        gex_settings_apply_audio();
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    }
+}
+
+void adjust_gameplay_option(int row) {
+    GexSettings *s = gex_settings_mut();
+    if (row == 0)
+        s->company_logos = s->company_logos ? 0 : 1;
+    else if (row == 1)
+        s->intro = s->intro ? 0 : 1;
+    else if (row == 2)
+        s->hints_in_levels = s->hints_in_levels ? 0 : 1;
+    else if (row == 3)
+        s->hints_on_level_map = s->hints_on_level_map ? 0 : 1;
+    else
+        return;
+    mark_dirty();
+    SND_PlaySoundNoPosition(0x45, 0xff);
+}
+
+void handle_input(GXObject *gob) {
+    const auto *ctrl = reinterpret_cast<const unsigned char *>(&gInputControllers);
+    const bool press_left = ctrl[0x0f] != 0 || gInputCharacterCode == 0x25;
+    const bool press_right = ctrl[0x10] != 0 || gInputCharacterCode == 0x27;
+    const bool press_up = ctrl[0x11] != 0 || gInputCharacterCode == 0x26;
+    const bool press_down = ctrl[0x12] != 0 || gInputCharacterCode == 0x28;
+    const bool press_confirm = ctrl[0x14] != 0 || gInputCharacterCode == 0x0d || gInputCharacterCode == ' ';
+    const bool press_cancel = ctrl[0x15] != 0 || gInputCharacterCode == 0x1b || gInputCharacterCode == 0x08;
+    gInputCharacterCode = 0;
+
+    const int count = item_count_for_page(g_options_page);
+
+    if (press_up) {
+        g_options_cursor = (g_options_cursor + count - 1) % count;
+        SND_PlaySoundNoPosition(0x45, 0xff);
+        return;
+    }
+    if (press_down) {
+        g_options_cursor = (g_options_cursor + 1) % count;
+        SND_PlaySoundNoPosition(0x45, 0xff);
+        return;
+    }
+
+    if (press_cancel) {
+        if (g_options_page == kPageRoot) {
+            begin_exit_transition();
+        } else {
+            begin_page_transition(kPageRoot, g_root_cursor);
+        }
+        return;
+    }
+
+    if (g_options_page == kPageRoot) {
+        if (press_confirm) {
+            if (g_options_cursor == 0) {
+                g_root_cursor = 0;
+                begin_page_transition(kPageVideo, 0);
+            } else if (g_options_cursor == 1) {
+                g_root_cursor = 1;
+                begin_page_transition(kPageAudio, 0);
+            } else if (g_options_cursor == 2) {
+                g_root_cursor = 2;
+                begin_page_transition(kPageGameplay, 0);
+            } else {
+                begin_exit_transition();
+            }
+        }
+        return;
+    }
+
+    const int back_row = count - 1;
+    if (g_options_cursor == back_row) {
+        if (press_confirm) {
+            begin_page_transition(kPageRoot, g_root_cursor);
+        }
+        return;
+    }
+
+    if (g_options_page == kPageVideo) {
+        if (press_left)
+            adjust_video_option(g_options_cursor, -1);
+        else if (press_right || press_confirm)
+            adjust_video_option(g_options_cursor, 1);
+    } else if (g_options_page == kPageAudio) {
+        if (press_left)
+            adjust_audio_option(g_options_cursor, -1);
+        else if (press_right)
+            adjust_audio_option(g_options_cursor, 1);
+    } else if (g_options_page == kPageGameplay) {
+        if (press_left || press_right || press_confirm)
+            adjust_gameplay_option(g_options_cursor);
+    }
+}
+
+void render_page(GXObject *gob) {
+    const GexSettings *s = gex_settings_get();
+    constexpr int kTitleY = 32 << 16;
+    constexpr int kBackY = 200 << 16;
+
+    if (g_options_page == kPageRoot) {
+        draw_centered_text(gob, kTitleY, kTitleScale10, false, "Options");
+        static const char *const kLabels[4] = {"Video", "Audio", "Gameplay", "Exit"};
+        static const int kYs[4] = {74 << 16, 104 << 16, 134 << 16, 178 << 16};
+        for (int i = 0; i < 4; ++i)
+            draw_centered_text(gob, kYs[i], kRootItemScale10, g_options_cursor == i, kLabels[i]);
+        return;
+    }
+
+    if (g_options_page == kPageVideo) {
+        draw_centered_text(gob, kTitleY, kTitleScale10, false, "Video");
+#ifdef __DREAMCAST__
+        draw_option_row(gob, 84 << 16, g_options_cursor == 0, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
+        draw_option_row(gob, 136 << 16, g_options_cursor == 1, "Framerate", framerate_label(s->framerate_60));
+
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 2, "Back");
+#else
+        draw_option_row(gob, 54 << 16, g_options_cursor == 0, "Output\nmode", output_mode_label(s->output_mode));
+        draw_option_row(gob, 88 << 16, g_options_cursor == 1, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
+        draw_option_row(gob, 122 << 16, g_options_cursor == 2, "Scaling\nfilter",
+                        scaling_filter_label(s->scaling_filter));
+        draw_option_row(gob, 156 << 16, g_options_cursor == 3, "Framerate", framerate_label(s->framerate_60));
+        draw_option_row(gob, 178 << 16, g_options_cursor == 4, "VSync", on_off_label(s->vsync));
+
+        draw_centered_text(gob, 204 << 16, kSubItemScale10, g_options_cursor == 5, "Back");
+#endif
+        return;
+    }
+
+    if (g_options_page == kPageAudio) {
+        draw_centered_text(gob, kTitleY, kTitleScale10, false, "Audio");
+        constexpr int kRowStartY = 80 << 16;
+        constexpr int kRowStepY = 36 << 16;
+
+        draw_text(gob, kLeftMarginFp, kRowStartY + 0 * kRowStepY, kSubItemScale10, g_options_cursor == 0, "Master");
+        draw_volume_slider(gob, kRowStartY + 0 * kRowStepY, g_options_cursor == 0, s->master_volume);
+
+        draw_text(gob, kLeftMarginFp, kRowStartY + 1 * kRowStepY, kSubItemScale10, g_options_cursor == 1, "Music");
+        draw_volume_slider(gob, kRowStartY + 1 * kRowStepY, g_options_cursor == 1, s->music_volume);
+
+        draw_text(gob, kLeftMarginFp, kRowStartY + 2 * kRowStepY, kSubItemScale10, g_options_cursor == 2, "SFX");
+        draw_volume_slider(gob, kRowStartY + 2 * kRowStepY, g_options_cursor == 2, s->sfx_volume);
+
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 3, "Back");
+        return;
+    }
+
+    if (g_options_page == kPageGameplay) {
+        draw_centered_text(gob, kTitleY, kTitleScale10, false, "Gameplay");
+
+        draw_option_row(gob, 56 << 16, g_options_cursor == 0, "Company\nlogos", on_off_label(s->company_logos));
+        draw_option_row(gob, 94 << 16, g_options_cursor == 1, "Intro", on_off_label(s->intro));
+        draw_option_row(gob, 118 << 16, g_options_cursor == 2, "Hints in\nlevels", on_off_label(s->hints_in_levels));
+        draw_option_row(gob, 156 << 16, g_options_cursor == 3, "Hints on\nlevel map",
+                        on_off_label(s->hints_on_level_map));
+
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 4, "Back");
+    }
+}
+
+} // namespace
+
+extern "C" {
+
+void gex_options_menu_enter(void) {
+    g_options_page = kPageRoot;
+    g_options_cursor = 0;
+    g_root_cursor = 0;
+    g_options_dirty = false;
+    g_fade_state = kFadeInPending;
+    g_pending_page = kPageRoot;
+    g_pending_cursor = 0;
+}
+
+void OptionsMenuDraw(GXObject *gob) {
+    char *oldText = gob->work_ptr_slot<char>(1);
+    const int oldX = gob->gob_xpos;
+    const int oldY = gob->gob_ypos;
+    const int oldFrame = gob->gob_currentFrameIndex;
+    const int oldWork7 = gob->gob_work7;
+
+    menu_advance_text_wave_phase(0x10000);
+
+    if (g_fade_state == kFadeInPending) {
+        gInputCharacterCode = 0;
+        g_fade_state = kFadeIdle;
+        GFX_Fade(8, 0, 255, 0, 255, 0, 255);
+    } else if (g_fade_state == kFadeOutToPage) {
+        gInputCharacterCode = 0;
+        if (!gObjectPalWaitFadeStateFlag) {
+            g_options_page = g_pending_page;
+            g_options_cursor = g_pending_cursor;
+            g_fade_state = kFadeIdle;
+            GFX_Fade(6, 0, 255, 0, 255, 0, 255);
+        }
+    } else if (g_fade_state == kFadeOutToExit) {
+        gInputCharacterCode = 0;
+        if (!gObjectPalWaitFadeStateFlag) {
+            if (g_options_dirty && gex_platform_save_available()) {
+                g_fade_state = kFadeInSaving;
+                GFX_Fade(4, 0, 255, 0, 255, 0, 255);
+            } else {
+                g_options_dirty = false;
+                if (GXObject *b1 = GOB_FindWithWork0(0x7b, 1))
+                    b1->gob_work7 &= ~1;
+                if (GXObject *b2 = GOB_FindWithWork0(0x7b, 2))
+                    b2->gob_work7 &= ~1;
+                if (GXObject *b4 = GOB_FindWithWork0(0x7b, 4)) {
+                    b4->gob_work7 |= 1;
+                    b4->set_draw_fn(MainMenuButtonDraw);
+                }
+                g_fade_state = kFadeInMainMenu;
+                gob->set_work_ptr_slot(1, oldText);
+                gob->gob_xpos = oldX;
+                gob->gob_ypos = oldY;
+                gob->gob_currentFrameIndex = oldFrame;
+                gob->gob_work7 = oldWork7;
+                return;
+            }
+        }
+    } else if (g_fade_state == kFadeInSaving) {
+        gInputCharacterCode = 0;
+        if (!gObjectPalWaitFadeStateFlag)
+            g_fade_state = kSavingCommit;
+    } else if (g_fade_state == kSavingCommit) {
+        gInputCharacterCode = 0;
+        save_if_dirty();
+        gTimerCurrentFrameCount = 0;
+        g_fade_state = kFadeOutAfterSave;
+        GFX_Fade(4, 0, 0, 0, 0, 0, 0);
+    } else if (g_fade_state == kFadeOutAfterSave) {
+        gInputCharacterCode = 0;
+        if (!gObjectPalWaitFadeStateFlag) {
+            if (GXObject *b1 = GOB_FindWithWork0(0x7b, 1))
+                b1->gob_work7 &= ~1;
+            if (GXObject *b2 = GOB_FindWithWork0(0x7b, 2))
+                b2->gob_work7 &= ~1;
+            if (GXObject *b4 = GOB_FindWithWork0(0x7b, 4)) {
+                b4->gob_work7 |= 1;
+                b4->set_draw_fn(MainMenuButtonDraw);
+            }
+            g_fade_state = kFadeInMainMenu;
+            gob->set_work_ptr_slot(1, oldText);
+            gob->gob_xpos = oldX;
+            gob->gob_ypos = oldY;
+            gob->gob_currentFrameIndex = oldFrame;
+            gob->gob_work7 = oldWork7;
+            return;
+        }
+    } else if (g_fade_state == kFadeInMainMenu) {
+        gInputCharacterCode = 0;
+        gob->set_work_ptr_slot(1, oldText);
+        gob->gob_xpos = oldX;
+        gob->gob_ypos = oldY;
+        gob->gob_currentFrameIndex = oldFrame;
+        gob->gob_work7 = oldWork7;
+        finish_exit_options_menu(gob);
+        MainMenuButtonDraw(gob);
+        return;
+    } else if (gGameFrameCounter > gLevelMapPasswordExpiryFrame && !gObjectPalWaitFadeStateFlag) {
+        handle_input(gob);
+    } else {
+        gInputCharacterCode = 0;
+    }
+
+    if (g_fade_state == kFadeInSaving || g_fade_state == kSavingCommit || g_fade_state == kFadeOutAfterSave)
+        draw_centered_text(gob, 114 << 16, kSubItemScale10, false, "Saving preferences...");
+    else
+        render_page(gob);
+
+    gob->set_work_ptr_slot(1, oldText);
+    gob->gob_xpos = oldX;
+    gob->gob_ypos = oldY;
+    gob->gob_currentFrameIndex = oldFrame;
+    gob->gob_work7 = oldWork7;
+}
+
+} // extern "C"

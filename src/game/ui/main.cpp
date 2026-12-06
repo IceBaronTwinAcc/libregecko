@@ -170,6 +170,9 @@ extern "C" void MainMenuControllerDoIt() {}
 extern "C" {
 
 extern int gLevelMenuAnimationFrames[];
+extern int gObjectPalWaitFadeStateFlag;
+
+static int gMainMenuOptionsFadePending = 0;
 
 void menu_advance_random_generators(void);
 void menu_draw_vertical_decoration(GXObject *gob);
@@ -181,6 +184,8 @@ void music_stop_unless_level_reuses_track(int flag);
 void input_restore_saved_bindings(void);
 void PostMessageCloseWindow(void);
 GXObject *GOB_FindWithWork0(int type, int work);
+void gex_options_menu_enter(void);
+void OptionsMenuDraw(GXObject *gob);
 void PasswordMenuDraw(GXObject *gob);
 void PasswordKeyHintsDraw(GXObject *gob);
 
@@ -212,6 +217,32 @@ void MainMenuControllerDraw(GXObject *gob) {
         menu_draw_vertical_decoration(gob);
         menu_draw_sliding_decoration(gob);
         break;
+    }
+    if (gMainMenuOptionsFadePending) {
+        gInputCharacterCode = 0;
+        if (!gObjectPalWaitFadeStateFlag) {
+            gMainMenuOptionsFadePending = 0;
+            gex_save_set_active_slot(-1);
+            gex_options_menu_enter();
+            button = GOB_FindWithWork0(0x7b, 1);
+            if (button)
+                button->gob_work7 |= 1;
+            button = GOB_FindWithWork0(0x7b, 2);
+            if (button)
+                button->gob_work7 |= 1;
+            button = GOB_FindWithWork0(0x7b, 3);
+            if (button)
+                button->set_draw_fn(OptionsMenuDraw);
+            button = GOB_FindWithWork0(0x7b, 4);
+            if (button)
+                button->gob_work7 |= 1;
+            gLevelMapPasswordCursorIndex = 0;
+            gLevelMapPasswordExpiryFrame = gGameFrameCounter + 2;
+            gLevelMapPasswordRestoreMode = 1;
+            gLevelMapPasswordEntryMode = 0;
+            gInputMovementFrozen = 0;
+        }
+        return;
     }
     if (gLevelSelectReturnRequested && reinterpret_cast<unsigned char *>(&gInputControllers)[0x16])
         gGameLevelFlowState = 0;
@@ -274,22 +305,10 @@ void MainMenuControllerDraw(GXObject *gob) {
             SND_PlaySoundNoPosition(0x44, 0xff);
             return;
         case 3:
-            gex_save_set_active_slot(-1);
-            button = GOB_FindWithWork0(0x7b, 1);
-            button->gob_work7 |= 1;
-            button = GOB_FindWithWork0(0x7b, 2);
-            button->gob_work7 |= 1;
-            button = GOB_FindWithWork0(0x7b, 3);
-            button->set_draw_fn(PasswordMenuDraw);
-            button = GOB_FindWithWork0(0x7b, 4);
-            button->gob_work7 &= ~1;
-            button->set_draw_fn(PasswordKeyHintsDraw);
-            gLevelMapPasswordCursorIndex = 0;
-            gLevelMapPasswordExpiryFrame = gGameFrameCounter + 2;
-            gLevelMapPasswordRestoreMode = 1;
-            gLevelMapPasswordEntryMode = 0;
-            gInputMovementFrozen = 1;
             SND_PlaySoundNoPosition(0x44, 0xff);
+            GFX_Fade(8, 0, 0, 0, 0, 0, 0);
+            gMainMenuOptionsFadePending = 1;
+            gInputCharacterCode = 0;
             return;
         }
         return;

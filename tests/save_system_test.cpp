@@ -1,4 +1,5 @@
 #include "gex/game/save.h"
+#include "gex/game/settings.h"
 
 #include <cassert>
 #include <cstdio>
@@ -120,6 +121,62 @@ int main() {
     assert(gex_save_get_slot_summary(1, &s1) == 1 && s1.occupied == 0);
 
     std::filesystem::remove(save_path, ec);
+
+    /* Settings save/reload round-trip via GEX_SETTINGS_PATH. */
+    const auto settings_path = std::filesystem::current_path() / "test_gex_settings.bin";
+    std::filesystem::remove(settings_path, ec);
+#if defined(_WIN32)
+    _putenv_s("GEX_SETTINGS_PATH", settings_path.string().c_str());
+#else
+    setenv("GEX_SETTINGS_PATH", settings_path.string().c_str(), 1);
+#endif
+
+    assert(gex_settings_reload() == 0);
+    GexSettings *opt = gex_settings_mut();
+    opt->output_mode = GEX_OUTPUT_WINDOWED;
+    opt->aspect_ratio = GEX_ASPECT_16_9;
+    opt->scaling_filter = GEX_SCALING_BILINEAR;
+    opt->framerate_60 = 0;
+    opt->vsync = 0;
+    opt->master_volume = 70;
+    opt->music_volume = 40;
+    opt->sfx_volume = 80;
+    opt->company_logos = 0;
+    opt->intro = 0;
+    opt->hints_in_levels = 0;
+    opt->hints_on_level_map = 0;
+    assert(gex_settings_save() == 1);
+
+    /* Clobber in-memory settings, reload from disk, and verify all fields. */
+    opt->output_mode = GEX_OUTPUT_EXCLUSIVE_FULLSCREEN;
+    opt->aspect_ratio = GEX_ASPECT_ORIGINAL;
+    opt->scaling_filter = GEX_SCALING_NEAREST;
+    opt->framerate_60 = 1;
+    opt->vsync = 1;
+    opt->master_volume = 100;
+    opt->music_volume = 100;
+    opt->sfx_volume = 100;
+    opt->company_logos = 1;
+    opt->intro = 1;
+    opt->hints_in_levels = 1;
+    opt->hints_on_level_map = 1;
+
+    assert(gex_settings_reload() == 1);
+    const GexSettings *reloaded = gex_settings_get();
+    assert(reloaded->output_mode == GEX_OUTPUT_WINDOWED);
+    assert(reloaded->aspect_ratio == GEX_ASPECT_16_9);
+    assert(reloaded->scaling_filter == GEX_SCALING_BILINEAR);
+    assert(reloaded->framerate_60 == 0);
+    assert(reloaded->vsync == 0);
+    assert(reloaded->master_volume == 70);
+    assert(reloaded->music_volume == 40);
+    assert(reloaded->sfx_volume == 80);
+    assert(reloaded->company_logos == 0);
+    assert(reloaded->intro == 0);
+    assert(reloaded->hints_in_levels == 0);
+    assert(reloaded->hints_on_level_map == 0);
+
+    std::filesystem::remove(settings_path, ec);
     std::puts("save_system_test: OK");
     return 0;
 }

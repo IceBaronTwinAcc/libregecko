@@ -5,23 +5,17 @@
 #include <cstdlib>
 #include <cstring>
 
-#include <dc/fs_vmu.h>
 #include <dc/maple.h>
 #include <dc/maple/vmu.h>
 #include <dc/vmu_pkg.h>
+#include <dc/vmufs.h>
 
 namespace {
 
 constexpr const char *kVmuFilename = "GEX_SAVE";
 
-bool find_vmu_path(char *out_path, std::size_t out_size) {
-    maple_device_t *dev = maple_enum_type(0, MAPLE_FUNC_MEMCARD);
-    if (!dev)
-        return false;
-    const char port = static_cast<char>('a' + dev->port);
-    const char unit = static_cast<char>('1' + dev->unit);
-    std::snprintf(out_path, out_size, "/vmu/%c%c/%s", port, unit, kVmuFilename);
-    return true;
+maple_device_t *find_vmu_device() {
+    return maple_enum_type(0, MAPLE_FUNC_MEMCARD);
 }
 
 /* 32x32 4-bit indexed ARGB4444 VMU icon (converted from GexSaveIcon.png). */
@@ -115,6 +109,94 @@ void update_vmu_lcd() {
 
 namespace {
 
+constexpr std::size_t kProgressPayloadSize = 1852u;
+constexpr std::size_t kMaxSettingsPayloadSize = 128u;
+constexpr std::size_t kMaxCombinedPayloadSize = kProgressPayloadSize + kMaxSettingsPayloadSize;
+
+maple_device_t *g_cached_dev = nullptr;
+uint8_t g_cached_progress[kProgressPayloadSize]{};
+bool g_progress_cached = false;
+uint8_t g_cached_settings[kMaxSettingsPayloadSize]{};
+std::size_t g_cached_settings_len = 0;
+bool g_settings_cached = false;
+
+void cache_progress(maple_device_t *dev, const uint8_t *data, std::size_t len) {
+    if (g_cached_dev != dev) {
+        g_cached_dev = dev;
+        g_settings_cached = false;
+        g_cached_settings_len = 0;
+    }
+    const std::size_t copy_len = len < kProgressPayloadSize ? len : kProgressPayloadSize;
+    if (copy_len > 0 && data)
+        std::memcpy(g_cached_progress, data, copy_len);
+    if (copy_len < kProgressPayloadSize)
+        std::memset(g_cached_progress + copy_len, 0, kProgressPayloadSize - copy_len);
+    g_progress_cached = true;
+}
+
+void cache_settings(maple_device_t *dev, const uint8_t *data, std::size_t len) {
+    if (g_cached_dev != dev) {
+        g_cached_dev = dev;
+        g_progress_cached = false;
+    }
+    const std::size_t copy_len = len < kMaxSettingsPayloadSize ? len : kMaxSettingsPayloadSize;
+    if (copy_len > 0 && data)
+        std::memcpy(g_cached_settings, data, copy_len);
+    g_cached_settings_len = copy_len;
+    g_settings_cached = true;
+}
+
+bool read_vmu_pkg_payload(maple_device_t *dev, const char *filename, uint8_t *out, std::size_t max_bytes,
+                          std::size_t *out_bytes) {
+    if (out_bytes)
+        *out_bytes = 0;
+    void *raw = nullptr;
+    int file_size = 0;
+    if (vmufs_read(dev, filename, &raw, &file_size) < 0 || !raw || file_size <= 0 || file_size > 65536) {
+        std::free(raw);
+        return false;
+    }
+
+    vmu_pkg_t pkg{};
+    if (vmu_pkg_parse(static_cast<uint8_t *>(raw), static_cast<size_t>(file_size), &pkg) < 0 || !pkg.data ||
+        pkg.data_len <= 0) {
+        std::free(raw);
+        return false;
+    }
+
+    const std::size_t copy_len =
+        static_cast<std::size_t>(pkg.data_len) < max_bytes ? static_cast<std::size_t>(pkg.data_len) : max_bytes;
+    std::memcpy(out, pkg.data, copy_len);
+    if (out_bytes)
+        *out_bytes = copy_len;
+    std::free(raw);
+    return true;
+}
+
+bool write_vmu_save_payload(maple_device_t *dev, const uint8_t *data, std::size_t bytes) {
+    uint8_t icon[512]{};
+    vmu_pkg_t pkg{};
+    std::strncpy(pkg.desc_short, "GEX", sizeof(pkg.desc_short) - 1);
+    std::strncpy(pkg.desc_long, "GEX", sizeof(pkg.desc_long) - 1);
+    std::strncpy(pkg.app_id, "GEX_DC", sizeof(pkg.app_id) - 1);
+    pkg.icon_cnt = 1;
+    pkg.icon_anim_speed = 0;
+    pkg.eyecatch_type = VMUPKG_EC_NONE;
+    pkg.data_len = static_cast<int>(bytes);
+    pkg.data = data;
+    build_vmu_icon(pkg.icon_pal, icon);
+    pkg.icon_data = icon;
+
+    uint8_t *pkg_out = nullptr;
+    int pkg_size = 0;
+    if (vmu_pkg_build(&pkg, &pkg_out, &pkg_size) < 0 || !pkg_out || pkg_size <= 0)
+        return false;
+
+    const int rc = vmufs_write(dev, kVmuFilename, pkg_out, pkg_size, VMUFS_OVERWRITE);
+    std::free(pkg_out);
+    return rc == 0;
+}
+
 } // namespace
 
 extern "C" int gex_platform_save_available(void) {
@@ -127,82 +209,130 @@ extern "C" int gex_platform_save_read(void *buffer, std::size_t max_bytes, std::
     if (!buffer || max_bytes == 0)
         return 0;
 
-    char path[64]{};
-    if (!find_vmu_path(path, sizeof(path)))
+    maple_device_t *dev = find_vmu_device();
+    if (!dev)
         return 0;
 
-    file_t fd = fs_open(path, O_RDONLY);
-    if (fd < 0)
+    uint8_t combined[kMaxCombinedPayloadSize]{};
+    std::size_t combined_len = 0;
+    if (!read_vmu_pkg_payload(dev, kVmuFilename, combined, sizeof(combined), &combined_len))
         return 0;
 
-    const ssize_t file_size = fs_total(fd);
-    if (file_size <= 0 || file_size > 65536) {
-        fs_close(fd);
-        return 0;
-    }
+    const std::size_t prog_len = combined_len < kProgressPayloadSize ? combined_len : kProgressPayloadSize;
+    cache_progress(dev, combined, prog_len);
+    if (combined_len > kProgressPayloadSize)
+        cache_settings(dev, combined + kProgressPayloadSize, combined_len - kProgressPayloadSize);
+    else
+        cache_settings(dev, nullptr, 0);
 
-    auto *raw = static_cast<uint8_t *>(std::malloc(static_cast<std::size_t>(file_size)));
-    if (!raw) {
-        fs_close(fd);
-        return 0;
-    }
-
-    const ssize_t got = fs_read(fd, raw, static_cast<std::size_t>(file_size));
-    fs_close(fd);
-    if (got != file_size) {
-        std::free(raw);
-        return 0;
-    }
-
-    vmu_pkg_t pkg{};
-    if (vmu_pkg_parse(raw, static_cast<size_t>(got), &pkg) < 0 || !pkg.data || pkg.data_len <= 0) {
-        std::free(raw);
-        return 0;
-    }
-
-    const std::size_t copy_len =
-        static_cast<std::size_t>(pkg.data_len) < max_bytes ? static_cast<std::size_t>(pkg.data_len) : max_bytes;
-    std::memcpy(buffer, pkg.data, copy_len);
+    const std::size_t copy_len = combined_len < max_bytes ? combined_len : max_bytes;
+    std::memcpy(buffer, combined, copy_len);
     if (out_bytes)
         *out_bytes = copy_len;
-    std::free(raw);
     return 1;
 }
 
 extern "C" int gex_platform_save_write(const void *buffer, std::size_t bytes) {
-    if (!buffer || bytes == 0)
+    if (!buffer || bytes == 0 || bytes > kProgressPayloadSize)
         return 0;
 
-    char path[64]{};
-    if (!find_vmu_path(path, sizeof(path)))
+    maple_device_t *dev = find_vmu_device();
+    if (!dev)
         return 0;
 
-    uint8_t icon[512]{};
-    vmu_pkg_t pkg{};
-    std::strncpy(pkg.desc_short, "GEX", sizeof(pkg.desc_short) - 1);
-    std::strncpy(pkg.desc_long, "GEX 3-Deck Save Data", sizeof(pkg.desc_long) - 1);
-    std::strncpy(pkg.app_id, "GEX_DC", sizeof(pkg.app_id) - 1);
-    pkg.icon_cnt = 1;
-    pkg.icon_anim_speed = 0;
-    pkg.eyecatch_type = VMUPKG_EC_NONE;
-    pkg.data_len = static_cast<int>(bytes);
-    pkg.data = static_cast<const uint8_t *>(buffer);
-    build_vmu_icon(pkg.icon_pal, icon);
-    pkg.icon_data = icon;
-
-    uint8_t *pkg_out = nullptr;
-    int pkg_size = 0;
-    if (vmu_pkg_build(&pkg, &pkg_out, &pkg_size) < 0 || !pkg_out || pkg_size <= 0)
-        return 0;
-
-    fs_unlink(path);
-    file_t fd = fs_open(path, O_WRONLY | O_TRUNC | O_CREAT);
-    if (fd < 0) {
-        std::free(pkg_out);
-        return 0;
+    uint8_t combined[kMaxCombinedPayloadSize]{};
+    std::size_t total_len = bytes;
+    if (g_settings_cached && g_cached_dev == dev) {
+        if (g_cached_settings_len > 0) {
+            std::memcpy(combined + kProgressPayloadSize, g_cached_settings, g_cached_settings_len);
+            total_len = kProgressPayloadSize + g_cached_settings_len;
+        }
+    } else {
+        std::size_t existing_len = 0;
+        if (read_vmu_pkg_payload(dev, kVmuFilename, combined, sizeof(combined), &existing_len) &&
+            existing_len > kProgressPayloadSize) {
+            cache_settings(dev, combined + kProgressPayloadSize, existing_len - kProgressPayloadSize);
+            total_len = existing_len;
+        } else {
+            cache_settings(dev, nullptr, 0);
+        }
     }
-    const ssize_t written = fs_write(fd, pkg_out, static_cast<std::size_t>(pkg_size));
-    fs_close(fd);
-    std::free(pkg_out);
-    return written == pkg_size ? 1 : 0;
+
+    std::memcpy(combined, buffer, bytes);
+    if (bytes < kProgressPayloadSize && total_len > kProgressPayloadSize)
+        std::memset(combined + bytes, 0, kProgressPayloadSize - bytes);
+
+    if (!write_vmu_save_payload(dev, combined, total_len))
+        return 0;
+
+    cache_progress(dev, static_cast<const uint8_t *>(buffer), bytes);
+    return 1;
+}
+
+extern "C" int gex_platform_settings_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
+    if (out_bytes)
+        *out_bytes = 0;
+    if (!buffer || max_bytes == 0)
+        return 0;
+
+    maple_device_t *dev = find_vmu_device();
+    if (!dev)
+        return 0;
+
+    uint8_t combined[kMaxCombinedPayloadSize]{};
+    std::size_t combined_len = 0;
+    if (read_vmu_pkg_payload(dev, kVmuFilename, combined, sizeof(combined), &combined_len)) {
+        const std::size_t prog_len = combined_len < kProgressPayloadSize ? combined_len : kProgressPayloadSize;
+        cache_progress(dev, combined, prog_len);
+        if (combined_len > kProgressPayloadSize) {
+            const std::size_t opt_len = combined_len - kProgressPayloadSize;
+            cache_settings(dev, combined + kProgressPayloadSize, opt_len);
+            const std::size_t copy_len = opt_len < max_bytes ? opt_len : max_bytes;
+            std::memcpy(buffer, combined + kProgressPayloadSize, copy_len);
+            if (out_bytes)
+                *out_bytes = copy_len;
+            return 1;
+        }
+    } else {
+        cache_progress(dev, nullptr, 0);
+    }
+
+    // Legacy fallback if a pre-merge GEX_OPT file exists on the VMU.
+    std::size_t legacy_len = 0;
+    if (read_vmu_pkg_payload(dev, "GEX_OPT", static_cast<uint8_t *>(buffer), max_bytes, &legacy_len)) {
+        cache_settings(dev, static_cast<const uint8_t *>(buffer), legacy_len);
+        if (out_bytes)
+            *out_bytes = legacy_len;
+        return 1;
+    }
+
+    cache_settings(dev, nullptr, 0);
+    return 0;
+}
+
+extern "C" int gex_platform_settings_write(const void *buffer, std::size_t bytes) {
+    if (!buffer || bytes == 0 || bytes > kMaxSettingsPayloadSize)
+        return 0;
+
+    maple_device_t *dev = find_vmu_device();
+    if (!dev)
+        return 0;
+
+    uint8_t combined[kMaxCombinedPayloadSize]{};
+    if (!g_progress_cached || g_cached_dev != dev) {
+        std::size_t existing_len = 0;
+        if (read_vmu_pkg_payload(dev, kVmuFilename, combined, kProgressPayloadSize, &existing_len))
+            cache_progress(dev, combined, existing_len);
+        else
+            cache_progress(dev, nullptr, 0);
+    }
+
+    std::memcpy(combined, g_cached_progress, kProgressPayloadSize);
+    std::memcpy(combined + kProgressPayloadSize, buffer, bytes);
+
+    if (!write_vmu_save_payload(dev, combined, kProgressPayloadSize + bytes))
+        return 0;
+
+    cache_settings(dev, static_cast<const uint8_t *>(buffer), bytes);
+    return 1;
 }

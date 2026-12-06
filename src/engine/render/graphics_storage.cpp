@@ -4,6 +4,7 @@
 #include "gex/engine/quarter_sine.h"
 #include "gex/engine/tile_packet_links.h"
 #include "gex/engine/vram_uploads.h"
+#include "gex/game/settings.h"
 
 extern "C" {
 short gBackgroundPaletteBlendStart, gBackgroundPaletteBlendEnd;
@@ -118,7 +119,7 @@ int gex_renderer_configured_width(int windowWidth, int windowHeight) {
         if (std::strcmp(aspectEnv, "4:3") == 0)
             return 320;
         if (std::strcmp(aspectEnv, "16:9") == 0)
-            return 400;
+            return 398;
         if (std::strcmp(aspectEnv, "16:10") == 0)
             return 360;
         if (std::strcmp(aspectEnv, "21:9") == 0)
@@ -131,6 +132,12 @@ int gex_renderer_configured_width(int windowWidth, int windowHeight) {
             if (ratio > 0.5)
                 return clamp_viewport_width(static_cast<int>(std::lround(224.0 * ratio)));
         }
+    }
+    if (const GexSettings *settings = gex_settings_get()) {
+        if (settings->aspect_ratio == GEX_ASPECT_ORIGINAL)
+            return 320;
+        if (settings->aspect_ratio == GEX_ASPECT_16_9)
+            return 398;
     }
     if (windowWidth > 0 && windowHeight > 0)
         return clamp_viewport_width(static_cast<int>(std::lround(224.0 * static_cast<double>(windowWidth) / windowHeight)));

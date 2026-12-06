@@ -1,4 +1,5 @@
 #include "gex/game/save.h"
+#include "gex/game/settings.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -7,34 +8,39 @@
 
 namespace {
 
+std::filesystem::path resolve_data_dir() {
+#if defined(_WIN32)
+    if (const char *appdata = std::getenv("APPDATA"); appdata && appdata[0] != '\0')
+        return std::filesystem::path(appdata) / "gex";
+#else
+    if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0] != '\0')
+        return std::filesystem::path(xdg) / "gex";
+    if (const char *home = std::getenv("HOME"); home && home[0] != '\0')
+        return std::filesystem::path(home) / ".local" / "share" / "gex";
+#endif
+    return {};
+}
+
 std::filesystem::path resolve_save_path() {
     if (const char *override_path = std::getenv("GEX_SAVE_PATH"); override_path && override_path[0] != '\0')
         return std::filesystem::path(override_path);
-#if defined(_WIN32)
-    if (const char *appdata = std::getenv("APPDATA"); appdata && appdata[0] != '\0')
-        return std::filesystem::path(appdata) / "gex" / "gex_save.bin";
-#else
-    if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0] != '\0')
-        return std::filesystem::path(xdg) / "gex" / "gex_save.bin";
-    if (const char *home = std::getenv("HOME"); home && home[0] != '\0')
-        return std::filesystem::path(home) / ".local" / "share" / "gex" / "gex_save.bin";
-#endif
-    return std::filesystem::path("gex_save.bin");
+    const auto dir = resolve_data_dir();
+    return dir.empty() ? std::filesystem::path("gex_save.bin") : (dir / "gex_save.bin");
 }
 
-} // namespace
-
-extern "C" int gex_platform_save_available(void) {
-    return 1;
+std::filesystem::path resolve_settings_path() {
+    if (const char *override_path = std::getenv("GEX_SETTINGS_PATH"); override_path && override_path[0] != '\0')
+        return std::filesystem::path(override_path);
+    const auto dir = resolve_data_dir();
+    return dir.empty() ? std::filesystem::path("gex_settings.bin") : (dir / "gex_settings.bin");
 }
 
-extern "C" int gex_platform_save_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
+int read_file_bytes(const std::filesystem::path &path, void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
     if (out_bytes)
         *out_bytes = 0;
     if (!buffer || max_bytes == 0)
         return 0;
 
-    const auto path = resolve_save_path();
     std::FILE *fp = std::fopen(path.string().c_str(), "rb");
     if (!fp)
         return 0;
@@ -48,11 +54,10 @@ extern "C" int gex_platform_save_read(void *buffer, std::size_t max_bytes, std::
     return 1;
 }
 
-extern "C" int gex_platform_save_write(const void *buffer, std::size_t bytes) {
+int write_file_bytes(const std::filesystem::path &path, const void *buffer, std::size_t bytes) {
     if (!buffer || bytes == 0)
         return 0;
 
-    const auto path = resolve_save_path();
     std::error_code ec;
     if (path.has_parent_path())
         std::filesystem::create_directories(path.parent_path(), ec);
@@ -81,4 +86,26 @@ extern "C" int gex_platform_save_write(const void *buffer, std::size_t bytes) {
         }
     }
     return 1;
+}
+
+} // namespace
+
+extern "C" int gex_platform_save_available(void) {
+    return 1;
+}
+
+extern "C" int gex_platform_save_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
+    return read_file_bytes(resolve_save_path(), buffer, max_bytes, out_bytes);
+}
+
+extern "C" int gex_platform_save_write(const void *buffer, std::size_t bytes) {
+    return write_file_bytes(resolve_save_path(), buffer, bytes);
+}
+
+extern "C" int gex_platform_settings_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
+    return read_file_bytes(resolve_settings_path(), buffer, max_bytes, out_bytes);
+}
+
+extern "C" int gex_platform_settings_write(const void *buffer, std::size_t bytes) {
+    return write_file_bytes(resolve_settings_path(), buffer, bytes);
 }

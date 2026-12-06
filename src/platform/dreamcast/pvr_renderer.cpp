@@ -2,8 +2,15 @@
 
 #include "gex/engine/archive_file.h"
 #include "gex/engine/graphics_storage.h"
+#include "gex/engine/audio_api.h"
 #include "gex/engine/render_api.h"
+
+extern "C" short gMenuPauseControlKeys[];
 #include "gex/engine/unaligned.h"
+#include "gex/game/level_api.h"
+#include "gex/game/object.h"
+#include "gex/game/player_api.h"
+#include "gex/game/settings.h"
 #include "gex/platform/renderer.h"
 
 #include <arch/timer.h>
@@ -139,10 +146,12 @@ constexpr std::uint8_t kFlagTextured = 1u << 0;
 constexpr std::uint8_t kFlagSemiTransparent = 1u << 1;
 
 struct TexturePageSlot {
-    pvr_ptr_t vram_addr{nullptr};
-    std::uint64_t dirty_mask[4]{0, 0, 0, 0}; // 256 bits = 16x16 grid of 16x16-pixel Morton blocks
+    pvr_ptr_t vram_addr[2]{nullptr, nullptr};
+    std::uint64_t dirty_mask[2][4]{{0, 0, 0, 0}, {0, 0, 0, 0}}; // 256 bits = 16x16 grid of 16x16-pixel Morton blocks
+    std::uint32_t buf_last_frame[2]{0, 0};                      // 1-based frame stamp when buffer was submitted to PVR
     std::uint32_t last_used_frame{0};
-    std::uint8_t mode{0};                    // 0=4bpp, 1=8bpp, 2=15bpp
+    std::uint8_t active_buf{0};
+    std::uint8_t mode{0}; // 0=4bpp, 1=8bpp, 2=15bpp
 };
 
 // 32-byte aligned staging buffer for twiddling dirty VRAM pages/blocks (32 KB; avoids 64 KB static arrays per JM-5).
@@ -296,6 +305,10 @@ class DreamcastPvrRenderer final : public RendererBackend {
         if (loading_card_vram_) {
             pvr_mem_free(loading_card_vram_);
             loading_card_vram_ = nullptr;
+        }
+        if (pause_banner_vram_) {
+            pvr_mem_free(pause_banner_vram_);
+            pause_banner_vram_ = nullptr;
         }
         if (hud_font_vram_) {
             pvr_mem_free(hud_font_vram_);
@@ -463,7 +476,11 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 for (int by = by0; by <= by1; ++by) {
                     const int word = by >> 2;
                     const int shift = (by & 3) * 16;
-                    slot.dirty_mask[word] |= static_cast<std::uint64_t>(xmask) << shift;
+                    const std::uint64_t bits = static_cast<std::uint64_t>(xmask) << shift;
+                    if (slot.vram_addr[0])
+                        slot.dirty_mask[0][word] |= bits;
+                    if (slot.vram_addr[1])
+                        slot.dirty_mask[1][word] |= bits;
                 }
             };
             for (int py = py0; py <= py1; ++py) {
@@ -472,7 +489,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 // 4bpp pages: 1 column (64 words = 256 px), 4 words per 16px block.
                 for (int px = col0; px <= col1; ++px) {
                     auto &slot = pages_[0][py * 16 + px];
-                    if (slot.vram_addr) {
+                    if (slot.vram_addr[0] || slot.vram_addr[1]) {
                         const int bx0 = std::max(0, (rx0 - px * 64) >> 2);
                         const int bx1 = std::min(15, (rx1 - px * 64) >> 2);
                         mark_dirty_blocks(slot, bx0, bx1, by0, by1);
@@ -482,7 +499,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 const int p8_lo = std::max(0, col0 - 1);
                 for (int px = p8_lo; px <= col1; ++px) {
                     auto &slot = pages_[1][py * 16 + px];
-                    if (slot.vram_addr) {
+                    if (slot.vram_addr[0] || slot.vram_addr[1]) {
                         const int bx0 = std::max(0, (rx0 - px * 64) >> 3);
                         const int bx1 = std::min(15, (rx1 - px * 64) >> 3);
                         if (bx0 <= bx1)
@@ -493,7 +510,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 const int p15_lo = std::max(0, col0 - 3);
                 for (int px = p15_lo; px <= col1; ++px) {
                     auto &slot = pages_[2][py * 16 + px];
-                    if (slot.vram_addr) {
+                    if (slot.vram_addr[0] || slot.vram_addr[1]) {
                         const int bx0 = std::max(0, (rx0 - px * 64) >> 4);
                         const int bx1 = std::min(15, (rx1 - px * 64) >> 4);
                         if (bx0 <= bx1)
@@ -518,14 +535,18 @@ class DreamcastPvrRenderer final : public RendererBackend {
     }
 
     void reset_vram() override {
-        ensure_render_idle();
+        wait_for_pvr_idle();
         for (auto &mode_slots : pages_) {
             for (auto &slot : mode_slots) {
-                if (slot.vram_addr) {
-                    pvr_mem_free(slot.vram_addr);
-                    slot.vram_addr = nullptr;
+                for (int b = 0; b < 2; ++b) {
+                    if (slot.vram_addr[b]) {
+                        pvr_mem_free(slot.vram_addr[b]);
+                        slot.vram_addr[b] = nullptr;
+                    }
+                    slot.dirty_mask[b][0] = slot.dirty_mask[b][1] = slot.dirty_mask[b][2] = slot.dirty_mask[b][3] = 0;
+                    slot.buf_last_frame[b] = 0;
                 }
-                slot.dirty_mask[0] = slot.dirty_mask[1] = slot.dirty_mask[2] = slot.dirty_mask[3] = 0;
+                slot.active_buf = 0;
             }
         }
         for (int i = 0; i < 2; ++i) {
@@ -562,6 +583,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
     }
 
     void begin_frame() override {
+        gex_renderer_set_viewport_width(gex_settings_get()->aspect_ratio == GEX_ASPECT_16_9 ? 398 : 320);
         op_cmds_.clear();
         pt_cmds_.clear();
         tr_cmds_.clear();
@@ -643,6 +665,9 @@ class DreamcastPvrRenderer final : public RendererBackend {
     }
 
     void draw_textured_quad(const TexturedQuadDraw &draw) override {
+        if ((draw.x[0] == draw.x[1] && draw.x[0] == draw.x[2] && draw.x[0] == draw.x[3]) ||
+            (draw.y[0] == draw.y[1] && draw.y[0] == draw.y[2] && draw.y[0] == draw.y[3]))
+            return;
         DrawCmd cmd{};
         for (int i = 0; i < 4; ++i) {
             cmd.x[i] = draw.x[i];
@@ -726,6 +751,11 @@ class DreamcastPvrRenderer final : public RendererBackend {
         const unsigned fb = gPaletteFadeInitialRed >= 0x80 ? 255u : static_cast<unsigned>(gPaletteFadeInitialRed) * 2u;
         const std::uint32_t argb = 0xFF000000u | (fr << 16) | (fg << 8) | fb;
 
+        const float fb_w = static_cast<float>(viewport_.framebuffer_width > 320 ? viewport_.framebuffer_width : 320);
+        const float sx = static_cast<float>(kScreenWidth) / fb_w;
+        const float x0 = (fb_w - 320.0f) * 0.5f * sx;
+        const float x1 = x0 + 320.0f * sx;
+
         const float u_max = static_cast<float>(backdrop_w_) / 512.0f;
         const float v_max = static_cast<float>(backdrop_h_) / 256.0f;
         pvr_dr_state_t dr;
@@ -733,7 +763,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         auto *ph = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
         *ph = hdr;
         pvr_dr_commit(ph);
-        const float xs[4] = {0.0f, static_cast<float>(kScreenWidth), 0.0f, static_cast<float>(kScreenWidth)};
+        const float xs[4] = {x0, x1, x0, x1};
         const float ys[4] = {0.0f, 0.0f, static_cast<float>(kScreenHeight), static_cast<float>(kScreenHeight)};
         const float us[4] = {0.0f, u_max, 0.0f, u_max};
         const float vs[4] = {0.0f, 0.0f, v_max, v_max};
@@ -851,6 +881,106 @@ class DreamcastPvrRenderer final : public RendererBackend {
         pvr_dr_finish();
     }
 
+    void ensure_pause_banner_uploaded() {
+        if (pause_banner_vram_)
+            return;
+        pause_banner_vram_ = pvr_mem_malloc(256u * 32u * sizeof(std::uint16_t));
+        if (!pause_banner_vram_)
+            return;
+        ensure_render_idle();
+        constexpr int kPauseW = 138;
+        constexpr int kPauseH = 27;
+        const short key = gMenuPauseControlKeys[0];
+        const auto to_pause_argb1555 = [key](short raw) -> std::uint16_t {
+            if (raw == key)
+                return 0u;
+            const auto v = static_cast<std::uint16_t>(raw);
+            // gMenuPauseControlKeys is stored in PS1 BGR555 (0BBBBBGGGGGRRRRR), matching gFramebufferPtr.
+            return static_cast<std::uint16_t>(0x8000u | ((v & 0x001Fu) << 10) | (v & 0x03E0u) | ((v >> 10) & 0x001Fu));
+        };
+        auto *dst_base = reinterpret_cast<volatile std::uint32_t *>(pause_banner_vram_);
+        for (int y = 0; y < 32; ++y) {
+            volatile std::uint32_t *dst = dst_base + static_cast<std::size_t>(y) * 128u;
+            if (y < kPauseH) {
+                const short *src = gMenuPauseControlKeys + static_cast<std::size_t>(y) * kPauseW;
+                for (int x = 0; x < 256; x += 2) {
+                    const std::uint16_t p0 = (x < kPauseW) ? to_pause_argb1555(src[x]) : 0u;
+                    const std::uint16_t p1 = (x + 1 < kPauseW) ? to_pause_argb1555(src[x + 1]) : 0u;
+                    dst[x >> 1] = static_cast<std::uint32_t>(p0) | (static_cast<std::uint32_t>(p1) << 16);
+                }
+            } else {
+                for (int x = 0; x < 128; ++x)
+                    dst[x] = 0u;
+            }
+        }
+    }
+
+    void submit_pause_overlay() {
+        pvr_dr_state_t dr;
+        pvr_dr_init(&dr);
+        // 50% translucent black dim quad over the frozen gameplay frame.
+        {
+            auto *ph = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
+            *ph = hdr_tr_untex_;
+            pvr_dr_commit(ph);
+            const float xs[4] = {0.0f, static_cast<float>(kScreenWidth), 0.0f, static_cast<float>(kScreenWidth)};
+            const float ys[4] = {0.0f, 0.0f, static_cast<float>(kScreenHeight), static_cast<float>(kScreenHeight)};
+            for (int i = 0; i < 4; ++i) {
+                auto *v = reinterpret_cast<pvr_vertex_t *>(pvr_dr_target(dr));
+                v->flags = (i == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+                v->x = xs[i];
+                v->y = ys[i];
+                v->z = 900.0f;
+                v->u = 0.0f;
+                v->v = 0.0f;
+                v->argb = 0x80000000u;
+                v->oargb = 0u;
+                pvr_dr_commit(v);
+            }
+        }
+        // Vanilla "PAUSED" bitmap (gMenuPauseControlKeys: 138x27) centered at (91, 106).
+        if (pause_banner_vram_) {
+            pvr_poly_cxt_t cxt;
+            pvr_poly_hdr_t hdr;
+            pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED, 256, 32,
+                             pause_banner_vram_, PVR_FILTER_NONE);
+            cxt.gen.culling = PVR_CULLING_NONE;
+            cxt.depth.comparison = PVR_DEPTHCMP_GEQUAL;
+            cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+            cxt.txr.env = PVR_TXRENV_REPLACE;
+            cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
+            pvr_poly_compile(&hdr, &cxt);
+
+            auto *ph = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
+            *ph = hdr;
+            pvr_dr_commit(ph);
+
+            constexpr float x0 = 91.0f;
+            constexpr float y0 = 106.0f;
+            constexpr float x1 = x0 + 138.0f;
+            constexpr float y1 = y0 + 27.0f;
+            constexpr float u1 = 138.0f / 256.0f;
+            constexpr float v1 = 27.0f / 32.0f;
+            const float xs[4] = {x0, x1, x0, x1};
+            const float ys[4] = {y0, y0, y1, y1};
+            const float us[4] = {0.0f, u1, 0.0f, u1};
+            const float vs[4] = {0.0f, 0.0f, v1, v1};
+            for (int i = 0; i < 4; ++i) {
+                auto *v = reinterpret_cast<pvr_vertex_t *>(pvr_dr_target(dr));
+                v->flags = (i == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+                v->x = xs[i];
+                v->y = ys[i];
+                v->z = 950.0f;
+                v->u = us[i];
+                v->v = vs[i];
+                v->argb = 0xFFFFFFFFu;
+                v->oargb = 0u;
+                pvr_dr_commit(v);
+            }
+        }
+        pvr_dr_finish();
+    }
+
     int submit_scene(const std::vector<DrawCmd> &op, const std::vector<DrawCmd> &pt,
                      const std::vector<DrawCmd> &tr, bool draw_backdrop, bool full_step, bool skip_prepare) {
         const bool sample_timing = (frame_count_ == 0 || frame_count_ == 9 || ((frame_count_ + 1) % 60) == 0);
@@ -868,6 +998,9 @@ class DreamcastPvrRenderer final : public RendererBackend {
         // 2. Assign hardware palette banks and ensure dirty VRAM pages are uploaded.
         if (!skip_prepare)
             prepare_palettes_and_textures(pt, tr);
+        const bool draw_pause_overlay = viewport_.freeze_frame && gMusicPlaybackPaused != 0;
+        if (draw_pause_overlay)
+            ensure_pause_banner_uploaded();
         const std::uint64_t t_prep = timer_us_gettime64();
 
         const float fb_w = static_cast<float>(viewport_.framebuffer_width > 320 ? viewport_.framebuffer_width : 320);
@@ -902,12 +1035,14 @@ class DreamcastPvrRenderer final : public RendererBackend {
             pvr_list_finish();
         }
 
-        if (!tr.empty() || has_pt_overbright || hud_font_vram_) {
+        if (!tr.empty() || has_pt_overbright || draw_pause_overlay || hud_font_vram_) {
             pvr_list_begin(PVR_LIST_TR_POLY);
             if (has_pt_overbright)
                 submit_overbright_pt_list(pt, sx, sy, y_off, full_step);
             if (!tr.empty())
                 submit_translucent_list(tr, sx, sy, y_off, full_step);
+            if (draw_pause_overlay)
+                submit_pause_overlay();
             if (hud_font_vram_)
                 submit_perf_hud();
             pvr_list_finish();
@@ -1343,11 +1478,30 @@ class DreamcastPvrRenderer final : public RendererBackend {
     }
 
     pvr_ptr_t evict_lru_page_and_alloc(std::size_t bytes) {
+        // First reclaim idle secondary ping-pong buffers before evicting any active page.
+        for (auto &mode_slots : pages_) {
+            for (auto &s : mode_slots) {
+                const int other = s.active_buf ^ 1;
+                if (!s.vram_addr[other])
+                    continue;
+                if (s.buf_last_frame[other] == frame_count_ + 1u)
+                    continue;
+                if (!render_idle_ && frame_count_ > 0 && s.buf_last_frame[other] == frame_count_)
+                    ensure_render_idle();
+                pvr_mem_free(s.vram_addr[other]);
+                s.vram_addr[other] = nullptr;
+                s.dirty_mask[other][0] = s.dirty_mask[other][1] = s.dirty_mask[other][2] = s.dirty_mask[other][3] = 0;
+                s.buf_last_frame[other] = 0;
+                pvr_ptr_t mem = pvr_mem_malloc(bytes);
+                if (mem)
+                    return mem;
+            }
+        }
         for (;;) {
             TexturePageSlot *victim = nullptr;
             for (auto &mode_slots : pages_) {
                 for (auto &s : mode_slots) {
-                    if (!s.vram_addr || s.last_used_frame == frame_count_)
+                    if ((!s.vram_addr[0] && !s.vram_addr[1]) || s.last_used_frame == frame_count_)
                         continue;
                     if (!victim || s.last_used_frame < victim->last_used_frame)
                         victim = &s;
@@ -1356,9 +1510,16 @@ class DreamcastPvrRenderer final : public RendererBackend {
             if (!victim)
                 return nullptr;
             ensure_render_idle();
-            pvr_mem_free(victim->vram_addr);
-            victim->vram_addr = nullptr;
-            victim->dirty_mask[0] = victim->dirty_mask[1] = victim->dirty_mask[2] = victim->dirty_mask[3] = 0;
+            for (int b = 0; b < 2; ++b) {
+                if (victim->vram_addr[b]) {
+                    pvr_mem_free(victim->vram_addr[b]);
+                    victim->vram_addr[b] = nullptr;
+                }
+                victim->dirty_mask[b][0] = victim->dirty_mask[b][1] = victim->dirty_mask[b][2] =
+                    victim->dirty_mask[b][3] = 0;
+                victim->buf_last_frame[b] = 0;
+            }
+            victim->active_buf = 0;
             pvr_ptr_t mem = pvr_mem_malloc(bytes);
             if (mem)
                 return mem;
@@ -1368,42 +1529,84 @@ class DreamcastPvrRenderer final : public RendererBackend {
     pvr_ptr_t ensure_texture_page(int mode, int page_x, int page_y) {
         const int slot_idx = page_y * 16 + page_x;
         TexturePageSlot &slot = pages_[mode][slot_idx];
+        const std::uint32_t cur_stamp = frame_count_ + 1u;
         slot.last_used_frame = frame_count_;
-        if (!slot.vram_addr) {
+
+        auto is_buf_busy = [&](int b) {
+            return !render_idle_ && frame_count_ > 0 && slot.buf_last_frame[b] == frame_count_;
+        };
+
+        int buf = slot.active_buf;
+        if (!slot.vram_addr[buf]) {
             const std::size_t bytes = (mode == 0) ? 32768u : (mode == 1 ? 65536u : 131072u);
-            slot.vram_addr = pvr_mem_malloc(bytes);
-            if (!slot.vram_addr)
-                slot.vram_addr = evict_lru_page_and_alloc(bytes);
-            if (!slot.vram_addr) {
+            slot.vram_addr[buf] = pvr_mem_malloc(bytes);
+            if (!slot.vram_addr[buf])
+                slot.vram_addr[buf] = evict_lru_page_and_alloc(bytes);
+            if (!slot.vram_addr[buf]) {
                 ++accum_oom_;
                 return nullptr;
             }
             slot.mode = static_cast<std::uint8_t>(mode);
-            slot.dirty_mask[0] = slot.dirty_mask[1] = slot.dirty_mask[2] = slot.dirty_mask[3] = 0;
+            slot.dirty_mask[buf][0] = slot.dirty_mask[buf][1] = slot.dirty_mask[buf][2] = slot.dirty_mask[buf][3] = 0;
+            slot.buf_last_frame[buf] = cur_stamp;
             // Brand-new VRAM allocation is never referenced by the previous frame's ISP pass.
             ++frame_uploads_;
             if (mode == 0)
-                twiddle_page_4bpp(page_x, page_y, slot.vram_addr);
+                twiddle_page_4bpp(page_x, page_y, slot.vram_addr[buf]);
             else if (mode == 1)
-                twiddle_page_8bpp(page_x, page_y, slot.vram_addr);
+                twiddle_page_8bpp(page_x, page_y, slot.vram_addr[buf]);
             else
-                twiddle_page_15bpp(page_x, page_y, slot.vram_addr);
-            return slot.vram_addr;
+                twiddle_page_15bpp(page_x, page_y, slot.vram_addr[buf]);
+            return slot.vram_addr[buf];
         }
 
-        const std::uint64_t any_dirty =
-            slot.dirty_mask[0] | slot.dirty_mask[1] | slot.dirty_mask[2] | slot.dirty_mask[3];
-        if (!any_dirty)
-            return slot.vram_addr;
+        const std::uint64_t any_dirty = slot.dirty_mask[buf][0] | slot.dirty_mask[buf][1] | slot.dirty_mask[buf][2] |
+                                        slot.dirty_mask[buf][3];
+        if (!any_dirty) {
+            slot.buf_last_frame[buf] = cur_stamp;
+            return slot.vram_addr[buf];
+        }
 
-        const int dirty_count = __builtin_popcountll(slot.dirty_mask[0]) + __builtin_popcountll(slot.dirty_mask[1]) +
-                                __builtin_popcountll(slot.dirty_mask[2]) + __builtin_popcountll(slot.dirty_mask[3]);
+        // If the active buffer is currently being read by the previous frame's ISP pass,
+        // ping-pong to the other buffer so we never stall on pvr_wait_render_done().
+        bool need_sync = false;
+        if (is_buf_busy(buf)) {
+            const int other = buf ^ 1;
+            if (!slot.vram_addr[other]) {
+                const std::size_t bytes = (mode == 0) ? 32768u : (mode == 1 ? 65536u : 131072u);
+                pvr_ptr_t mem = pvr_mem_malloc(bytes);
+                if (mem) {
+                    slot.vram_addr[other] = mem;
+                    slot.active_buf = static_cast<std::uint8_t>(other);
+                    slot.dirty_mask[other][0] = slot.dirty_mask[other][1] = slot.dirty_mask[other][2] =
+                        slot.dirty_mask[other][3] = 0;
+                    slot.buf_last_frame[other] = cur_stamp;
+                    ++frame_uploads_;
+                    if (mode == 0)
+                        twiddle_page_4bpp(page_x, page_y, mem);
+                    else if (mode == 1)
+                        twiddle_page_8bpp(page_x, page_y, mem);
+                    else
+                        twiddle_page_15bpp(page_x, page_y, mem);
+                    return mem;
+                }
+                need_sync = true;
+            } else if (!is_buf_busy(other)) {
+                buf = other;
+                slot.active_buf = static_cast<std::uint8_t>(other);
+            } else {
+                need_sync = true;
+            }
+        }
+
+        const std::uint64_t *dmask = slot.dirty_mask[buf];
+        const int dirty_count = __builtin_popcountll(dmask[0]) + __builtin_popcountll(dmask[1]) +
+                                __builtin_popcountll(dmask[2]) + __builtin_popcountll(dmask[3]);
         const int max_partial = (mode == 2) ? 64 : 96;
         ++frame_uploads_;
 
         if (dirty_count >= max_partial) {
             if (mode == 0) {
-                // Stage full 4bpp page in RAM while ISP finishes previous frame, then sync before sq_cpy.
                 const std::uint8_t *vram_bytes = reinterpret_cast<const std::uint8_t *>(gex::vram.data());
                 const std::size_t base_row_byte =
                     static_cast<std::size_t>(page_y * 256) * 2048u + static_cast<std::size_t>(page_x) * 128u;
@@ -1420,23 +1623,23 @@ class DreamcastPvrRenderer final : public RendererBackend {
                         g_twiddle_stage_4bpp[idx1] = static_cast<std::uint8_t>((p0 >> 4) | (p1 & 0xF0u));
                     }
                 }
-                ensure_render_idle();
-                sq_cpy(slot.vram_addr, g_twiddle_stage_4bpp, sizeof(g_twiddle_stage_4bpp));
+                if (need_sync)
+                    ensure_render_idle();
+                sq_cpy(slot.vram_addr[buf], g_twiddle_stage_4bpp, sizeof(g_twiddle_stage_4bpp));
             } else {
-                ensure_render_idle();
+                if (need_sync)
+                    ensure_render_idle();
                 if (mode == 1)
-                    twiddle_page_8bpp(page_x, page_y, slot.vram_addr);
+                    twiddle_page_8bpp(page_x, page_y, slot.vram_addr[buf]);
                 else
-                    twiddle_page_15bpp(page_x, page_y, slot.vram_addr);
+                    twiddle_page_15bpp(page_x, page_y, slot.vram_addr[buf]);
             }
         } else {
-            // Partial Morton-block update: twiddle only dirty 16x16 blocks into main RAM staging
-            // BEFORE ensure_render_idle() so SH-4 overlaps twiddling with the ISP, then sq_cpy each block.
             const std::size_t block_bytes = (mode == 0) ? 128u : (mode == 1 ? 256u : 512u);
             std::uint32_t dst_offsets[96];
             int count = 0;
             for (int w = 0; w < 4; ++w) {
-                std::uint64_t m = slot.dirty_mask[w];
+                std::uint64_t m = dmask[w];
                 while (m) {
                     const int bit = __builtin_ctzll(m);
                     m &= m - 1u;
@@ -1456,15 +1659,17 @@ class DreamcastPvrRenderer final : public RendererBackend {
                     ++count;
                 }
             }
-            ensure_render_idle();
-            auto *dst_bytes = reinterpret_cast<std::uint8_t *>(slot.vram_addr);
+            if (need_sync)
+                ensure_render_idle();
+            auto *dst_bytes = reinterpret_cast<std::uint8_t *>(slot.vram_addr[buf]);
             for (int i = 0; i < count; ++i)
                 sq_cpy(dst_bytes + dst_offsets[i], g_twiddle_stage_4bpp + static_cast<std::size_t>(i) * block_bytes,
                        block_bytes);
         }
 
-        slot.dirty_mask[0] = slot.dirty_mask[1] = slot.dirty_mask[2] = slot.dirty_mask[3] = 0;
-        return slot.vram_addr;
+        slot.dirty_mask[buf][0] = slot.dirty_mask[buf][1] = slot.dirty_mask[buf][2] = slot.dirty_mask[buf][3] = 0;
+        slot.buf_last_frame[buf] = cur_stamp;
+        return slot.vram_addr[buf];
     }
 
     std::uint32_t clut_generation(int mode, std::uint16_t clut) const {
@@ -1858,7 +2063,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
         std::uint16_t u_lo = 0, u_hi = 0, v_lo = 0, v_hi = 0;
         float u_min_f = 0.0f, u_max_f = 0.0f, v_min_f = 0.0f, v_max_f = 0.0f;
         if (textured) {
-            constexpr float kUvInset = 1.0f / 256.0f;
+            const bool axis_aligned =
+                (cmd.x[0] == cmd.x[2] && cmd.x[1] == cmd.x[3] && cmd.y[0] == cmd.y[1] && cmd.y[2] == cmd.y[3]);
             if (cmd.u[0] == cmd.u[2] && cmd.u[1] == cmd.u[3] && cmd.v[0] == cmd.v[1] && cmd.v[2] == cmd.v[3]) {
                 u_lo = (cmd.u[0] < cmd.u[1]) ? cmd.u[0] : cmd.u[1];
                 u_hi = (cmd.u[0] < cmd.u[1]) ? cmd.u[1] : cmd.u[0];
@@ -1874,10 +2080,17 @@ class DreamcastPvrRenderer final : public RendererBackend {
                     if (cmd.v[i] > v_hi) v_hi = cmd.v[i];
                 }
             }
-            u_min_f = static_cast<float>(u_lo) + (u_hi > u_lo ? kUvInset : 0.0f);
-            u_max_f = static_cast<float>(u_hi) - (u_hi > u_lo ? kUvInset : 0.0f);
-            v_min_f = static_cast<float>(v_lo) + (v_hi > v_lo ? kUvInset : 0.0f);
-            v_max_f = static_cast<float>(v_hi) - (v_hi > v_lo ? kUvInset : 0.0f);
+            const int quad_w = std::abs(static_cast<int>(cmd.x[1]) - static_cast<int>(cmd.x[0]));
+            const int quad_h = std::abs(static_cast<int>(cmd.y[2]) - static_cast<int>(cmd.y[0]));
+            const bool minified = axis_aligned && (quad_w < static_cast<int>(u_hi - u_lo) ||
+                                                   quad_h < static_cast<int>(v_hi - v_lo));
+            // Rotated or minified quads can overshoot a 1/256-texel inset due to subpixel
+            // interpolation precision and bleed into adjacent tightly packed VRAM sprites.
+            const float uv_inset = (!axis_aligned || minified) ? 0.5f : (1.0f / 256.0f);
+            u_min_f = static_cast<float>(u_lo) + (u_hi > u_lo ? uv_inset : 0.0f);
+            u_max_f = static_cast<float>(u_hi) - (u_hi > u_lo ? uv_inset : 0.0f);
+            v_min_f = static_cast<float>(v_lo) + (v_hi > v_lo ? uv_inset : 0.0f);
+            v_max_f = static_cast<float>(v_hi) - (v_hi > v_lo ? uv_inset : 0.0f);
         }
         for (int i = 0; i < 4; ++i) {
             auto *v = reinterpret_cast<pvr_vertex_t *>(pvr_dr_target(dr));
@@ -1947,15 +2160,18 @@ class DreamcastPvrRenderer final : public RendererBackend {
         pvr_dr_finish();
     }
 
-    std::uint32_t build_mode3(const DrawCmd &cmd, int bank) const {
+    std::uint32_t build_mode3(const DrawCmd &cmd, int bank) {
         const int mode = (cmd.tpage >> 7) & 3;
         const int px = cmd.tpage & 0xF;
         const int py = (cmd.tpage >> 4) & 1;
         if (mode > 2)
             return 0;
-        const pvr_ptr_t addr = pages_[mode][py * 16 + px].vram_addr;
+        auto &slot = pages_[mode][py * 16 + px];
+        const pvr_ptr_t addr = slot.vram_addr[slot.active_buf];
         if (!addr)
             return 0;
+        // Full-step presentation can reuse preparation from the preceding half-step.
+        slot.buf_last_frame[slot.active_buf] = frame_count_ + 1u;
         std::uint32_t m3 = to_pvr_txr_ptr(addr);
         if (mode == 0) {
             m3 |= PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(bank >= 0 ? bank : 0);
@@ -2107,8 +2323,14 @@ class DreamcastPvrRenderer final : public RendererBackend {
         pvr_dr_finish();
     }
 
+    static constexpr int kHudFontWidth = 128;
+    static constexpr int kHudFontHeight = 16;
+    static constexpr int kHudGlyphSize = 8;
+    static constexpr int kHudGlyphsPerRow = kHudFontWidth / kHudGlyphSize;
+    static constexpr char kHudGlyphChars[] = "0123456789.FPSmsLXY-";
+
     void init_perf_hud() {
-        static constexpr std::uint8_t kGlyphs[16][7] = {
+        static constexpr std::uint8_t kGlyphs[][7] = {
             {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}, // 0
             {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}, // 1
             {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F}, // 2
@@ -2125,20 +2347,28 @@ class DreamcastPvrRenderer final : public RendererBackend {
             {0x0E, 0x11, 0x10, 0x0E, 0x01, 0x11, 0x0E}, // S
             {0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15}, // m
             {0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E}, // s
+            {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}, // L
+            {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}, // X
+            {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}, // Y
+            {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}, // -
         };
+        constexpr int glyph_count = sizeof(kGlyphs) / sizeof(kGlyphs[0]);
+        static_assert(glyph_count == sizeof(kHudGlyphChars) - 1);
+        static_assert(glyph_count <= kHudGlyphsPerRow * (kHudFontHeight / kHudGlyphSize));
 
-        hud_font_vram_ = pvr_mem_malloc(128u * 16u * sizeof(std::uint16_t));
+        alignas(32) std::uint16_t tex[kHudFontWidth * kHudFontHeight]{};
+        hud_font_vram_ = pvr_mem_malloc(sizeof(tex));
         if (!hud_font_vram_)
             return;
 
-        alignas(32) std::uint16_t tex[128 * 16]{};
-        for (int g = 0; g < 16; ++g) {
-            const int gx = g * 8;
+        for (int g = 0; g < glyph_count; ++g) {
+            const int gx = (g % kHudGlyphsPerRow) * kHudGlyphSize;
+            const int gy = (g / kHudGlyphsPerRow) * kHudGlyphSize;
             for (int row = 0; row < 7; ++row) {
                 const std::uint8_t bits = kGlyphs[g][row];
                 for (int col = 0; col < 5; ++col) {
                     if (bits & (0x10u >> col)) {
-                        tex[(row + 1) * 128 + gx + col + 2] = 0x8000u; // 1px black drop shadow
+                        tex[(gy + row + 1) * kHudFontWidth + gx + col + 2] = 0x8000u; // 1px black drop shadow
                     }
                 }
             }
@@ -2146,7 +2376,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 const std::uint8_t bits = kGlyphs[g][row];
                 for (int col = 0; col < 5; ++col) {
                     if (bits & (0x10u >> col)) {
-                        tex[row * 128 + gx + col + 1] = 0xFFFFu; // crisp opaque white glyph
+                        tex[(gy + row) * kHudFontWidth + gx + col + 1] = 0xFFFFu; // crisp opaque white glyph
                     }
                 }
             }
@@ -2154,8 +2384,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
         sq_cpy(hud_font_vram_, tex, sizeof(tex));
 
         pvr_poly_cxt_t cxt;
-        pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED, 128, 16,
-                         hud_font_vram_, PVR_FILTER_NONE);
+        pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED, kHudFontWidth,
+                         kHudFontHeight, hud_font_vram_, PVR_FILTER_NONE);
         cxt.gen.culling = PVR_CULLING_NONE;
         cxt.depth.comparison = PVR_DEPTHCMP_GEQUAL;
         cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
@@ -2199,29 +2429,24 @@ class DreamcastPvrRenderer final : public RendererBackend {
         hud_frames_ = 0;
     }
 
-    static int hud_glyph_index(char c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        switch (c) {
-        case '.': return 10;
-        case 'F': return 11;
-        case 'P': return 12;
-        case 'S': return 13;
-        case 'm': return 14;
-        case 's': return 15;
-        default: return -1;
-        }
-    }
-
     void submit_perf_hud() {
         const std::size_t len = std::strlen(hud_text_);
         if (len == 0)
             return;
+        char location[32]{};
+        if (gLevelLoadedLevelIndex >= 0 && gLevelLoadedLevelIndex == gCurrentLevelIndex && gLevelTileDrawingEnabled &&
+            gBlockAnims && gBlockAnims->map && gPlayerObject) {
+            std::snprintf(location, sizeof(location), "L%d X%d Y%d", gLevelLoadedLevelIndex,
+                          static_cast<int>(gPlayerObject->gob_xpos >> 16),
+                          static_cast<int>(gPlayerObject->gob_ypos >> 16));
+        }
+        const std::size_t location_len = std::strlen(location);
         constexpr float kCharStep = 7.0f;
-        const float text_w = static_cast<float>(len) * kCharStep;
+        const float text_w = static_cast<float>(std::max(len, location_len)) * kCharStep;
         const float box_w = text_w + 6.0f;
         const float box_x = static_cast<float>(kScreenWidth) * 0.5f - box_w * 0.5f;
         constexpr float kBoxY = 10.0f;
-        constexpr float kBoxH = 11.0f;
+        const float box_h = location_len ? 21.0f : 11.0f;
 
         pvr_dr_state_t dr;
         pvr_dr_init(&dr);
@@ -2233,7 +2458,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         bg_hdr->m2.blend_dst = PVR_BLEND_INVSRCALPHA;
         pvr_dr_commit(bg_hdr);
         const float bxs[4] = {box_x, box_x + box_w, box_x, box_x + box_w};
-        const float bys[4] = {kBoxY, kBoxY, kBoxY + kBoxH, kBoxY + kBoxH};
+        const float bys[4] = {kBoxY, kBoxY, kBoxY + box_h, kBoxY + box_h};
         for (int i = 0; i < 4; ++i) {
             auto *v = reinterpret_cast<pvr_vertex_t *>(pvr_dr_target(dr));
             v->flags = (i == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
@@ -2252,19 +2477,28 @@ class DreamcastPvrRenderer final : public RendererBackend {
         *fg_hdr = hdr_hud_font_;
         pvr_dr_commit(fg_hdr);
 
-        float cx = box_x + 3.0f;
-        const float cy = kBoxY + 2.0f;
-        constexpr float kInv128 = 1.0f / 128.0f;
-        constexpr float kV1 = 8.0f / 16.0f;
+        submit_hud_line(dr, hud_text_, len, kCharStep, kBoxY + 2.0f, hud_argb_);
+        if (location_len)
+            submit_hud_line(dr, location, location_len, kCharStep, kBoxY + 12.0f, 0xFFFFFFFFu);
+        pvr_dr_finish();
+    }
+
+    static void submit_hud_line(pvr_dr_state_t &dr, const char *text, std::size_t len, float step, float y,
+                                std::uint32_t color) {
+        float cx = (static_cast<float>(kScreenWidth) - static_cast<float>(len) * step) * 0.5f;
         for (std::size_t idx = 0; idx < len; ++idx) {
-            const int g = hud_glyph_index(hud_text_[idx]);
-            if (g >= 0) {
-                const float u0 = static_cast<float>(g * 8) * kInv128;
-                const float u1 = static_cast<float>(g * 8 + 8) * kInv128;
-                const float xs[4] = {cx, cx + 8.0f, cx, cx + 8.0f};
-                const float ys[4] = {cy, cy, cy + 8.0f, cy + 8.0f};
+            if (const char *glyph = std::strchr(kHudGlyphChars, text[idx])) {
+                const int g = static_cast<int>(glyph - kHudGlyphChars);
+                const int gx = (g % kHudGlyphsPerRow) * kHudGlyphSize;
+                const int gy = (g / kHudGlyphsPerRow) * kHudGlyphSize;
+                const float u0 = static_cast<float>(gx) / kHudFontWidth;
+                const float u1 = static_cast<float>(gx + kHudGlyphSize) / kHudFontWidth;
+                const float v0 = static_cast<float>(gy) / kHudFontHeight;
+                const float v1 = static_cast<float>(gy + kHudGlyphSize) / kHudFontHeight;
+                const float xs[4] = {cx, cx + kHudGlyphSize, cx, cx + kHudGlyphSize};
+                const float ys[4] = {y, y, y + kHudGlyphSize, y + kHudGlyphSize};
                 const float us[4] = {u0, u1, u0, u1};
-                const float vs[4] = {0.0f, 0.0f, kV1, kV1};
+                const float vs[4] = {v0, v0, v1, v1};
                 for (int i = 0; i < 4; ++i) {
                     auto *v = reinterpret_cast<pvr_vertex_t *>(pvr_dr_target(dr));
                     v->flags = (i == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
@@ -2273,14 +2507,13 @@ class DreamcastPvrRenderer final : public RendererBackend {
                     v->z = 999.5f;
                     v->u = us[i];
                     v->v = vs[i];
-                    v->argb = hud_argb_;
+                    v->argb = color;
                     v->oargb = 0u;
                     pvr_dr_commit(v);
                 }
             }
-            cx += kCharStep;
+            cx += step;
         }
-        pvr_dr_finish();
     }
 
     pvr_poly_hdr_t hdr_op_untex_{};
@@ -2348,6 +2581,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
     int backdrop_h_{0};
 
     pvr_ptr_t loading_card_vram_{nullptr};
+    pvr_ptr_t pause_banner_vram_{nullptr};
     bool loading_card_uploaded_{false};
     bool loading_card_active_{false};
     int loading_card_x_{0};

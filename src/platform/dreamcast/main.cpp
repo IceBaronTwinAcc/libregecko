@@ -2,6 +2,7 @@
 
 #include "gex/engine/sound_bank.h"
 #include "gex/game/level_directory.h"
+#include "gex/game/settings.h"
 #include "gex/game/string_resources.h"
 #include "gex/platform/input.h"
 #include "gex/platform/renderer.h"
@@ -22,6 +23,9 @@ void SND_Destroy();
 KOS_INIT_FLAGS(INIT_DEFAULT);
 
 int main(int /*argc*/, char ** /*argv*/) {
+    // Return cleanly to the Dreamcast BIOS menu on exit instead of jumping to a dcload stub.
+    arch_set_exit_path(ARCH_EXIT_MENU);
+
     // Raise KOS scheduler frequency from 100 Hz to 333 Hz for smooth thread/audio wakeup (JM-14).
     thd_set_hz(333);
 
@@ -60,6 +64,9 @@ int main(int /*argc*/, char ** /*argv*/) {
         return 1;
     }
 
+    gex_settings_init();
+    gex_settings_apply_video();
+
     auto window = gex::VideoWindow::create();
     auto renderer = gex::dc::create_pvr_renderer();
     auto video_player = gex::dc::create_video_player();
@@ -87,6 +94,9 @@ int main(int /*argc*/, char ** /*argv*/) {
     gex::bind_renderer(nullptr);
     gex::bind_video_window(nullptr);
     SND_Destroy();
+    video_player.reset();
+    renderer.reset();
+    window.reset();
     gex::dc::shutdown_vblank();
     snd_stream_shutdown();
     pvr_shutdown();

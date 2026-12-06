@@ -1,18 +1,12 @@
 #include "gex/engine/render_api.h"
+#include "gex/game/settings.h"
 #include "gex/platform/fs.h"
 #include "gex/platform/renderer.h"
 #include "gex/platform/timer.h"
 
-#include <cstdlib>
-#include <cstring>
-
 namespace {
 bool gex_60hz_enabled() {
-    static const bool enabled = [] {
-        const char *env = std::getenv("GEX_FPS");
-        return !(env && std::strcmp(env, "30") == 0);
-    }();
-    return enabled;
+    return gex_settings_framerate_60() != 0;
 }
 
 int gCelDrawUseFullStepNext = 0;
@@ -24,11 +18,14 @@ extern "C" {
 extern unsigned char gCelDrawPreviousBufferIndex;
 extern unsigned char gGraphicsCurrentCelBufferIndex;
 extern int gTimerCurrentFrameCount;
+int gCelDrawDirectHalfStepPresented = 0;
+int gCelDrawInHalfStep = 0;
 
 void GFX_Flush(void);
 
 int CEL_PresentInterpolatedHalfStep(void) {
     gCelDrawUseFullStepNext = 0;
+    gCelDrawDirectHalfStepPresented = 0;
     if (!gex_60hz_enabled())
         return 0;
     const bool direct = gex_renderer_uses_direct_submission();
@@ -37,6 +34,17 @@ int CEL_PresentInterpolatedHalfStep(void) {
         return 0;
     if (direct && (gGraphicsRedrawRequested != 0 || gGraphicsFlushSuppressed != 0 || gTimerCurrentFrameCount == 0))
         return 0;
+
+    if (direct) {
+        // Direct VSync-paced backends (e.g. Dreamcast PVR) pace half-step and full-step
+        // submissions directly on hardware VBlank (2 VBlanks = 33.33ms = 30Hz game logic).
+        // Never software-sleep right up to the VBlank edge or skip half-steps on timer drift,
+        // which otherwise phase-locks the loop at 30 FPS after a single frame hitch.
+        submit_vram_uploads();
+        const int presented = gex_renderer_present_half_step();
+        gCelDrawDirectHalfStepPresented = presented ? 1 : 0;
+        return presented;
+    }
 
     // 33, 33, 34 ms per 30 Hz tick -> exact 100 ms / 3 ticks = 60.000 Hz presentation.
     const int phaseBonus = (gCelDrawPacePhase == 2) ? 1 : 0;
@@ -51,19 +59,15 @@ int CEL_PresentInterpolatedHalfStep(void) {
         return 0;
 
     submit_vram_uploads();
-    if (direct) {
-        while (static_cast<int>(gex_milliseconds()) < midpoint)
-            gex_sleep(0);
-        return gex_renderer_present_half_step();
-    }
-
     *gGraphicsGraphicsQueueSpriteDrawPacketsTable |= 0xffffff;
     gex_renderer_submit_packets(gCelDrawBuffers[gCelDrawBufferIndex]);
 
     while (static_cast<int>(gex_milliseconds()) < midpoint)
         gex_sleep(0);
 
+    gCelDrawInHalfStep = 1;
     GFX_Flush();
+    gCelDrawInHalfStep = 0;
     gCelDrawUseFullStepNext = 1;
     return 1;
 }

@@ -10,6 +10,7 @@
 #include "gex/engine/glob_runtime.h"
 #include "gex/engine/globals.h"
 #include "gex/engine/unaligned.h"
+#include "gex/game/settings.h"
 
 // --- help_box_clid ---
 typedef unsigned int uint;
@@ -97,6 +98,10 @@ void HelpBoxInit(void *gob) {
     GXObject *obj = static_cast<GXObject *>(gob);
     int isDataReady = 0;
     Glob *data = static_cast<Glob *>(obj->load_data());
+    if (data && !gex_settings_hints_in_levels()) {
+        GOB_RemoveObject(obj);
+        return;
+    }
     if (data && data->gxlob_version && data->gxlob_numAnims > 0 && data->gxlob_numFrames && data->gxlob_numFrames[0] == 1)
         isDataReady = 1;
     const uint32_t flashTime = static_cast<uint32_t>(obj->gob_flashTime);

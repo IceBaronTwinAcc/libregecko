@@ -12,11 +12,25 @@
 
 namespace {
 
-// 16384 bytes per stereo channel (~371 ms total, ~185 ms per half-buffer at 22050 Hz S16).
-// Static SFX play directly on AICA hardware channels, so this stream only carries music and
-// long voices and benefits from generous buffering without crackling or excessive SH-4 polling.
-constexpr int kChannelBufferBytes = 16384;
+// 8192 bytes per stereo channel (~185 ms total, ~92.8 ms per half-buffer at 22050 Hz S16).
+// Keeping each refill to 2048 stereo frames (4096 bytes/ch) ensures:
+// 1. Gex's 22050-byte music ring (11025-byte halves refilled every 100 ms by SoundThread)
+//    is never overrun by a single mix burst.
+// 2. Mixing + FIFO-paced spu_memload completes in ~1.5 ms instead of stalling the 60 FPS loop.
+constexpr int kChannelBufferBytes = 8192;
 constexpr int kMaxRequestBytes = kChannelBufferBytes * 2;
+
+// Balance music stream level (~59% of AICA 16-bit DAC full scale) with AICA SFX (130)
+// and FMV streams (150) while preserving headroom against DAC clipping.
+constexpr int kDcMusicBaseVolume = 150;
+
+std::mutex &dc_stream_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+snd_stream_hnd_t g_active_dc_stream = SND_STREAM_INVALID;
+int g_dc_master_volume_pct = 100;
 
 class DreamcastPcmOutput final : public PcmOutput {
   public:
@@ -34,7 +48,11 @@ class DreamcastPcmOutput final : public PcmOutput {
         snd_stream_set_userdata(stream_, this);
         running_.store(true, std::memory_order_release);
         snd_stream_start(stream_, static_cast<int>(pcm_output_rate), 1);
-        snd_stream_volume(stream_, 240);
+        {
+            std::lock_guard<std::mutex> guard(dc_stream_mutex());
+            g_active_dc_stream = stream_;
+            snd_stream_volume(stream_, (kDcMusicBaseVolume * g_dc_master_volume_pct) / 100);
+        }
         poll_thread_ = thd_create(0, &DreamcastPcmOutput::poll_entry, this);
         if (!poll_thread_) {
             running_.store(false, std::memory_order_release);
@@ -43,7 +61,7 @@ class DreamcastPcmOutput final : public PcmOutput {
             stream_ = SND_STREAM_INVALID;
             return false;
         }
-        thd_set_prio(poll_thread_, PRIO_DEFAULT - 2);
+        thd_set_prio(poll_thread_, PRIO_DEFAULT - 1);
         return true;
     }
 
@@ -69,9 +87,12 @@ class DreamcastPcmOutput final : public PcmOutput {
             dst_r[i] = src[i * 2 + 1];
         }
         const std::size_t chan_bytes = frames * sizeof(std::int16_t);
-        spu_memload_sq(left - SPU_RAM_UNCACHED_BASE, dst_l, chan_bytes);
+        // Use serialized, FIFO-paced G2 PIO (dc_spu_memload -> spu_memload) rather than
+        // spu_memload_sq so every 32-byte burst respects the Dreamcast G2 FIFO (g2_fifo_wait),
+        // never interleaves across threads, and never contends with PVR Store Queues.
+        dc_spu_memload(left - SPU_RAM_UNCACHED_BASE, dst_l, chan_bytes);
         if (right)
-            spu_memload_sq(right - SPU_RAM_UNCACHED_BASE, dst_r, chan_bytes);
+            dc_spu_memload(right - SPU_RAM_UNCACHED_BASE, dst_r, chan_bytes);
         return total_bytes;
     }
 
@@ -92,6 +113,11 @@ class DreamcastPcmOutput final : public PcmOutput {
             poll_thread_ = nullptr;
         }
         if (stream_ != SND_STREAM_INVALID) {
+            {
+                std::lock_guard<std::mutex> guard(dc_stream_mutex());
+                if (g_active_dc_stream == stream_)
+                    g_active_dc_stream = SND_STREAM_INVALID;
+            }
             snd_stream_stop(stream_);
             snd_stream_destroy(stream_);
             stream_ = SND_STREAM_INVALID;
@@ -107,6 +133,37 @@ class DreamcastPcmOutput final : public PcmOutput {
 };
 
 } // namespace
+
+void dc_pcm_set_master_volume(int percent) {
+    const int clamped = std::clamp(percent, 0, 100);
+    std::lock_guard<std::mutex> guard(dc_stream_mutex());
+    g_dc_master_volume_pct = clamped;
+    if (g_active_dc_stream != SND_STREAM_INVALID)
+        snd_stream_volume(g_active_dc_stream, (kDcMusicBaseVolume * clamped) / 100);
+}
+
+namespace {
+std::mutex &spu_upload_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+} // namespace
+
+void dc_spu_memload(std::uintptr_t dst, const void *src, std::size_t length) {
+    if (!src || length == 0)
+        return;
+    // KOS spu_memload() calls g2_fifo_wait() outside g2_lock(), so serialize all SPU
+    // uploads across threads to guarantee two threads cannot race into the 32-byte G2 FIFO.
+    std::lock_guard<std::mutex> guard(spu_upload_mutex());
+    spu_memload(dst, const_cast<void *>(src), length);
+}
+
+void dc_spu_memset(std::uintptr_t dst, std::uint32_t value, std::size_t length) {
+    if (length == 0)
+        return;
+    std::lock_guard<std::mutex> guard(spu_upload_mutex());
+    spu_memset(dst, value, length);
+}
 
 PcmHandle pcm_open(PcmMix mix, void *context) {
     if (!mix)

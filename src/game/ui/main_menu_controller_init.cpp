@@ -31,9 +31,10 @@ void MainMenuControllerInit(GXObject *gex) {
     start = GOB_FindWithWork0(0x7b, 1);
     start->gob_work7 |= 1;
     start->set_work_ptr_slot(1, STRING_START);
+    static char kStrMainMenuOptions[] = "Options";
     passwordObject = GOB_FindWithWork0(0x7b, 2);
     passwordObject->gob_work7 |= 1;
-    passwordObject->set_work_ptr_slot(1, STRING_PASSWORD);
+    passwordObject->set_work_ptr_slot(1, kStrMainMenuOptions);
     exitObject = GOB_FindWithWork0(0x7b, 3);
     exitObject->gob_work7 |= 1;
     exitObject->set_work_ptr_slot(1, STRING_EXIT);

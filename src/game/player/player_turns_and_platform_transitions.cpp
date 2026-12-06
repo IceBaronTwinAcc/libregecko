@@ -355,6 +355,8 @@ void PlayerSideJump(GXObject *gob) {
         gob->gob_work0 -= 0x10000;
         gob->gob_currentFrameIndex++;
         if (gob->gob_currentFrameIndex > 2) {
+            if (gob->gob_angle == 0xc00000)
+                gob->gob_angle = 0;
             gob->gob_ypos += 0x100000;
             gPlayerSideJumpVelocity = 0xfffe0000;
             gob->gob_oldContourDist = 0xfffe0000;

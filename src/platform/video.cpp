@@ -26,6 +26,15 @@ void gex::bind_video_window(VideoWindow *window) {
     gMainWindowHandle = window ? window->native_handle() : nullptr;
 }
 
+extern "C" void gex_video_apply_settings(int output_mode, int aspect_ratio, int scaling_filter, int vsync) {
+    if (!display)
+        return;
+    display->set_output_mode(output_mode);
+    display->set_aspect_ratio(aspect_ratio);
+    display->set_scaling_filter(scaling_filter);
+    display->set_vsync(vsync);
+}
+
 void gex::bind_input_backend(InputBackend *backend) {
     input_backend = backend;
 }

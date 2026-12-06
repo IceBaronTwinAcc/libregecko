@@ -1,5 +1,10 @@
 #include "dc_platform.h"
 
+#include "gex/engine/audio_api.h"
+#include "gex/engine/globals.h"
+#include "gex/engine/render_api.h"
+#include "gex/game/globals.h"
+
 #include <dc/maple.h>
 #include <dc/maple/controller.h>
 #include <dc/maple/purupuru.h>
@@ -57,8 +62,6 @@ InputFrame DreamcastInputBackend::poll(bool sample_primary) {
         bits |= action(Action::Run);
     if (state && state->ltrig > 64)
         bits |= action(Action::AlternateLash);
-    if (btn & CONT_START)
-        bits |= action(Action::Pause);
 
     if (sample_primary)
         frame.primary = bits;
@@ -73,10 +76,25 @@ InputFrame DreamcastInputBackend::poll(bool sample_primary) {
     else if (pressed & CONT_DPAD_RIGHT)
         frame.direction = MenuDirection::Right;
 
-    if (pressed & CONT_START)
-        frame.character = 0x1b;
-    else if (pressed & CONT_A)
+    if (pressed & CONT_START) {
+        // In active gameplay levels (gGameLevelFlowState == 1, excluding demos, the overworld map,
+        // and menu/UI levels 63..69), Start toggles the vanilla PC pause loop
+        // (gGraphicsRedrawRequested + gMusicPlaybackPaused) rather than the leftover 3DO/PS1
+        // Action::LegacyConsolePause black-screen handler. Everywhere else, Start sends ESC (0x1b).
+        const bool in_gameplay_level = gGameLevelFlowState == 1 && !gDemoShowing && !gLevelM1EnterLevelStateFlag &&
+                                       (gCurrentLevelIndex < 63 || gCurrentLevelIndex > 69);
+        if (gGraphicsRedrawRequested != 0 && gMusicPlaybackPaused != 0) {
+            gGraphicsRedrawRequested = 0;
+            gMusicPlaybackPaused = 0;
+        } else if (in_gameplay_level && gGraphicsRedrawRequested == 0) {
+            gGraphicsRedrawRequested = 1;
+            gMusicPlaybackPaused = 1;
+        } else {
+            frame.character = 0x1b;
+        }
+    } else if (pressed & CONT_A) {
         frame.character = '\r';
+    }
 
     return frame;
 }

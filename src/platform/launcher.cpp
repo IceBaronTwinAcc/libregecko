@@ -1,33 +1,193 @@
-#include "gex/game/level_directory.h"
 #include "gex/engine/sound_bank.h"
+#include "gex/game/level_directory.h"
+#include "gex/game/retail_data.h"
+#include "gex/game/settings.h"
 #include "gex/game/string_resources.h"
 #include "gex/platform/video.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
 
 extern "C" {
 int GameMain(int skipIntro);
 void SND_Destroy();
 }
 
+namespace {
+
+int fold_ascii(unsigned char ch) {
+    return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
+}
+
+bool equal_folded(const std::string &left, const std::string &right) {
+    return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(), [](char a, char b) {
+               return fold_ascii(static_cast<unsigned char>(a)) == fold_ascii(static_cast<unsigned char>(b));
+           });
+}
+
+std::filesystem::path get_executable_dir(const char *argv0) {
+    std::error_code ec;
+#if defined(_WIN32)
+    std::vector<wchar_t> buf(MAX_PATH);
+    for (;;) {
+        const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0)
+            break;
+        if (len < buf.size())
+            return std::filesystem::path(buf.data(), buf.data() + len).parent_path();
+        buf.resize(buf.size() * 2);
+    }
+#elif defined(__linux__)
+    std::vector<char> buf(4096);
+    const ssize_t len = readlink("/proc/self/exe", buf.data(), buf.size() - 1);
+    if (len > 0) {
+        buf[static_cast<std::size_t>(len)] = '\0';
+        return std::filesystem::path(buf.data()).parent_path();
+    }
+#endif
+    if (argv0 && *argv0) {
+        const auto p = std::filesystem::weakly_canonical(std::filesystem::path(argv0), ec);
+        if (!ec && !p.empty())
+            return p.parent_path();
+    }
+    return std::filesystem::current_path(ec);
+}
+
+std::filesystem::path find_entry_case_insensitive(const std::filesystem::path &dir, const std::string &target,
+                                                  bool want_directory) {
+    std::error_code ec;
+    const auto direct = dir / target;
+    const auto direct_status = std::filesystem::status(direct, ec);
+    if (!ec && (want_directory ? std::filesystem::is_directory(direct_status)
+                               : std::filesystem::is_regular_file(direct_status))) {
+        return direct;
+    }
+
+    ec.clear();
+    std::filesystem::directory_iterator it(dir, ec);
+    if (ec)
+        return {};
+    for (const std::filesystem::directory_iterator end; it != end; it.increment(ec)) {
+        if (ec)
+            return {};
+        const auto name = it->path().filename().string();
+        if (!equal_folded(name, target))
+            continue;
+        std::error_code status_ec;
+        const auto st = std::filesystem::status(it->path(), status_ec);
+        if (!status_ec &&
+            (want_directory ? std::filesystem::is_directory(st) : std::filesystem::is_regular_file(st))) {
+            return it->path();
+        }
+    }
+    return {};
+}
+
+void print_usage(const char *program) {
+    std::fprintf(stderr,
+                 "Usage: %s [--skip-intro] [--assets-dir DIR]\n"
+                 "       %s [--skip-intro] STRINGS LEVEL_DIRECTORY DEMO_SEQUENCE SOUND_SIZES\n"
+                 "\n"
+                 "By default, assets and retail metadata (GEX.exe) are loaded from <exe_dir>/Gex.\n",
+                 program, program);
+}
+
+} // namespace
+
 int main(int argc, char **argv) {
     int skip_intro = 0;
-    int arg_index = 1;
-    if (argc == 6 && std::strcmp(argv[1], "--skip-intro") == 0) {
-        skip_intro = 1;
-        arg_index = 2;
-    } else if (argc != 5) {
-        std::fputs("Run gex_desktop [--skip-intro] STRINGS LEVEL_DIRECTORY DEMO_SEQUENCE SOUND_SIZES "
-                   "from the retail asset directory.\n",
-                   stderr);
+    std::filesystem::path assets_dir_arg;
+    std::vector<const char *> positional;
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--skip-intro") == 0) {
+            skip_intro = 1;
+        } else if (std::strcmp(argv[i], "--assets-dir") == 0) {
+            if (i + 1 >= argc) {
+                std::fputs("--assets-dir requires a directory path\n", stderr);
+                return 2;
+            }
+            assets_dir_arg = argv[++i];
+        } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        } else {
+            positional.push_back(argv[i]);
+        }
+    }
+
+    if (!positional.empty() && positional.size() != 4) {
+        print_usage(argv[0]);
         return 2;
     }
-    if (!gex::load_retail_strings(argv[arg_index]) || !gex::load_retail_level_data(argv[arg_index + 1]) ||
-        !gex::load_retail_demo_sequence(argv[arg_index + 2]) || !gex::load_retail_sound_sizes(argv[arg_index + 3])) {
-        std::fputs("GEX startup metadata could not be loaded\n", stderr);
-        return 1;
+
+    if (positional.size() == 4) {
+        if (!assets_dir_arg.empty()) {
+            std::error_code ec;
+            std::filesystem::current_path(assets_dir_arg, ec);
+            if (ec) {
+                std::fprintf(stderr, "Could not open asset directory '%s': %s\n", assets_dir_arg.string().c_str(),
+                             ec.message().c_str());
+                return 1;
+            }
+        }
+        if (!gex::load_retail_strings(positional[0]) || !gex::load_retail_level_data(positional[1]) ||
+            !gex::load_retail_demo_sequence(positional[2]) || !gex::load_retail_sound_sizes(positional[3])) {
+            std::fputs("GEX startup metadata could not be loaded\n", stderr);
+            return 1;
+        }
+    } else {
+        std::filesystem::path asset_dir;
+        if (!assets_dir_arg.empty()) {
+            asset_dir = assets_dir_arg;
+        } else {
+            const auto exe_dir = get_executable_dir(argc > 0 ? argv[0] : nullptr);
+            asset_dir = find_entry_case_insensitive(exe_dir, "Gex", true);
+            if (asset_dir.empty())
+                asset_dir = exe_dir / "Gex";
+        }
+
+        std::error_code ec;
+        asset_dir = std::filesystem::absolute(asset_dir, ec);
+        if (ec || !std::filesystem::is_directory(asset_dir, ec)) {
+            std::fprintf(stderr,
+                         "Asset directory not found: %s\n"
+                         "Place the retail Gex assets (including GEX.exe) there or pass --assets-dir DIR.\n",
+                         asset_dir.string().c_str());
+            return 1;
+        }
+
+        const auto exe_path = find_entry_case_insensitive(asset_dir, "GEX.exe", false);
+        if (exe_path.empty()) {
+            std::fprintf(stderr, "Retail GEX.exe not found in asset directory: %s\n", asset_dir.string().c_str());
+            return 1;
+        }
+
+        std::filesystem::current_path(asset_dir, ec);
+        if (ec) {
+            std::fprintf(stderr, "Could not switch to asset directory '%s': %s\n", asset_dir.string().c_str(),
+                         ec.message().c_str());
+            return 1;
+        }
+
+        if (!gex::load_retail_data_from_exe(exe_path.string().c_str())) {
+            std::fputs("GEX startup metadata could not be loaded from GEX.exe\n", stderr);
+            return 1;
+        }
     }
+
+    gex_settings_init();
 
     auto window = gex::VideoWindow::create();
     if (!window)

@@ -1,0 +1,56 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+enum GexOutputMode : int {
+    GEX_OUTPUT_EXCLUSIVE_FULLSCREEN = 0,
+    GEX_OUTPUT_FULLSCREEN_WINDOW = 1,
+    GEX_OUTPUT_WINDOWED = 2,
+};
+
+enum GexAspectRatio : int {
+    GEX_ASPECT_ORIGINAL = 0,
+    GEX_ASPECT_16_9 = 1,
+    GEX_ASPECT_DISPLAY = 2,
+};
+
+enum GexScalingFilter : int {
+    GEX_SCALING_NEAREST = 0,
+    GEX_SCALING_BILINEAR = 1,
+};
+
+struct GexSettings {
+    int output_mode;        // GexOutputMode (PC only)
+    int aspect_ratio;       // GexAspectRatio (PC: Original/16:9/Display, DC: Original/16:9)
+    int scaling_filter;     // GexScalingFilter (PC only)
+    int framerate_60;       // 0 = 30 FPS, 1 = 60 FPS
+    int vsync;              // 0 = Off, 1 = On (PC only)
+    int master_volume;      // 0..100
+    int music_volume;       // 0..100
+    int sfx_volume;         // 0..100
+    int company_logos;      // 0 = Off, 1 = On (GEX000.AVI)
+    int intro;              // 0 = Off, 1 = On (GEX001.AVI + GEX002.AVI)
+    int hints_in_levels;    // 0 = Off, 1 = On (level '?' hint objects)
+    int hints_on_level_map; // 0 = Off, 1 = On (map tutorial popups)
+};
+
+extern "C" {
+void gex_settings_init(void);
+void gex_settings_apply_all(void);
+int gex_settings_reload(void);
+void gex_settings_apply_video(void);
+void gex_settings_apply_audio(void);
+int gex_settings_save(void);
+const GexSettings *gex_settings_get(void);
+GexSettings *gex_settings_mut(void);
+
+int gex_settings_framerate_60(void);
+int gex_settings_company_logos_enabled(void);
+int gex_settings_intro_enabled(void);
+int gex_settings_hints_in_levels(void);
+int gex_settings_hints_on_level_map(void);
+
+int gex_platform_settings_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes);
+int gex_platform_settings_write(const void *buffer, std::size_t bytes);
+}

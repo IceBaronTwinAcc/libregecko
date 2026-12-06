@@ -19,6 +19,23 @@ void GOB_KeepOutOfTiles(GXObject *gob) {
     tileHitMask |= collision_tile_attribute_is_solid(edges.right, edges.top) ? 0x10 : 0;
     tileHitMask |= collision_tile_attribute_is_solid(edges.left, edges.bottom) ? 0x100 : 0;
     tileHitMask |= collision_tile_attribute_is_solid(edges.right, edges.bottom) ? 0x1000 : 0;
+    if (tileHitMask == 0 && (edges.right - edges.left) >= 0x200000) {
+        int midX = edges.left + ((edges.right - edges.left) >> 1);
+        if (collision_tile_attribute_is_solid(midX, edges.top) ||
+            collision_tile_attribute_is_solid(midX, edges.bottom)) {
+            uint32_t tileBase = static_cast<uint32_t>(midX) & ~0x1fffffu;
+            if (gob->gob_xold >= midX) {
+                uint32_t tileRight = tileBase + 0x200000u;
+                gob->gob_xpos = static_cast<int32_t>(static_cast<uint32_t>(gob->gob_xpos) +
+                                                     (tileRight - static_cast<uint32_t>(edges.left)));
+            } else {
+                uint32_t tileLeft = tileBase - 0x10000u;
+                gob->gob_xpos = static_cast<int32_t>(static_cast<uint32_t>(gob->gob_xpos) -
+                                                     (static_cast<uint32_t>(edges.right) - tileLeft));
+            }
+            return;
+        }
+    }
     switch (tileHitMask) {
     case 0x1:
     case 0x100:

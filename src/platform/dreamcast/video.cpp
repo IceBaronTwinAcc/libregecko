@@ -1,5 +1,7 @@
 #include "dc_platform.h"
+#include "../pcm_output_state.h"
 
+#include "gex/game/settings.h"
 #include "gex/platform/video.h"
 
 #include <arch/cache.h>
@@ -8,6 +10,7 @@
 #include <dc/maple/controller.h>
 #include <dc/pvr.h>
 #include <dc/sound/stream.h>
+#include <dc/spu.h>
 #include <dc/sq.h>
 #include <kos/dbgio.h>
 #include <kos/fs.h>
@@ -38,7 +41,8 @@ constexpr float kScreenW = 320.0f;
 constexpr float kScreenH = 240.0f;
 constexpr int kAudioSampleRate = 22050;
 constexpr std::uint64_t kFrameUs = 66667u; // Exact 15.000 fps (4 vsyncs @ 60 Hz)
-constexpr std::size_t kAudioBufBytes = 16384u;
+constexpr std::size_t kAudioBufBytes = 32768u; // 32 KB mono S16 ring (~743 ms total, ~371 ms per half-buffer)
+constexpr std::uint64_t kAudioPollIntervalUs = 10000u; // Poll AICA playhead at 100 Hz (avoids G2 bus hammering)
 constexpr std::size_t kRingChunkBytes = 32768u; // Multiple of 2048 & 32 for multi-sector GD-ROM DMA
 constexpr std::size_t kRingChunkCount = 8u;     // 256 KB async read-ahead ring buffer
 
@@ -104,30 +108,30 @@ struct PcmStreamState {
     std::uint8_t *data{nullptr};
     std::size_t size{0};
     std::size_t pos{0};
-    alignas(32) std::uint8_t out_buf[kAudioBufBytes]{};
 
     ~PcmStreamState() {
         std::free(data);
     }
 };
 
-void *pcm_audio_callback(snd_stream_hnd_t hnd, int smp_req, int *smp_recv) {
+// Direct synchronous FIFO-paced G2 PIO transfer to AICA SPU RAM (bypasses KOS's async G2
+// spu_dma_transfer path and avoids SQ-to-G2 FIFO overruns / Store Queue contention during YUV uploads).
+std::size_t pcm_direct_callback(snd_stream_hnd_t hnd, uintptr_t left, uintptr_t /*right*/, std::size_t size_req) {
     auto *st = reinterpret_cast<PcmStreamState *>(snd_stream_get_userdata(hnd));
-    if (!st || smp_req <= 0) {
-        *smp_recv = 0;
-        return nullptr;
+    if (!st || size_req == 0)
+        return 0;
+    const std::size_t want = std::min<std::size_t>(size_req, kAudioBufBytes / 2u) & ~std::size_t{3u};
+    if (want == 0)
+        return 0;
+    const uintptr_t spu_dst = left - SPU_RAM_UNCACHED_BASE;
+    if (st->pos < st->size) {
+        // st->data is 32-byte aligned and zero-padded by kAudioBufBytes past st->size.
+        dc_spu_memload(spu_dst, st->data + st->pos, want);
+        st->pos = std::min(st->pos + want, st->size);
+    } else {
+        dc_spu_memset(spu_dst, 0, want);
     }
-    const std::size_t want = std::min<std::size_t>(static_cast<std::size_t>(smp_req), kAudioBufBytes);
-    const std::size_t avail = (st->pos < st->size) ? (st->size - st->pos) : 0u;
-    const std::size_t got = std::min(want, avail);
-    if (got > 0) {
-        std::memcpy(st->out_buf, st->data + st->pos, got);
-        st->pos += got;
-    }
-    if (got < want)
-        std::memset(st->out_buf + got, 0, want - got);
-    *smp_recv = static_cast<int>(want);
-    return st->out_buf;
+    return want;
 }
 
 void upload_yuv420_hw(pvr_ptr_t tex_vram, const std::uint8_t *y_plane, const std::uint8_t *u_plane,
@@ -204,16 +208,49 @@ void upload_yuv420_hw(pvr_ptr_t tex_vram, const std::uint8_t *y_plane, const std
 }
 
 void draw_video_quad(const pvr_poly_hdr_t &hdr, float u_max, float v_max) {
+    const GexSettings *settings = gex_settings_get();
+    const bool anamorphic_16_9 = settings && settings->aspect_ratio == GEX_ASPECT_16_9;
+    // In 16:9 anamorphic mode, pillarbox 4:3 FMVs (320 * 320 / 400 = 256px centered)
+    // so the 16:9 display stretches them back to true 4:3 instead of widescreen.
+    const float x0 = anamorphic_16_9 ? 32.0f : 0.0f;
+    const float x1 = anamorphic_16_9 ? (kScreenW - 32.0f) : kScreenW;
+
     pvr_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
 
     pvr_dr_state_t dr;
     pvr_dr_init(&dr);
+    if (anamorphic_16_9) {
+        pvr_poly_cxt_t bg_cxt;
+        pvr_poly_hdr_t bg_hdr;
+        pvr_poly_cxt_col(&bg_cxt, PVR_LIST_OP_POLY);
+        bg_cxt.gen.culling = PVR_CULLING_NONE;
+        bg_cxt.gen.shading = PVR_SHADE_FLAT;
+        pvr_poly_compile(&bg_hdr, &bg_cxt);
+        auto *bph = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
+        *bph = bg_hdr;
+        pvr_dr_commit(bph);
+        const float bxs[4] = {0.0f, kScreenW, 0.0f, kScreenW};
+        const float bys[4] = {0.0f, 0.0f, kScreenH, kScreenH};
+        for (int i = 0; i < 4; ++i) {
+            auto *v = reinterpret_cast<pvr_vertex_t *>(pvr_dr_target(dr));
+            v->flags = (i == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+            v->x = bxs[i];
+            v->y = bys[i];
+            v->z = 0.25f;
+            v->u = 0.0f;
+            v->v = 0.0f;
+            v->argb = 0xFF000000u;
+            v->oargb = 0u;
+            pvr_dr_commit(v);
+        }
+    }
+
     auto *ph = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
     *ph = hdr;
     pvr_dr_commit(ph);
 
-    const float xs[4] = {0.0f, kScreenW, 0.0f, kScreenW};
+    const float xs[4] = {x0, x1, x0, x1};
     const float ys[4] = {0.0f, 0.0f, kScreenH, kScreenH};
     const float us[4] = {0.0f, u_max, 0.0f, u_max};
     const float vs[4] = {0.0f, 0.0f, v_max, v_max};
@@ -311,14 +348,14 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
         if (afd != FILEHND_INVALID) {
             const ssize_t sz = fs_total(afd);
             if (sz > 0) {
-                const std::size_t alloc_sz = (static_cast<std::size_t>(sz) + 31u) & ~std::size_t{31u};
+                const std::size_t total_sz = static_cast<std::size_t>(sz);
+                const std::size_t alloc_sz = (total_sz + kAudioBufBytes + 31u) & ~std::size_t{31u};
                 auto *aligned_buf = static_cast<std::uint8_t *>(memalign(32u, alloc_sz));
                 if (aligned_buf) {
                     audio_state = std::make_unique<PcmStreamState>();
                     audio_state->data = aligned_buf;
                     constexpr std::size_t kPcmDmaChunk = 131072u;
                     std::size_t off = 0;
-                    const std::size_t total_sz = static_cast<std::size_t>(sz);
                     while (off < total_sz) {
                         const std::size_t want = std::min(kPcmDmaChunk, total_sz - off);
                         const ssize_t got = fs_read(afd, aligned_buf + off, want);
@@ -326,11 +363,15 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
                             break;
                         off += static_cast<std::size_t>(got);
                     }
+                    std::memset(aligned_buf + off, 0, alloc_sz - off);
                     audio_state->size = off;
-                    shnd = snd_stream_alloc(pcm_audio_callback, static_cast<int>(kAudioBufBytes));
+                    shnd = snd_stream_alloc(nullptr, static_cast<int>(kAudioBufBytes));
                     if (shnd != SND_STREAM_INVALID) {
+                        const GexSettings *settings = gex_settings_get();
+                        const int master_pct = settings ? std::clamp(settings->master_volume, 0, 100) : 100;
+                        snd_stream_set_callback_direct(shnd, pcm_direct_callback);
                         snd_stream_set_userdata(shnd, audio_state.get());
-                        snd_stream_volume(shnd, 255);
+                        snd_stream_volume(shnd, (150 * master_pct) / 100);
                     }
                 }
             }
@@ -393,6 +434,16 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
         constexpr std::uint32_t kSkipMask = CONT_START | CONT_A | CONT_B;
         std::uint32_t prev_buttons = read_controller_buttons();
         bool audio_started = false;
+        std::uint64_t last_audio_poll_us = 0;
+        auto maybe_poll_audio = [&]() {
+            if (shnd == SND_STREAM_INVALID || !audio_started)
+                return;
+            const std::uint64_t now = timer_us_gettime64();
+            if (now - last_audio_poll_us >= kAudioPollIntervalUs) {
+                snd_stream_poll(shnd);
+                last_audio_poll_us = now;
+            }
+        };
         std::uint64_t start_us = 0;
         std::uint64_t frame_idx = 0;
         std::uint64_t work_t0 = timer_us_gettime64();
@@ -415,9 +466,8 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
                 while (ring->head.load(std::memory_order_relaxed) == ring->tail.load(std::memory_order_acquire)) {
                     if (ring->eof.load(std::memory_order_acquire))
                         break;
-                    if (shnd != SND_STREAM_INVALID && audio_started)
-                        snd_stream_poll(shnd);
-                    thd_pass();
+                    maybe_poll_audio();
+                    thd_sleep(2);
                 }
                 const unsigned h = ring->head.load(std::memory_order_relaxed);
                 if (h == ring->tail.load(std::memory_order_acquire))
@@ -444,10 +494,10 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
                     if (shnd != SND_STREAM_INVALID)
                         snd_stream_start(shnd, kAudioSampleRate, 0);
                     start_us = timer_us_gettime64();
+                    last_audio_poll_us = start_us;
                     work_t0 = start_us;
                 }
-                if (shnd != SND_STREAM_INVALID)
-                    snd_stream_poll(shnd);
+                maybe_poll_audio();
 
                 // Ensure the PowerVR2 TA is idle before programming PVR_YUV_ADDR/CFG and bursting to PVR_TA_YUV_CONV.
                 pvr_wait_ready();
@@ -466,8 +516,7 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
 
                 const std::uint64_t target_us = start_us + frame_idx * kFrameUs;
                 while (timer_us_gettime64() < target_us) {
-                    if (shnd != SND_STREAM_INVALID)
-                        snd_stream_poll(shnd);
+                    maybe_poll_audio();
                     const std::uint32_t b = read_controller_buttons();
                     const std::uint32_t p = b & ~prev_buttons;
                     prev_buttons = b;
@@ -475,7 +524,11 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
                         cancelled_.store(true, std::memory_order_relaxed);
                         break;
                     }
-                    thd_pass();
+                    const std::uint64_t now = timer_us_gettime64();
+                    if (target_us > now + 3000u)
+                        thd_sleep(2);
+                    else
+                        thd_pass();
                 }
                 work_t0 = timer_us_gettime64();
             }

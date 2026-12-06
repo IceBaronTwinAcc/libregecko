@@ -63,24 +63,22 @@ int VFX_IsPlaying() {
 // --- vfx_load_from_file ---
 // VC4 orders commutative operands/registers by internal symbol numbering,
 
-extern "C" int vfx_load_from_file(AudioBuffer *buffer, void *hFile, uint32_t bytes) {
-    int result;
-    int readSucceeded;
-    uint32_t bytesRead;
-    void *firstBuffer;
-    uint32_t firstBufferSize;
-    void *secondBuffer;
-    uint32_t secondBufferSize;
+#include <memory>
+#include <new>
 
-    result = audio_map(buffer, 0, bytes, &firstBuffer, &firstBufferSize, &secondBuffer, &secondBufferSize, true);
-    if (result == 0) {
-        readSucceeded = gex_cdio_read(hFile, firstBuffer, firstBufferSize, &bytesRead);
-        if (readSucceeded && secondBuffer && secondBufferSize)
-            readSucceeded = gex_cdio_read(hFile, secondBuffer, secondBufferSize, &bytesRead);
-        result = audio_unmap(buffer, firstBuffer, firstBufferSize, secondBuffer, secondBufferSize);
-        return readSucceeded && result == 0;
-    }
-    return 0;
+extern "C" int vfx_load_from_file(AudioBuffer *buffer, void *hFile, uint32_t bytes) {
+    if (!buffer || !hFile)
+        return 0;
+    if (bytes == 0)
+        return 1;
+    // Read from disc before locking the audio mixer so slow CD/GD-ROM I/O never stalls PCM playback.
+    std::unique_ptr<unsigned char[]> tmp(new (std::nothrow) unsigned char[bytes]);
+    if (!tmp)
+        return 0;
+    uint32_t bytesRead = 0;
+    if (!gex_cdio_read(hFile, tmp.get(), bytes, &bytesRead))
+        return 0;
+    return audio_upload(buffer, 0, tmp.get(), bytes, true) == 0;
 }
 
 // --- vfx_play ---

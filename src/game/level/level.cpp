@@ -40,10 +40,8 @@ LevelEntry gLevelEntryMetadataTable[entry_count];
 std::uint8_t gDemoLevelSequence[sequence_size];
 }
 
-bool gex::load_retail_level_data(const char *path) {
-    std::array<std::uint8_t, entry_count * 8> bytes;
-    if (!read_retail_table(path, bytes, 0xf009af55u))
-        return false;
+namespace {
+void apply_retail_level_data(const std::array<std::uint8_t, entry_count * 8> &bytes) {
     for (unsigned i = 0; i < entry_count; ++i) {
         const auto *entry = bytes.data() + i * 8;
         gLevelEntryMetadataTable[i] = {
@@ -51,6 +49,34 @@ bool gex::load_retail_level_data(const char *path) {
             {entry[2], entry[3], entry[4], entry[5], entry[6], entry[7]},
         };
     }
+}
+
+void apply_retail_demo_sequence(const std::array<std::uint8_t, sequence_size> &bytes) {
+    for (unsigned i = 0; i < sequence_size; ++i)
+        gDemoLevelSequence[i] = bytes[i];
+}
+} // namespace
+
+bool gex::load_retail_level_data(const char *path) {
+    std::array<std::uint8_t, entry_count * 8> bytes;
+    if (!read_retail_table(path, bytes, 0xf009af55u))
+        return false;
+    apply_retail_level_data(bytes);
+    return true;
+}
+
+bool gex::load_retail_level_data_from_bytes(const std::uint8_t *data, std::size_t size, const char *source_name) {
+    std::array<std::uint8_t, entry_count * 8> bytes;
+    if (!data || size != bytes.size()) {
+        std::fprintf(stderr, "%s: expected %zu bytes of level directory data, got %zu\n", source_name, bytes.size(),
+                     size);
+        return false;
+    }
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = data[i];
+    if (!verify_retail_table(source_name, bytes, 0xf009af55u))
+        return false;
+    apply_retail_level_data(bytes);
     return true;
 }
 
@@ -58,8 +84,22 @@ bool gex::load_retail_demo_sequence(const char *path) {
     std::array<std::uint8_t, sequence_size> bytes;
     if (!read_retail_table(path, bytes, 0x05762ab2u))
         return false;
-    for (unsigned i = 0; i < sequence_size; ++i)
-        gDemoLevelSequence[i] = bytes[i];
+    apply_retail_demo_sequence(bytes);
+    return true;
+}
+
+bool gex::load_retail_demo_sequence_from_bytes(const std::uint8_t *data, std::size_t size, const char *source_name) {
+    std::array<std::uint8_t, sequence_size> bytes;
+    if (!data || size != bytes.size()) {
+        std::fprintf(stderr, "%s: expected %zu bytes of demo sequence data, got %zu\n", source_name, bytes.size(),
+                     size);
+        return false;
+    }
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = data[i];
+    if (!verify_retail_table(source_name, bytes, 0x05762ab2u))
+        return false;
+    apply_retail_demo_sequence(bytes);
     return true;
 }
 

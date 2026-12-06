@@ -10,6 +10,7 @@
 #include "gex/engine/audio_api.h"
 #include "gex/engine/globals.h"
 #include "gex/engine/level_api.h"
+#include "gex/game/settings.h"
 
 // --- game_clear_freeze_state ---
 extern "C" {
@@ -42,6 +43,8 @@ int GameMain(int skipIntro) {
     gfx_initialize_render_surfaces();
     gLevelSelectScreenIndex = 0;
     gLevelHelpBoxDisplayMode = 0;
+    gex_settings_init();
+    gex_settings_apply_audio();
     GXINP_InitPads();
     if (skipIntro != 0)
         gLevelFlowControllerState = 2;
@@ -52,18 +55,21 @@ int GameMain(int skipIntro) {
         }
         switch (gLevelFlowControllerState) {
         case 0: {
-            openingVideoStatus = 0;
-            const bool queued_local_c = video_post_avi_open_request(kStrLevelRuntimeAviGex000Avi, &openingVideoStatus);
-            while (queued_local_c && openingVideoStatus == 0 && gGameMainLoopState == 0) {
-                gex_sleep(0);
-                if (INPUT_GetActiveKeys() != 0 && gGameIsPaused != 0)
-                    CloseVideoWindow();
+            if (gex_settings_company_logos_enabled()) {
+                openingVideoStatus = 0;
+                const bool queued_local_c =
+                    video_post_avi_open_request(kStrLevelRuntimeAviGex000Avi, &openingVideoStatus);
+                while (queued_local_c && openingVideoStatus == 0 && gGameMainLoopState == 0) {
+                    gex_sleep(0);
+                    if (INPUT_GetActiveKeys() != 0 && gGameIsPaused != 0)
+                        CloseVideoWindow();
+                }
             }
             gLevelFlowControllerState = 1;
             break;
         }
         case 1:
-            if (gLevelCompletionState == 0) {
+            if (gLevelCompletionState == 0 && gex_settings_intro_enabled()) {
                 completionVideoStatus = 0;
                 const bool queued_local_8 =
                     video_post_avi_open_request(kStrLevelRuntimeAviGex001Avi, &completionVideoStatus);
@@ -87,12 +93,15 @@ int GameMain(int skipIntro) {
             gLevelFlowControllerState = 2;
             break;
         case 5: {
-            endingVideoStatus = 0;
-            const bool queued_local_4 = video_post_avi_open_request(kStrLevelRuntimeAviGex002Avi, &endingVideoStatus);
-            while (queued_local_4 && endingVideoStatus == 0 && gGameMainLoopState == 0) {
-                gex_sleep(100);
-                if (INPUT_GetActiveKeys() != 0 && gGameIsPaused != 0)
-                    CloseVideoWindow();
+            if (gex_settings_intro_enabled()) {
+                endingVideoStatus = 0;
+                const bool queued_local_4 =
+                    video_post_avi_open_request(kStrLevelRuntimeAviGex002Avi, &endingVideoStatus);
+                while (queued_local_4 && endingVideoStatus == 0 && gGameMainLoopState == 0) {
+                    gex_sleep(100);
+                    if (INPUT_GetActiveKeys() != 0 && gGameIsPaused != 0)
+                        CloseVideoWindow();
+                }
             }
             gLevelFlowControllerState = 6;
             break;

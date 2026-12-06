@@ -13,6 +13,10 @@ extern char kStrObjectRuntimeObjectType[];
 extern const char kStrObjectRuntimeProcessingCollisionsFreeList[];
 }
 
+#include <cstddef>
+#include <cstdint>
+
 namespace gex {
 bool load_retail_strings(const char *path);
+bool load_retail_strings_from_bytes(const std::uint8_t *data, std::size_t size, const char *source_name);
 }

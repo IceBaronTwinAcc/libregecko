@@ -7,6 +7,7 @@
 
 extern "C" {
 extern int gLevelStreamingActive;
+extern int gTimerCurrentFrameCount;
 
 void M1_FreeLevel(void);
 void draw_cache_clear(int);
@@ -35,14 +36,16 @@ void level_stream_transition(void) {
         gLevelMainStateFlag = 1;
         gLevelTransitionRequested = 1;
         graphics_clear_frame_and_reset_window_flag();
+        gTimerCurrentFrameCount = 0;
         while (M1_PlayLevel(gTransitionLevelState) && !reinterpret_cast<unsigned char *>(&gInputControllers)[0x13] &&
                !reinterpret_cast<unsigned char *>(&gInputControllers)[0x14] &&
                !reinterpret_cast<unsigned char *>(&gInputControllers)[0x15] && !gGameMainLoopState)
-            M1_StreamLevel(gMainLevelState);
+            ;
         M1_ExitLevel(gTransitionLevelState);
     }
     while (!M1_StreamLevel(gMainLevelState))
         ;
+    gTimerCurrentFrameCount = 0;
     if (gLevelM1ExitLevelStateFlag) {
         M1_UnloadLevel(gTransitionLevelState);
         gLevelM1ExitLevelStateFlag = 0;

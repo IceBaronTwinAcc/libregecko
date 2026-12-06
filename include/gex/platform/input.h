@@ -10,7 +10,20 @@ struct GexJoystickState {
 
 namespace gex {
 
-enum class Action : unsigned { Up, Down, Left, Right, Jump, Whip, Lash, Run, AlternateLash, Pause, Exit };
+enum class Action : unsigned {
+    Up,
+    Down,
+    Left,
+    Right,
+    Jump,
+    Whip,
+    Lash,
+    Run,
+    AlternateLash,
+    // Leftover 3DO/PS1 pause bit (drives ProcessPaused() black-screen loop, not vanilla PC pause).
+    LegacyConsolePause,
+    Exit,
+};
 
 enum class MenuDirection : unsigned { None, Left, Right, Up, Down };
 
