@@ -19,6 +19,83 @@ void SoundThreadOpenMusic(void);
 void SoundThreadCloseMusic(void);
 void VFX_DoPlay(void);
 void music_refill_stream_buffer(void);
+
+#ifdef __EMSCRIPTEN__
+void gex_sound_worker_step_once(void) {
+    if (gex::active_sound_engine())
+        return;
+    const gex::AudioStreamGuard lock;
+    if (gAudioWorkerStopRequested) {
+        if (music_stream_audio_buffer) {
+            audio_release(music_stream_audio_buffer);
+            music_stream_audio_buffer = 0;
+        }
+        if (gVoiceEffectBuffer) {
+            audio_release(gVoiceEffectBuffer);
+            gVoiceEffectBuffer = 0;
+        }
+        music_stream_buffer_half_state = 0;
+        gVoiceEffectRequestPending = 0;
+        gMusicStreamReady = 0;
+        return;
+    }
+
+    if (gMusicPlaybackPaused) {
+        if (gMusicStreamReady) {
+            if (music_stream_audio_buffer)
+                audio_stop(music_stream_audio_buffer);
+            if (gVoiceEffectBuffer)
+                audio_stop(gVoiceEffectBuffer);
+            gMusicStreamReady = 0;
+        }
+        return;
+    }
+
+    if (!gMusicStreamReady) {
+        gMusicStreamReady = 1;
+        if (music_stream_audio_buffer && !music_stream_buffer_half_state)
+            audio_play(music_stream_audio_buffer, true);
+        if (gVoiceEffectBuffer)
+            audio_play(gVoiceEffectBuffer, false);
+    }
+
+    uint32_t status = 0;
+    if (gAudioDevice) {
+        if (music_stream_buffer_half_state) {
+            if (music_stream_buffer_half_state == -1 && music_stream_audio_buffer) {
+                audio_release(music_stream_audio_buffer);
+                music_stream_audio_buffer = 0;
+                music_stream_buffer_half_state = 0;
+            } else {
+                SoundThreadOpenMusic();
+                music_stream_buffer_half_state = 0;
+            }
+        } else if (gVoiceEffectRequestPending) {
+            SoundThreadCloseMusic();
+            VFX_DoPlay();
+            gVoiceEffectRequestPending = 0;
+        } else {
+            if (gVoiceEffectBuffer) {
+                if (audio_status(gVoiceEffectBuffer, &status) || !(status & audio_playing)) {
+                    audio_release(gVoiceEffectBuffer);
+                    gVoiceEffectBuffer = 0;
+                }
+            }
+            SoundThreadCloseMusic();
+            music_refill_stream_buffer();
+        }
+        if (gMusicAppliedVolume != gMusicPlaybackVolume) {
+            gMusicAppliedVolume = gMusicPlaybackVolume;
+            if (music_stream_audio_buffer)
+                audio_volume(music_stream_audio_buffer, gMusicPlaybackVolume);
+        }
+    } else {
+        music_stream_buffer_half_state = 0;
+        gVoiceEffectRequestPending = 0;
+    }
+}
+#endif
+
 void SoundThread() {
     if (gex::active_sound_engine())
         return;

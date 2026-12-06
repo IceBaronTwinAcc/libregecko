@@ -250,6 +250,14 @@ extern "C" void M1_ResolveMap(gex::LevelState *level) {
     auto *resolved = new gex::ResolvedMapData();
     level->resolved_map = resolved;
 
+    std::size_t total_intros = 0;
+    for (auto *slot = gex::intro_group_links(*level); gex::archive_word(slot); slot += 4) {
+        const unsigned char *group = gex::resolve_intro_group(*level, slot);
+        total_intros += gex::archive_word(group);
+    }
+    if (total_intros > 0)
+        resolved->intro_properties.reserve(total_intros);
+
     for (auto *slot = gex::intro_group_links(*level); gex::archive_word(slot); slot += 4) {
         const unsigned char *group = gex::resolve_intro_group(*level, slot);
         const uint32_t count = gex::archive_word(group);

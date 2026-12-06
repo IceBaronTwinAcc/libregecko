@@ -25,7 +25,11 @@ class SdlPcmOutput final : public PcmOutput {
         desired.freq = pcm_output_rate;
         desired.format = AUDIO_S16SYS;
         desired.channels = 2;
+#ifdef __EMSCRIPTEN__
+        desired.samples = 1024;
+#else
         desired.samples = 512;
+#endif
         desired.callback = fill;
         desired.userdata = this;
         id = SDL_OpenAudioDevice(nullptr, 0, &desired, nullptr, 0);

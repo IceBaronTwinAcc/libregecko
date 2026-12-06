@@ -13,6 +13,11 @@ bool gex_cdio_size(void *handle, std::uint32_t *size);
 bool gex_cdio_close(void *handle);
 void gex_cdio_debug(const char *text);
 int gex_cdio_format_path(char *path, const char *format, ...);
+#ifdef __DREAMCAST__
+void gex_cdio_prefetch_range(void *handle, std::uint32_t offset, std::uint32_t length);
+#else
+inline void gex_cdio_prefetch_range(void *, std::uint32_t, std::uint32_t) {}
+#endif
 
 namespace gex {
 

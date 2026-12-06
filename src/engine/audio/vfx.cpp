@@ -54,6 +54,9 @@ extern "C" {
 int VFX_IsPlaying() {
     if (auto *backend = gex::active_sound_engine())
         return !gAudioVoiceEffectsPlaybackEnabled || gDemoShowing || !backend->voice_busy();
+#ifdef __EMSCRIPTEN__
+    gex_pump_sound_worker();
+#endif
     const gex::AudioStreamGuard lock;
     return !gAudioVoiceEffectsPlaybackEnabled || gDemoShowing || gAudioWorkerStopRequested ||
            (!gVoiceEffectBuffer && !gVoiceEffectRequestPending);

@@ -179,7 +179,7 @@ extern int gCurrentLevelIndex;
 extern int gLevelLoadedLevelIndex;
 extern int gLevelM1ExitLevelStateFlag;
 
-void gex_renderer_begin_level_frame(int mapWidthFixed, int camXFixed) {
+void gex_renderer_begin_level_frame(int mapWidthFixed, int camXFixed, int minCamXFixed, int maxCamXFixed) {
     const bool firstFrame = !gInLevelRenderFrame;
     gInLevelRenderFrame = true;
     const int renderWidth = gGraphicsFramebufferWidth;
@@ -192,6 +192,17 @@ void gex_renderer_begin_level_frame(int mapWidthFixed, int camXFixed) {
     }
     const int mapWidthPx = mapWidthFixed >> 16;
     const int camXPx = camXFixed >> 16;
+    int minXPx = minCamXFixed >> 16;
+    int maxXPx = maxCamXFixed >> 16;
+    if (minXPx < 0)
+        minXPx = 0;
+    if (maxXPx > mapWidthPx)
+        maxXPx = mapWidthPx;
+    if (maxXPx < minXPx) {
+        minXPx = 0;
+        maxXPx = mapWidthPx;
+    }
+    const int spanWidthPx = maxXPx - minXPx;
     int renderCamXPx = camXPx;
     // Use the currently loaded level index while a level is loaded so selecting a
     // destination on a world map (which updates gCurrentLevelIndex immediately) does
@@ -218,19 +229,20 @@ void gex_renderer_begin_level_frame(int mapWidthFixed, int camXFixed) {
         gGraphicsRenderMode = margin;
         gGraphicsViewportWidth = margin + 320;
         gRenderCameraOffsetX = margin;
-    } else if (mapWidthPx < renderWidth) {
-        const int margin = (renderWidth - mapWidthPx) / 2;
+    } else if (spanWidthPx < renderWidth) {
+        const int clampedSpan = spanWidthPx > 0 ? spanWidthPx : 320;
+        const int margin = (renderWidth - clampedSpan) / 2;
+        renderCamXPx = minXPx;
         gGraphicsRenderMode = margin;
-        gGraphicsViewportWidth = margin + mapWidthPx;
-        gRenderCameraOffsetX = margin + camXPx;
-        renderCamXPx = 0;
+        gGraphicsViewportWidth = margin + clampedSpan;
+        gRenderCameraOffsetX = margin + (camXPx - renderCamXPx);
     } else {
         const int leftShift = (renderWidth - 320) / 2;
         renderCamXPx = camXPx - leftShift;
-        if (renderCamXPx < 0)
-            renderCamXPx = 0;
-        if (renderCamXPx > mapWidthPx - renderWidth)
-            renderCamXPx = mapWidthPx - renderWidth;
+        if (renderCamXPx < minXPx)
+            renderCamXPx = minXPx;
+        if (renderCamXPx > maxXPx - renderWidth)
+            renderCamXPx = maxXPx - renderWidth;
         gGraphicsRenderMode = 0;
         gGraphicsViewportWidth = renderWidth;
         gRenderCameraOffsetX = camXPx - renderCamXPx;

@@ -13,7 +13,9 @@ void store(unsigned char *record, unsigned index, int32_t value) {
 } // namespace
 
 extern "C" void PAR_DrawParallax(unsigned char **sectors, unsigned char *parallax, int cameraX, int cameraY) {
-    const int camera_x_high = gex::arithmetic_shift(cameraX, 16);
+    const int viewportLeft = gGraphicsRenderMode;
+    const int effectiveCameraX = gex::wrap_subtract(cameraX, (gRenderCameraOffsetX - viewportLeft) << 16);
+    const int camera_x_high = gex::arithmetic_shift(effectiveCameraX, 16);
     const int vertical_delta =
         gex::wrap_subtract(gex::arithmetic_shift(cameraY, 16), gex::arithmetic_shift(word(parallax, 3), 16));
     store(parallax, 3, cameraY);
@@ -59,7 +61,7 @@ extern "C" void PAR_DrawParallax(unsigned char **sectors, unsigned char *paralla
             continue;
 
         const int old_camera_x = word(layer, 8);
-        store(layer, 8, cameraX);
+        store(layer, 8, effectiveCameraX);
         const int horizontal_step = gex::wrap_add(
             gex::wrap_multiply(word(layer, 4),
                                gex::wrap_subtract(camera_x_high, gex::arithmetic_shift(old_camera_x, 16))),
@@ -85,9 +87,9 @@ extern "C" void PAR_DrawParallax(unsigned char **sectors, unsigned char *paralla
             store(layer, 10, tile_index);
             store(layer, 1, offset);
         }
-        const int viewportLeftFixed = gGraphicsRenderMode << 16;
+        const int viewportLeftFixed = viewportLeft << 16;
         const int viewportRightFixed = (gGraphicsViewportWidth > 0 ? gGraphicsViewportWidth : 320) << 16;
-        int draw_x = gex::wrap_subtract(gRenderCameraOffsetX << 16, offset);
+        int draw_x = gex::wrap_subtract(viewportLeftFixed, offset);
         int draw_tile_index = tile_index;
         while (draw_x > viewportLeftFixed) {
             draw_tile_index = draw_tile_index == 0 ? last_tile : draw_tile_index - 1;

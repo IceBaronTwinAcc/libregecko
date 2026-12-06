@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GEX — WebAssembly</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <header id="toolbar">
+      <div class="brand">GEX <span class="badge">WebAssembly</span></div>
+      <div class="toolbar-actions">
+        <span id="status-pill" class="status">Ready — select retail GEX folder</span>
+        <button id="clear-cache-btn" type="button" class="secondary hidden">Clear Cached Assets</button>
+        <button id="fullscreen-btn" type="button" disabled>Fullscreen</button>
+      </div>
+    </header>
+
+    <main id="stage">
+      <div id="setup-panel">
+        <h1>GEX Asset Setup</h1>
+        <p>
+          Select your retail <strong>GEX</strong> folder (containing <code>GEX.exe</code>,
+          <code>DATA</code>, <code>LEV</code>, <code>SFX</code>, and <code>IDL</code>),
+          or drop the folder below. Assets and saves are cached locally in your browser's IndexedDB
+          so you only need to select the folder once.
+        </p>
+
+        <div id="drop-zone">
+          <button id="pick-folder-btn" type="button">Select GEX Asset Folder</button>
+          <input id="folder-input" type="file" webkitdirectory directory multiple hidden />
+          <div class="hint">or drag &amp; drop your retail GEX folder here</div>
+        </div>
+
+        <div id="progress-wrap" class="hidden">
+          <progress id="copy-progress" value="0" max="100"></progress>
+          <div id="progress-text">Preparing…</div>
+        </div>
+
+        <div id="error-text" class="error hidden"></div>
+      </div>
+
+      <canvas id="canvas" class="hidden" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+    </main>
+
+    <footer id="controls-bar">
+      <span><strong>Move:</strong> Arrow keys</span>
+      <span><strong>Jump:</strong> Space / Alt</span>
+      <span><strong>Whip / Lash:</strong> Ctrl / Shift</span>
+      <span><strong>Confirm / Pause:</strong> Enter / Esc</span>
+    </footer>
+  </div>
+
+  <script src="gex_boot.js"></script>
+  <script src="gex_web.js"></script>
+</body>
+</html>

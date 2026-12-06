@@ -36,7 +36,11 @@ void PasswordMenuDraw(GXObject *gob) {
                 gLevelMapPasswordEntryMode = 1;
                 gLevelMapPasswordExpiryFrame = gGameFrameCounter + 0x1e;
             }
+#ifdef __DREAMCAST__
+        } else if (reinterpret_cast<unsigned char *>(&gInputControllers)[0x13] || gInputCharacterCode == 0x1b) {
+#else
         } else if (reinterpret_cast<unsigned char *>(&gInputControllers)[0x15] || gInputCharacterCode == 0x1b) {
+#endif
             gob->gob_xpos = 0x280000;
             gob->gob_ypos = 0x500000;
             gob->set_work_ptr_slot(1, gPasswordEnter);

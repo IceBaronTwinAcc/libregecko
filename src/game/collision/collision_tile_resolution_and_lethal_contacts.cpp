@@ -120,7 +120,7 @@ extern "C" {
 extern const unsigned char gPickupContactSelector[178];
 extern const unsigned char gPickupPowerSelector[177];
 extern const unsigned char gPickupCompletionSelector[177];
-extern const unsigned char *const gCollisionEffectPalettePointers[4];
+extern unsigned char *const gCollisionEffectPalettePointers[4];
 extern const unsigned char gCollisionTileContactDirectionTable[];
 extern const unsigned char gCollisionTileContactHandlerTable[];
 extern int gCollisionTileContactFrameOffsets;

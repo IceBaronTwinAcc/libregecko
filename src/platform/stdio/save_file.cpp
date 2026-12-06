@@ -6,10 +6,22 @@
 #include <filesystem>
 #include <string>
 
+#ifdef __ANDROID__
+#include <SDL_system.h>
+#endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
+
 namespace {
 
 std::filesystem::path resolve_data_dir() {
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    return std::filesystem::path("/gex_save");
+#elif defined(__ANDROID__)
+    if (const char *internal = SDL_AndroidGetInternalStoragePath(); internal && internal[0] != '\0')
+        return std::filesystem::path(internal);
+#elif defined(_WIN32)
     if (const char *appdata = std::getenv("APPDATA"); appdata && appdata[0] != '\0')
         return std::filesystem::path(appdata) / "gex";
 #else
@@ -85,6 +97,15 @@ int write_file_bytes(const std::filesystem::path &path, const void *buffer, std:
             return 0;
         }
     }
+#ifdef __EMSCRIPTEN__
+    EM_ASM({
+        if (typeof FS !== 'undefined' && FS.syncfs) {
+            FS.syncfs(false, function(err) {
+                if (err) console.error('GEX IDBFS sync failed:', err);
+            });
+        }
+    });
+#endif
     return 1;
 }
 

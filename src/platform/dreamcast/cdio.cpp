@@ -3,6 +3,7 @@
 #include <kos/dbgio.h>
 #include <kos/fs.h>
 #include <kos/mutex.h>
+#include <kos/thread.h>
 
 #include <algorithm>
 #include <cctype>
@@ -14,7 +15,11 @@
 namespace {
 
 constexpr std::size_t kCacheSlotCount = 2;
-constexpr std::size_t kCacheSlotBytes = 131072u; // 128 KB (64 CD sectors) per slot
+constexpr std::size_t kCacheSlotBytes = 131072u;     // 128 KB (64 CD sectors) per slot
+constexpr std::size_t kDirectDmaMaxBytes = 524288u;  // 512 KB (256 CD sectors) per direct DMA burst
+constexpr std::size_t kPrefetchMaxBytes = 1048576u;  // 1 MB async prefetch buffer (largest LEV is 996 KB)
+constexpr std::size_t kPrefetchChunkBytes = 65536u;  // 64 KB (32 CD sectors) per background DMA burst
+constexpr std::size_t kSectorBytes = 2048u;
 constexpr std::size_t kSectorMask = 2047u;
 constexpr std::size_t kMaxOpenFiles = 16;
 
@@ -33,9 +38,20 @@ struct ReadCacheSlot {
     alignas(32) std::uint8_t buf[kCacheSlotBytes]{};
 };
 
+struct PrefetchState {
+    file_t fd{FILEHND_INVALID};
+    std::int64_t start{0};
+    std::size_t target_len{0};
+    std::size_t loaded_len{0};
+    bool cancel{false};
+    kthread_t *thread{nullptr};
+};
+
 mutex_t s_cdio_mutex = MUTEX_INITIALIZER;
 OpenFileState s_files[kMaxOpenFiles]{};
 ReadCacheSlot s_cache[kCacheSlotCount]{};
+PrefetchState s_prefetch{};
+alignas(32) std::uint8_t s_prefetch_buf[kPrefetchMaxBytes]{};
 std::uint32_t s_cache_tick = 0;
 
 struct CdioLock {
@@ -46,6 +62,24 @@ struct CdioLock {
         mutex_unlock(&s_cdio_mutex);
     }
 };
+
+void stop_prefetch_locked(bool invalidate_data) {
+    if (s_prefetch.thread) {
+        s_prefetch.cancel = true;
+        kthread_t *thd = s_prefetch.thread;
+        s_prefetch.thread = nullptr;
+        mutex_unlock(&s_cdio_mutex);
+        thd_join(thd, nullptr);
+        mutex_lock(&s_cdio_mutex);
+    }
+    if (invalidate_data) {
+        s_prefetch.fd = FILEHND_INVALID;
+        s_prefetch.start = 0;
+        s_prefetch.target_len = 0;
+        s_prefetch.loaded_len = 0;
+        s_prefetch.cancel = false;
+    }
+}
 
 OpenFileState *find_file_state(file_t fd) {
     for (auto &f : s_files) {
@@ -203,6 +237,36 @@ file_t open_case_insensitive(const std::string &path) {
     return fs_open(resolved.c_str(), O_RDONLY);
 }
 
+void *prefetch_thread_entry(void * /*arg*/) {
+    for (;;) {
+        {
+            const CdioLock lock;
+            if (s_prefetch.cancel || s_prefetch.fd == FILEHND_INVALID ||
+                s_prefetch.loaded_len >= s_prefetch.target_len) {
+                return nullptr;
+            }
+            const file_t fd = s_prefetch.fd;
+            const std::int64_t chunk_off = s_prefetch.start + static_cast<std::int64_t>(s_prefetch.loaded_len);
+            const std::size_t chunk_len =
+                std::min<std::size_t>(kPrefetchChunkBytes, s_prefetch.target_len - s_prefetch.loaded_len);
+            std::uint8_t *dst = s_prefetch_buf + s_prefetch.loaded_len;
+            OpenFileState *st = alloc_file_state(fd);
+            if (!ensure_hw_pos(st, fd, chunk_off))
+                return nullptr;
+            const ssize_t got = fs_read(fd, dst, chunk_len);
+            if (got <= 0)
+                return nullptr;
+            if (st)
+                st->hw_pos = chunk_off + got;
+            s_prefetch.loaded_len += static_cast<std::size_t>(got);
+            if (static_cast<std::size_t>(got) < chunk_len)
+                return nullptr;
+        }
+        // Yield after each 64 KB DMA burst so the main thread and SoundThread stay responsive.
+        thd_pass();
+    }
+}
+
 inline void *fd_to_handle(file_t fd) {
     return reinterpret_cast<void *>(static_cast<std::uintptr_t>(fd + 1));
 }
@@ -214,6 +278,33 @@ inline file_t handle_to_fd(void *handle) {
 }
 
 } // namespace
+
+void gex_cdio_prefetch_range(void *handle, std::uint32_t offset, std::uint32_t length) {
+    const file_t fd = handle_to_fd(handle);
+    if (fd == FILEHND_INVALID || length == 0)
+        return;
+
+    const CdioLock lock;
+    stop_prefetch_locked(true);
+
+    const std::int64_t aligned_start = static_cast<std::int64_t>(offset) & ~static_cast<std::int64_t>(kSectorMask);
+    const std::int64_t raw_end = static_cast<std::int64_t>(offset) + static_cast<std::int64_t>(length);
+    const std::int64_t aligned_end =
+        (raw_end + static_cast<std::int64_t>(kSectorMask)) & ~static_cast<std::int64_t>(kSectorMask);
+    const std::size_t target =
+        std::min<std::size_t>(static_cast<std::size_t>(aligned_end - aligned_start), kPrefetchMaxBytes);
+    if (target == 0)
+        return;
+
+    s_prefetch.fd = fd;
+    s_prefetch.start = aligned_start;
+    s_prefetch.target_len = target;
+    s_prefetch.loaded_len = 0;
+    s_prefetch.cancel = false;
+    s_prefetch.thread = thd_create(0, &prefetch_thread_entry, nullptr);
+    if (s_prefetch.thread)
+        thd_set_prio(s_prefetch.thread, PRIO_DEFAULT + 1);
+}
 
 void *gex_cdio_open(const char *path) {
     if (!path || !*path) {
@@ -248,6 +339,27 @@ bool gex_cdio_read(void *handle, void *data, std::uint32_t size, std::uint32_t *
     std::uint32_t remaining = size;
 
     while (remaining > 0) {
+        // Serve directly from async prefetch buffer if already in RAM.
+        if (s_prefetch.fd == fd && s_prefetch.loaded_len > 0 && pos >= s_prefetch.start &&
+            pos < s_prefetch.start + static_cast<std::int64_t>(s_prefetch.loaded_len)) {
+            const std::size_t off = static_cast<std::size_t>(pos - s_prefetch.start);
+            const std::size_t avail = s_prefetch.loaded_len - off;
+            const std::size_t take = std::min<std::size_t>(remaining, avail);
+            std::memcpy(dst, s_prefetch_buf + off, take);
+            dst += take;
+            pos += static_cast<std::int64_t>(take);
+            remaining -= static_cast<std::uint32_t>(take);
+            *count += static_cast<std::uint32_t>(take);
+            continue;
+        }
+
+        // If the reader overtook an active prefetch on this same file (e.g. skipped title card),
+        // stop the background thread (keeping already-loaded bytes) and finish synchronously.
+        if (s_prefetch.fd == fd && s_prefetch.thread) {
+            stop_prefetch_locked(false);
+            continue;
+        }
+
         if (ReadCacheSlot *hit = find_cache_hit(fd, pos)) {
             const std::size_t offset_in_slot = static_cast<std::size_t>(pos - hit->start);
             const std::size_t avail = hit->len - offset_in_slot;
@@ -260,13 +372,16 @@ bool gex_cdio_read(void *handle, void *data, std::uint32_t size, std::uint32_t *
             continue;
         }
 
-        // Large 32-byte-aligned reads (>= 128 KB) bypass the cache and DMA straight into caller RAM.
+        // Sector-aligned, 32-byte-aligned reads >= 1 sector bypass the cache and DMA straight into caller RAM.
         const bool dst_aligned = (reinterpret_cast<std::uintptr_t>(dst) & 31u) == 0;
-        if (dst_aligned && remaining >= kCacheSlotBytes) {
+        const bool pos_aligned = (pos & static_cast<std::int64_t>(kSectorMask)) == 0;
+        if (dst_aligned && pos_aligned && remaining >= kSectorBytes) {
             if (!ensure_hw_pos(st, fd, pos))
                 return false;
-            const std::uint32_t chunk = (remaining > kCacheSlotBytes) ? static_cast<std::uint32_t>(kCacheSlotBytes)
-                                                                      : remaining;
+            const std::uint32_t aligned_rem = remaining & ~static_cast<std::uint32_t>(kSectorMask);
+            const std::uint32_t chunk = (aligned_rem > kDirectDmaMaxBytes)
+                                            ? static_cast<std::uint32_t>(kDirectDmaMaxBytes)
+                                            : aligned_rem;
             const ssize_t got = fs_read(fd, dst, chunk);
             if (got < 0) {
                 dbgio_printf("[GEX DC] cdio_read ERROR fd=%d got=%d\n", static_cast<int>(fd), static_cast<int>(got));
@@ -283,12 +398,14 @@ bool gex_cdio_read(void *handle, void *data, std::uint32_t size, std::uint32_t *
             continue;
         }
 
-        // Refill a 128 KB sector-aligned cache slot via multi-sector GD-ROM DMA.
+        // For tiny header reads at offset 0 (e.g. LEV directory table), read 1 sector instead of 128 KB
+        // so we don't pull unused section 1 off disc just to parse the directory.
         const std::int64_t fetch_start = pos & ~static_cast<std::int64_t>(kSectorMask);
+        const std::size_t fetch_bytes = (fetch_start == 0 && remaining <= kSectorBytes) ? kSectorBytes : kCacheSlotBytes;
         if (!ensure_hw_pos(st, fd, fetch_start))
             return false;
         ReadCacheSlot *slot = pick_cache_slot(fd);
-        const ssize_t got = fs_read(fd, slot->buf, kCacheSlotBytes);
+        const ssize_t got = fs_read(fd, slot->buf, fetch_bytes);
         if (got < 0) {
             slot->fd = FILEHND_INVALID;
             slot->len = 0;
@@ -387,6 +504,8 @@ bool gex_cdio_close(void *handle) {
     if (fd == FILEHND_INVALID)
         return false;
     const CdioLock lock;
+    if (s_prefetch.fd == fd)
+        stop_prefetch_locked(true);
     release_file_state(fd);
     return fs_close(fd) == 0;
 }

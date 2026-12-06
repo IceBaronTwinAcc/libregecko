@@ -1,7 +1,12 @@
 #include "ffmpeg_video.h"
 #include "gex/platform/input.h"
+#include "gex/platform/timer.h"
 #include "gex/platform/video.h"
 #include "pcm_output.h"
+#ifdef __ANDROID__
+#include "android/touch_input.h"
+#include <android/log.h>
+#endif
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -35,6 +40,41 @@ extern volatile int gGameMainLoopState;
 namespace {
 
 std::atomic<bool> g_cancel_video{false};
+
+void log_fmv_error(const char *msg, const char *arg, int err = 0) {
+    char errbuf[128] = {};
+    if (err < 0)
+        av_strerror(err, errbuf, sizeof(errbuf));
+#ifdef __ANDROID__
+    if (err < 0)
+        __android_log_print(ANDROID_LOG_ERROR, "GexFMV", "%s: %s (%s)", msg, arg ? arg : "", errbuf);
+    else
+        __android_log_print(ANDROID_LOG_ERROR, "GexFMV", "%s: %s", msg, arg ? arg : "");
+#else
+    if (err < 0)
+        std::fprintf(stderr, "%s: %s (%s)\n", msg, arg ? arg : "", errbuf);
+    else
+        std::fprintf(stderr, "%s: %s\n", msg, arg ? arg : "");
+#endif
+}
+
+void log_fmv_info(const char *msg, const char *arg) {
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "GexFMV", "%s: %s", msg, arg ? arg : "");
+#else
+    (void)msg;
+    (void)arg;
+#endif
+}
+
+void sleep_playback_ms(int ms) {
+#ifdef __EMSCRIPTEN__
+    gex_sleep(static_cast<std::uint32_t>(ms > 0 ? ms : 0));
+#else
+    if (ms > 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#endif
+}
 
 int fold_ascii(unsigned char ch) {
     return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
@@ -176,6 +216,10 @@ bool is_skip_input_pressed(gex::VideoWindow *window) {
     GexJoystickState joy{};
     if (gex_read_joystick(0, &joy) && joy.buttons != 0)
         return true;
+#ifdef __ANDROID__
+    if (gex::android::is_skip_pressed())
+        return true;
+#endif
     return false;
 }
 
@@ -270,23 +314,29 @@ bool ffmpeg_play_video(VideoWindow *window, const char *path, volatile int32_t *
 
     const std::string resolved = resolve_video_path(path);
     if (resolved.empty()) {
-        std::fprintf(stderr, "GEX FMV file not found: %s\n", path);
+        std::error_code ec;
+        const std::string cwd = std::filesystem::current_path(ec).string();
+        log_fmv_error("GEX FMV file not found (cwd)", cwd.c_str());
+        log_fmv_error("GEX FMV file not found", path);
         return false;
     }
+    log_fmv_info("GEX FMV opening", resolved.c_str());
 
     FormatGuard fmt;
-    if (avformat_open_input(&fmt.ctx, resolved.c_str(), nullptr, nullptr) < 0) {
-        std::fprintf(stderr, "GEX FMV failed to open: %s\n", resolved.c_str());
+    int err = avformat_open_input(&fmt.ctx, resolved.c_str(), nullptr, nullptr);
+    if (err < 0) {
+        log_fmv_error("GEX FMV failed to open", resolved.c_str(), err);
         return false;
     }
-    if (avformat_find_stream_info(fmt.ctx, nullptr) < 0) {
-        std::fprintf(stderr, "GEX FMV failed to read stream info: %s\n", resolved.c_str());
+    err = avformat_find_stream_info(fmt.ctx, nullptr);
+    if (err < 0) {
+        log_fmv_error("GEX FMV failed to read stream info", resolved.c_str(), err);
         return false;
     }
 
     const int video_index = av_find_best_stream(fmt.ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
     if (video_index < 0) {
-        std::fprintf(stderr, "GEX FMV has no video stream: %s\n", resolved.c_str());
+        log_fmv_error("GEX FMV has no video stream", resolved.c_str(), video_index);
         return false;
     }
     const int audio_index = av_find_best_stream(fmt.ctx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
@@ -294,14 +344,14 @@ bool ffmpeg_play_video(VideoWindow *window, const char *path, volatile int32_t *
     AVStream *video_stream = fmt.ctx->streams[video_index];
     const AVCodec *video_codec = avcodec_find_decoder(video_stream->codecpar->codec_id);
     if (!video_codec) {
-        std::fprintf(stderr, "GEX FMV unsupported video codec: %s\n", resolved.c_str());
+        log_fmv_error("GEX FMV unsupported video codec", resolved.c_str());
         return false;
     }
 
     CodecGuard video_ctx{avcodec_alloc_context3(video_codec)};
-    if (!video_ctx.ctx || avcodec_parameters_to_context(video_ctx.ctx, video_stream->codecpar) < 0 ||
-        avcodec_open2(video_ctx.ctx, video_codec, nullptr) < 0) {
-        std::fprintf(stderr, "GEX FMV failed to initialize video decoder: %s\n", resolved.c_str());
+    if (!video_ctx.ctx || (err = avcodec_parameters_to_context(video_ctx.ctx, video_stream->codecpar)) < 0 ||
+        (err = avcodec_open2(video_ctx.ctx, video_codec, nullptr)) < 0) {
+        log_fmv_error("GEX FMV failed to initialize video decoder", resolved.c_str(), err);
         return false;
     }
 
@@ -416,6 +466,7 @@ bool ffmpeg_play_video(VideoWindow *window, const char *path, volatile int32_t *
                 rgb_buffer.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0xff000000u);
             }
             if (!sws.ctx) {
+                log_fmv_error("GEX FMV sws_getContext failed", resolved.c_str());
                 av_frame_unref(video_frame.frame);
                 return false;
             }
@@ -438,6 +489,7 @@ bool ffmpeg_play_video(VideoWindow *window, const char *path, volatile int32_t *
             ++frame_index;
             av_frame_unref(video_frame.frame);
 
+            bool yielded = false;
             for (;;) {
                 if (!poll_playback_control(window, skip_was_held, stopped_by_user))
                     return false;
@@ -447,13 +499,21 @@ bool ffmpeg_play_video(VideoWindow *window, const char *path, volatile int32_t *
                 if (remaining <= 0.001)
                     break;
                 const auto sleep_ms = std::min<int>(5, std::max<int>(1, static_cast<int>(remaining * 1000.0)));
-                std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+                sleep_playback_ms(sleep_ms);
+                yielded = true;
             }
 
             if (!window->present_rgb({rgb_buffer.data(), w * static_cast<int>(sizeof(std::uint32_t)), w, h})) {
+                log_fmv_error("GEX FMV present_rgb failed", resolved.c_str());
                 present_failed = true;
                 return false;
             }
+#ifdef __EMSCRIPTEN__
+            if (!yielded)
+                gex_sleep(0);
+#else
+            (void)yielded;
+#endif
         }
         return true;
     };
@@ -490,7 +550,7 @@ bool ffmpeg_play_video(VideoWindow *window, const char *path, volatile int32_t *
             while (audio_ring.queued_bytes() > 0 && std::chrono::steady_clock::now() < drain_deadline) {
                 if (!poll_playback_control(window, skip_was_held, stopped_by_user))
                     break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                sleep_playback_ms(5);
             }
         }
     }

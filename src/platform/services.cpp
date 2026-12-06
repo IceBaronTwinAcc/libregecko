@@ -4,6 +4,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#ifdef __DREAMCAST__
+#include <cstring>
+#include <malloc.h>
+#endif
 
 int gex_cdio_format_path(char *path, const char *format, ...) {
     std::va_list args;
@@ -20,6 +24,15 @@ int gex_cdio_format_path(char *path, const char *format, ...) {
 
 void *gex_allocate(std::size_t size, bool zero) {
     const auto bytes = size ? size : 1;
+#ifdef __DREAMCAST__
+    // Align >= 2 KB allocations to 32 bytes so KOS GD-ROM DMA can read directly into them.
+    if (bytes >= 2048u) {
+        void *ptr = memalign(32u, bytes);
+        if (ptr && zero)
+            std::memset(ptr, 0, bytes);
+        return ptr;
+    }
+#endif
     return zero ? std::calloc(1, bytes) : std::malloc(bytes);
 }
 

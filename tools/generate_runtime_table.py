@@ -200,19 +200,43 @@ def generate(data, inventory, source_root, kind):
         "#define GEX_ASM_STRING_IMPL(value) #value",
         "#define GEX_ASM_STRING(value) GEX_ASM_STRING_IMPL(value)",
         "#define GEX_ASM_SYMBOL(name) GEX_ASM_STRING(__USER_LABEL_PREFIX__) #name",
+        "#ifdef __wasm__",
+        '#define GEX_ASM_SIZE(name) ".size " GEX_ASM_SYMBOL(name) ", . - " GEX_ASM_SYMBOL(name) "\\n"',
+        "#else",
+        '#define GEX_ASM_SIZE(name) ""',
+        "#endif",
         "",
         "asm(",
         '    ".data\\n.balign 4\\n"',
     ]
 
+    open_labels = []
+    emitted_data = False
+
+    def flush_sizes():
+        nonlocal emitted_data
+        for open_name in open_labels:
+            lines.append(f"    GEX_ASM_SIZE({open_name})")
+        open_labels.clear()
+        emitted_data = False
+
     def label(name):
+        if emitted_data:
+            flush_sizes()
         lines.append(f'    ".globl " GEX_ASM_SYMBOL({name}) "\\n"')
         lines.append(f'    GEX_ASM_SYMBOL({name}) ":\\n"')
+        open_labels.append(name)
 
     def words(values):
+        nonlocal emitted_data
+        if values:
+            emitted_data = True
         lines.append('    ".long ' + ", ".join(f"{word:#x}" for word in values) + '\\n"')
 
     def byte_block(values):
+        nonlocal emitted_data
+        if values:
+            emitted_data = True
         for i in range(0, len(values), 32):
             lines.append('    ".byte ' + ", ".join(str(byte) for byte in values[i:i + 32]) + '\\n"')
 
@@ -228,6 +252,8 @@ def generate(data, inventory, source_root, kind):
             offset += end - start
 
     def relocation(name):
+        nonlocal emitted_data
+        emitted_data = True
         lines.append(f'    ".long " GEX_ASM_SYMBOL({name}) "\\n"')
 
     def reference(address, location):
@@ -430,8 +456,14 @@ def generate(data, inventory, source_root, kind):
         output = ['extern "C" {',
                   f"static const unsigned char gAnimatedObjectPaletteData[] = {{ {byte_init(data[4:0xbc])} }};",
                   "extern const unsigned char* const gAnimatedObjectPalettes[1] = { gAnimatedObjectPaletteData };",
-                  f"extern const unsigned char gObject94OverlayPaletteA[] = {{ {byte_init(data[0xc0:0xc8])} }};",
-                  f"extern const unsigned char gObject94OverlayPaletteB[] = {{ {byte_init(data[0xc8:0xf0])} }};",
+                  "struct alignas(4) GexObject94OverlayPalette {",
+                  "    unsigned char header[4];",
+                  "    unsigned char colors[32];",
+                  "};",
+                  f"static GexObject94OverlayPalette gObject94OverlayPaletteAStorage = {{ {{ {byte_init(data[0xc4:0xc8])} }}, {{ {byte_init(data[0xc8:0xe8])} }} }};",
+                  f"static GexObject94OverlayPalette gObject94OverlayPaletteBStorage = {{ {{ {byte_init(data[0xec:0xf0])} }}, {{ {byte_init(data[0xf0:0x110])} }} }};",
+                  "extern unsigned char* const gObject94OverlayPaletteA = gObject94OverlayPaletteAStorage.colors;",
+                  "extern unsigned char* const gObject94OverlayPaletteB = gObject94OverlayPaletteBStorage.colors;",
                   "}"]
         return rename_generated("\n".join(output) + "\n")
     elif kind == "collision-effects":
@@ -446,13 +478,13 @@ def generate(data, inventory, source_root, kind):
         table = offset + COLLISION_PALETTE_TABLE - COLLISION_EFFECTS_BASE
         output.append(f"extern const unsigned char DAT_00456888[] = {{ {byte_init(data[offset:offset + lookup_end])} }};")
         palettes = data[offset + lookup_end:table]
-        output.append(f"extern const unsigned char DAT_00456998[] = {{ {byte_init(palettes)} }};")
+        output.append(f"unsigned char DAT_00456998[] = {{ {byte_init(palettes)} }};")
         ptrs = []
         for address, in struct.iter_unpack("<I", data[table:table + 16]):
             if not (0x456998 <= address < COLLISION_PALETTE_TABLE and address % 4 == 0):
                 raise ValueError(f"{kind}: invalid palette address {address:#x}")
             ptrs.append(f"DAT_00456998 + {address - 0x456998}")
-        output.append(f"extern const unsigned char* const PTRDAT_00456ac8[4] = {{ {', '.join(ptrs)} }};")
+        output.append(f"extern unsigned char* const PTRDAT_00456ac8[4] = {{ {', '.join(ptrs)} }};")
         tail = struct.unpack("<2I", data[-8:])
         output.append(f"extern const unsigned int DAT_00457ee0[2] = {{ {tail[0]:#x}u, {tail[1]:#x}u }};")
         output.append("}")
@@ -719,6 +751,7 @@ def generate(data, inventory, source_root, kind):
             else:
                 for index, address in enumerate(row):
                     reference(address, f"{labels[table][0]} state {index}")
+    flush_sizes()
     lines.extend(['    ".text\\n"', ");", ""])
     return rename_generated("\n".join(lines))
 

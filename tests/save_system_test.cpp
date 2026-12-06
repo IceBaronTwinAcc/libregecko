@@ -133,6 +133,7 @@ int main() {
 
     assert(gex_settings_reload() == 0);
     GexSettings *opt = gex_settings_mut();
+    assert(opt->avoid_notch == 1);
     opt->output_mode = GEX_OUTPUT_WINDOWED;
     opt->aspect_ratio = GEX_ASPECT_16_9;
     opt->scaling_filter = GEX_SCALING_BILINEAR;
@@ -145,6 +146,7 @@ int main() {
     opt->intro = 0;
     opt->hints_in_levels = 0;
     opt->hints_on_level_map = 0;
+    opt->avoid_notch = 0;
     assert(gex_settings_save() == 1);
 
     /* Clobber in-memory settings, reload from disk, and verify all fields. */
@@ -160,6 +162,7 @@ int main() {
     opt->intro = 1;
     opt->hints_in_levels = 1;
     opt->hints_on_level_map = 1;
+    opt->avoid_notch = 1;
 
     assert(gex_settings_reload() == 1);
     const GexSettings *reloaded = gex_settings_get();
@@ -175,6 +178,7 @@ int main() {
     assert(reloaded->intro == 0);
     assert(reloaded->hints_in_levels == 0);
     assert(reloaded->hints_on_level_map == 0);
+    assert(reloaded->avoid_notch == 0);
 
     std::filesystem::remove(settings_path, ec);
     std::puts("save_system_test: OK");

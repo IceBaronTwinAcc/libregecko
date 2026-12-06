@@ -136,7 +136,30 @@ int M1_PlayLevel(gex::LevelState *currentLevel) {
         gLevelOb259Counter = gLevelM1PlayLevelStateFlag;
         gLevelM1PlayLevelStateFlagSlot2 = gLevelM1PlayLevelStateFlagSlot3;
     }
-    gex_renderer_begin_level_frame(gex::map_width(*gBlockAnims), gLevelM1PlayLevelStateFlag);
+    const int mapWidthFixed = gex::map_width(*gBlockAnims);
+    int minCamXFixed = 0;
+    int maxCamXFixed = mapWidthFixed;
+    if (gGraphicsFramebufferWidth > 320) {
+        const int baseCamX = gGameWorldFreezeCount ? gCameraXPosition : gCameraPreviousXPosition;
+        const int baseCamY = gGameWorldFreezeCount ? gCameraYPosition : gLevelCameraStateValue;
+        for (auto *obj = static_cast<GXObject *>(gex::list_pointer(&gLevelObjectLists[9], 0));
+             obj && gex::list_pointer(obj, 0) != nullptr;
+             obj = static_cast<GXObject *>(gex::list_pointer(obj, 0))) {
+            if ((obj->gob_flags & 0x100000) != 0 || obj->gob_type != 206)
+                continue;
+            const int dy = obj->gob_ypos - baseCamY;
+            if (dy < 0 || dy >= 0xf00000)
+                continue;
+            if (obj->gob_work0 == 0) {
+                if (obj->gob_xpos <= baseCamX && obj->gob_xpos > minCamXFixed)
+                    minCamXFixed = obj->gob_xpos;
+            } else if (obj->gob_work0 == 1) {
+                if (obj->gob_xpos >= baseCamX + viewportWidthFixed && obj->gob_xpos < maxCamXFixed)
+                    maxCamXFixed = obj->gob_xpos;
+            }
+        }
+    }
+    gex_renderer_begin_level_frame(mapWidthFixed, gLevelM1PlayLevelStateFlag, minCamXFixed, maxCamXFixed);
     if (gLevelObjectDrawingEnabled && !gLevelPlayerFaceSupportTransitionsStateFlag) {
         gLevelObjectDrawCallback(static_cast<GXObject *>(gex::list_pointer(&gLevelObjectLists[0], 0)));
         gLevelObjectDrawCallback(static_cast<GXObject *>(gex::list_pointer(&gLevelObjectLists[1], 0)));

@@ -23,7 +23,7 @@ void tiles_queue_draw_mode_and_sprite(void *unused, int x, int y, int w, int h, 
     int drawX = x >> 16;
     int drawW = w >> 16;
     if (gGraphicsFramebufferWidth > 320) {
-        if (drawX <= 0 && drawW >= 320) {
+        if (drawX == 0 && drawW >= 320) {
             drawX = 0;
             drawW = gGraphicsFramebufferWidth;
         } else {

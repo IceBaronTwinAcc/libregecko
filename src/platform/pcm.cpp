@@ -1,5 +1,8 @@
 #include "pcm_output.h"
 #include "pcm_output_state.h"
+#ifdef __EMSCRIPTEN__
+#include "gex/platform/timer.h"
+#endif
 
 #ifdef __DREAMCAST__
 #include <arch/timer.h>
@@ -44,6 +47,9 @@ struct AudioBuffer {
     int32_t level{}, balance{};
     int left_gain{256}, right_gain{256};
     bool playing{}, loop{};
+#ifdef __EMSCRIPTEN__
+    uint32_t web_end_ms{0};
+#endif
 #ifdef __DREAMCAST__
     uint32_t aica_spu_addr{0};
     int aica_chn{-1};
@@ -424,6 +430,15 @@ int audio_status(AudioBuffer *buffer, uint32_t *status) {
     }
 #endif
     *status = buffer->playing ? (buffer->loop ? audio_playing | audio_looping : audio_playing) : 0;
+#ifdef __EMSCRIPTEN__
+    if (buffer->playing && !buffer->loop && buffer->web_end_ms != 0 &&
+        static_cast<int32_t>(gex_milliseconds() - buffer->web_end_ms) >= 0) {
+        buffer->playing = false;
+        buffer->cursor = 0;
+        buffer->web_end_ms = 0;
+        *status = 0;
+    }
+#endif
     return 0;
 }
 
@@ -571,6 +586,14 @@ int audio_play(AudioBuffer *buffer, bool loop) {
     const AudioLock lock(buffer->device);
     buffer->loop = loop;
     buffer->playing = true;
+#ifdef __EMSCRIPTEN__
+    if (!loop && buffer->rate > 0) {
+        const uint32_t duration_ms = static_cast<uint32_t>((static_cast<uint64_t>(buffer->size) * 1000u) / buffer->rate);
+        buffer->web_end_ms = gex_milliseconds() + duration_ms + 100u;
+    } else {
+        buffer->web_end_ms = 0;
+    }
+#endif
     return 0;
 #endif
 }
@@ -614,6 +637,9 @@ int audio_stop(AudioBuffer *buffer) {
     const AudioLock lock(buffer->device);
 #ifdef __DREAMCAST__
     aica_stop_channel(buffer);
+#endif
+#ifdef __EMSCRIPTEN__
+    buffer->web_end_ms = 0;
 #endif
     buffer->playing = false;
     return 0;

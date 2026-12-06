@@ -13,7 +13,11 @@
 #include <system_error>
 #include <vector>
 
-#if defined(_WIN32)
+#if defined(__ANDROID__)
+#include <SDL.h>
+#include <SDL_main.h>
+#include <android/log.h>
+#elif defined(_WIN32)
 #include <windows.h>
 #elif defined(__linux__)
 #include <unistd.h>
@@ -36,6 +40,7 @@ bool equal_folded(const std::string &left, const std::string &right) {
            });
 }
 
+#ifndef __ANDROID__
 std::filesystem::path get_executable_dir(const char *argv0) {
     std::error_code ec;
 #if defined(_WIN32)
@@ -63,6 +68,7 @@ std::filesystem::path get_executable_dir(const char *argv0) {
     }
     return std::filesystem::current_path(ec);
 }
+#endif
 
 std::filesystem::path find_entry_case_insensitive(const std::filesystem::path &dir, const std::string &target,
                                                   bool want_directory) {
@@ -152,10 +158,20 @@ int main(int argc, char **argv) {
         if (!assets_dir_arg.empty()) {
             asset_dir = assets_dir_arg;
         } else {
+#ifdef __ANDROID__
+            const char *internal = SDL_AndroidGetInternalStoragePath();
+            if (internal && internal[0] != '\0') {
+                const std::filesystem::path base(internal);
+                asset_dir = find_entry_case_insensitive(base, "Gex", true);
+                if (asset_dir.empty())
+                    asset_dir = base / "Gex";
+            }
+#else
             const auto exe_dir = get_executable_dir(argc > 0 ? argv[0] : nullptr);
             asset_dir = find_entry_case_insensitive(exe_dir, "Gex", true);
             if (asset_dir.empty())
                 asset_dir = exe_dir / "Gex";
+#endif
         }
 
         std::error_code ec;
@@ -197,6 +213,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     gex::bind_video_window(window.get());
+#ifdef __ANDROID__
+    gex_settings_apply_controls();
+#endif
     const int result = GameMain(skip_intro);
     gex::bind_video_window(nullptr);
     SND_Destroy();

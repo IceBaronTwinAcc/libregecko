@@ -5,8 +5,7 @@
 // Pixel encoding varies; the four-byte cache header before the colors is always little-endian.
 extern "C" {
 unsigned short select_tile_clean_one(void *, VramPixelEncoding);
-unsigned short select_tile_clean_one(void *, VramPixelEncoding);
-extern const unsigned char gObject94OverlayPaletteA[], gObject94OverlayPaletteB[];
+extern unsigned char *const gObject94OverlayPaletteA, *const gObject94OverlayPaletteB;
 }
 
 namespace gex {

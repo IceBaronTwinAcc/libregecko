@@ -57,7 +57,7 @@ extern int gGraphicsViewportHeight;
 extern int gGraphicsFramebufferWidth;
 extern int gGraphicsFramebufferHeight;
 void gex_renderer_set_viewport_width(int width);
-void gex_renderer_begin_level_frame(int mapWidthFixed, int camXFixed);
+void gex_renderer_begin_level_frame(int mapWidthFixed, int camXFixed, int minCamXFixed, int maxCamXFixed);
 void gex_renderer_end_level_frame(void);
 int gex_renderer_configured_width(int windowWidth, int windowHeight);
 extern int gGraphicsGfxStateFlag;

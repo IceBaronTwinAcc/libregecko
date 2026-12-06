@@ -60,21 +60,20 @@ extern "C" void main_loop_input_dispatch(void) {
         if (!state.shrinking)
             graphics_generate_tv_static();
         graphics_prepare_background_packets(0);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[0], 0, 0, 0xa00000, 0x770000,
+        const int fbWidth = gGraphicsFramebufferWidth > 320 ? gGraphicsFramebufferWidth : 320;
+        const int marginFixed = ((fbWidth - 320) / 2) << 16;
+        const int halfWidthFixed = (fbWidth / 2) << 16;
+        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[0], 0, 0, 0x1400000, 0x770000,
                                          gGraphicsGameOverStaticHorizontalScale, 0x1f001f00);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[1], 0xa00000, 0, 0xa00000, 0x770000,
+        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[2], 0, 0x780000, 0x1400000, 0x780000,
                                          gGraphicsGameOverStaticHorizontalScale, 0x1f001f00);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[2], 0, 0x780000, 0xa00000, 0x780000,
+        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[4], -marginFixed, 0x770000, width, 0x10000,
                                          gGraphicsGameOverStaticHorizontalScale, 0x1f001f00);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[3], 0xa00000, 0x780000, 0xa00000, 0x780000,
-                                         gGraphicsGameOverStaticHorizontalScale, 0x1f001f00);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[4], 0, 0x770000, width, 0x10000,
-                                         gGraphicsGameOverStaticHorizontalScale, 0x1f001f00);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[5], 0x1410000 - width, 0x770000, width, 0x10000,
-                                         gGraphicsGameOverStaticHorizontalScale, 0x1f001f00);
+        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[5], ((fbWidth + 1) << 16) - marginFixed - width,
+                                         0x770000, width, 0x10000, gGraphicsGameOverStaticHorizontalScale, 0x1f001f00);
         if (!state.shrinking) {
-            width += (0xa00000 - width) / gGraphicsGameOverHorizontalCloseRate;
-            if (width >= 0x9f0000 || frame > 0x46) {
+            width += (halfWidthFixed - width) / gGraphicsGameOverHorizontalCloseRate;
+            if (width >= halfWidthFixed - 0x10000 || frame > 0x46) {
                 state.shrinking = 1;
                 frame = 0;
             }

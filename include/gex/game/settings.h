@@ -20,10 +20,21 @@ enum GexScalingFilter : int {
     GEX_SCALING_BILINEAR = 1,
 };
 
+enum GexTouchPadStyle : int {
+    GEX_TOUCH_PAD_DPAD = 0,
+    GEX_TOUCH_PAD_STICK = 1,
+};
+
+enum GexTouchHaptics : int {
+    GEX_TOUCH_HAPTICS_OFF = 0,
+    GEX_TOUCH_HAPTICS_PRESS = 1,
+    GEX_TOUCH_HAPTICS_BOTH = 2,
+};
+
 struct GexSettings {
     int output_mode;        // GexOutputMode (PC only)
-    int aspect_ratio;       // GexAspectRatio (PC: Original/16:9/Display, DC: Original/16:9)
-    int scaling_filter;     // GexScalingFilter (PC only)
+    int aspect_ratio;       // GexAspectRatio (PC/Android: Original/16:9/Display, DC: Original/16:9)
+    int scaling_filter;     // GexScalingFilter (PC/Android)
     int framerate_60;       // 0 = 30 FPS, 1 = 60 FPS
     int vsync;              // 0 = Off, 1 = On (PC only)
     int master_volume;      // 0..100
@@ -33,6 +44,11 @@ struct GexSettings {
     int intro;              // 0 = Off, 1 = On (GEX001.AVI + GEX002.AVI)
     int hints_in_levels;    // 0 = Off, 1 = On (level '?' hint objects)
     int hints_on_level_map; // 0 = Off, 1 = On (map tutorial popups)
+    int touch_dpad_style;   // GexTouchPadStyle (Android only)
+    int touch_opacity;      // 10..100 in steps of 10 (Android only)
+    int touch_scale;        // 70..130 in steps of 10 (Android only)
+    int touch_haptics;      // GexTouchHaptics (Android only)
+    int avoid_notch;        // 0 = Off, 1 = On (Android only)
 };
 
 extern "C" {
@@ -41,6 +57,7 @@ void gex_settings_apply_all(void);
 int gex_settings_reload(void);
 void gex_settings_apply_video(void);
 void gex_settings_apply_audio(void);
+void gex_settings_apply_controls(void);
 int gex_settings_save(void);
 const GexSettings *gex_settings_get(void);
 GexSettings *gex_settings_mut(void);

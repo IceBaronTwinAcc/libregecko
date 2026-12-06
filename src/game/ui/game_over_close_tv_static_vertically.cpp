@@ -28,15 +28,9 @@ void game_over_close_tv_static_vertically(void) {
         graphics_prepare_background_packets(0);
         GXINP_ReadPads();
         bottom = 0xf00000 - height;
-        const int halfWidthFixed =
-            ((gGraphicsFramebufferWidth > 320 ? gGraphicsFramebufferWidth : 320) / 2) << 16;
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[6], 0, 0, halfWidthFixed, height,
+        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[6], 0, 0, 0x1400000, height,
                                          gGraphicsGameOverStaticVerticalScale, 0x1f001f00);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[7], halfWidthFixed, 0, halfWidthFixed, height,
-                                         gGraphicsGameOverStaticVerticalScale, 0x1f001f00);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[8], 0, bottom, halfWidthFixed, lower,
-                                         gGraphicsGameOverStaticVerticalScale, 0x1f001f00);
-        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[9], halfWidthFixed, bottom, halfWidthFixed, lower,
+        tiles_queue_draw_mode_and_sprite(&gGameOverTvStaticDrawTiles[8], 0, bottom, 0x1400000, lower,
                                          gGraphicsGameOverStaticVerticalScale, 0x1f001f00);
         height = nextHeight;
         UpdateTimer();

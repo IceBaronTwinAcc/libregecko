@@ -1,6 +1,13 @@
 #include "gex/platform/video.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/settings.h"
+#ifdef __ANDROID__
+#include "../android/touch_input.h"
+#endif
+#ifdef __EMSCRIPTEN__
+#include "gex/engine/sound_worker.h"
+#include <emscripten/emscripten.h>
+#endif
 
 #include <SDL.h>
 
@@ -60,6 +67,9 @@ class SdlWindow final : public gex::VideoWindow {
     static constexpr int windowed_scale = 3;
 
     ~SdlWindow() override {
+#ifdef __ANDROID__
+        gex::android::shutdown_input();
+#endif
         if (rgb_texture)
             SDL_DestroyTexture(rgb_texture);
         if (texture)
@@ -90,6 +100,26 @@ class SdlWindow final : public gex::VideoWindow {
 
         const int init_logical_w = (aspect_ratio == GEX_ASPECT_16_9) ? 398 : width;
         Uint32 window_flags = SDL_WINDOW_RESIZABLE;
+#if defined(__ANDROID__)
+        (void)init_logical_w;
+        SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+        window_flags = SDL_WINDOW_FULLSCREEN;
+        window = SDL_CreateWindow("GEX", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 0, 0, window_flags);
+        if (!window) {
+            std::fprintf(stderr, "GEX SDL2 window creation failed: %s\n", SDL_GetError());
+            return false;
+        }
+        fullscreen = true;
+#elif defined(__EMSCRIPTEN__)
+        window = SDL_CreateWindow("GEX", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                                  init_logical_w * 2, height * 2, window_flags);
+        if (!window) {
+            std::fprintf(stderr, "GEX SDL2 window creation failed: %s\n", SDL_GetError());
+            return false;
+        }
+        fullscreen = false;
+#else
         if (output_mode == GEX_OUTPUT_FULLSCREEN_WINDOW)
             window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 
@@ -106,6 +136,7 @@ class SdlWindow final : public gex::VideoWindow {
         }
         fullscreen = (output_mode != GEX_OUTPUT_WINDOWED);
         SDL_ShowCursor(fullscreen ? SDL_DISABLE : SDL_ENABLE);
+#endif
 
         const Uint32 renderer_flags = SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0u);
         renderer = SDL_CreateRenderer(window, -1, renderer_flags);
@@ -120,15 +151,48 @@ class SdlWindow final : public gex::VideoWindow {
         if (!sync_viewport())
             return false;
 
+#ifdef __ANDROID__
+        gex::android::init_input();
+#else
         SDL_StartTextInput();
+#endif
         return true;
     }
 
+    gex::InputFrame read_actions(bool sample_primary) override {
+        gex::InputFrame frame = gex::VideoWindow::read_actions(sample_primary);
+#ifdef __ANDROID__
+        gex::android::merge_input(sample_primary, frame);
+#endif
+        return frame;
+    }
+
     bool pump() override {
+#ifdef __EMSCRIPTEN__
+        gex_pump_sound_worker();
+#endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT)
                 return false;
+#ifdef __ANDROID__
+            if (event.type == SDL_APP_WILLENTERBACKGROUND) {
+                keyboard().focus(false);
+                continue;
+            }
+            if (event.type == SDL_APP_DIDENTERFOREGROUND) {
+                keyboard().focus(true);
+                sync_viewport();
+                if (has_frame)
+                    paint();
+                continue;
+            }
+            if (event.type == SDL_CONTROLLERDEVICEADDED || event.type == SDL_CONTROLLERDEVICEREMOVED ||
+                event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED) {
+                gex::android::handle_controller_event(event);
+                continue;
+            }
+#endif
             if (event.type == SDL_WINDOWEVENT) {
                 switch (event.window.event) {
                 case SDL_WINDOWEVENT_CLOSE:
@@ -211,6 +275,10 @@ class SdlWindow final : public gex::VideoWindow {
             pending_aspect_sync = false;
             apply_aspect_ratio_now(pending_aspect_mode);
         }
+#ifdef __EMSCRIPTEN__
+        gex_pump_sound_worker();
+        emscripten_sleep(0);
+#endif
         return true;
     }
 
@@ -286,10 +354,16 @@ class SdlWindow final : public gex::VideoWindow {
             return false;
         if (presenting_rgb && rgb_width > 0 && rgb_height > 0)
             SDL_RenderSetLogicalSize(renderer, rgb_width, rgb_height);
+        else if (renderer && texture_width > 0)
+            SDL_RenderSetLogicalSize(renderer, texture_width, height);
         return true;
     }
 
     void set_output_mode(int mode) override {
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+        (void)mode;
+        return;
+#else
         if (mode < GEX_OUTPUT_EXCLUSIVE_FULLSCREEN || mode > GEX_OUTPUT_WINDOWED)
             mode = GEX_OUTPUT_FULLSCREEN_WINDOW;
         if (!window) {
@@ -326,6 +400,7 @@ class SdlWindow final : public gex::VideoWindow {
         sync_viewport();
         if (has_frame && texture_width == prev_width)
             paint();
+#endif
     }
 
     void apply_aspect_ratio_now(int mode) {

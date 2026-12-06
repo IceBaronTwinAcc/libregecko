@@ -16,9 +16,13 @@ namespace {
 constexpr std::uint32_t kSettingsVersionV1 = 1u;
 constexpr std::uint32_t kSettingsVersionV2 = 2u;
 constexpr std::uint32_t kSettingsVersionV3 = 3u;
+constexpr std::uint32_t kSettingsVersionV4 = 4u;
+constexpr std::uint32_t kSettingsVersionV5 = 5u;
 constexpr std::size_t kSettingsFileSizeV1 = 4 + 4 + 10 * 4 + 4; // 52 bytes
 constexpr std::size_t kSettingsFileSizeV2 = 4 + 4 + 11 * 4 + 4; // 56 bytes
 constexpr std::size_t kSettingsFileSizeV3 = 4 + 4 + 12 * 4 + 4; // 60 bytes
+constexpr std::size_t kSettingsFileSizeV4 = 4 + 4 + 17 * 4 + 4; // 80 bytes
+constexpr std::size_t kSettingsFileSizeV5 = 4 + 4 + 18 * 4 + 4; // 84 bytes
 
 int default_aspect_ratio() {
 #ifdef __DREAMCAST__
@@ -46,6 +50,11 @@ GexSettings g_settings = {
     1,                            // intro
     1,                            // hints_in_levels
     1,                            // hints_on_level_map
+    GEX_TOUCH_PAD_DPAD,           // touch_dpad_style
+    70,                           // touch_opacity
+    100,                          // touch_scale
+    GEX_TOUCH_HAPTICS_PRESS,      // touch_haptics
+    1,                            // avoid_notch
 };
 
 void write_u32(std::uint8_t *dst, std::uint32_t v) {
@@ -90,6 +99,13 @@ void clamp_settings(GexSettings &s) {
     s.intro = s.intro ? 1 : 0;
     s.hints_in_levels = s.hints_in_levels ? 1 : 0;
     s.hints_on_level_map = s.hints_on_level_map ? 1 : 0;
+    if (s.touch_dpad_style < GEX_TOUCH_PAD_DPAD || s.touch_dpad_style > GEX_TOUCH_PAD_STICK)
+        s.touch_dpad_style = GEX_TOUCH_PAD_DPAD;
+    s.touch_opacity = std::clamp(s.touch_opacity, 10, 100);
+    s.touch_scale = std::clamp(s.touch_scale, 70, 130);
+    if (s.touch_haptics < GEX_TOUCH_HAPTICS_OFF || s.touch_haptics > GEX_TOUCH_HAPTICS_BOTH)
+        s.touch_haptics = GEX_TOUCH_HAPTICS_PRESS;
+    s.avoid_notch = s.avoid_notch ? 1 : 0;
 }
 
 void set_defaults(GexSettings &s) {
@@ -105,6 +121,11 @@ void set_defaults(GexSettings &s) {
     s.intro = 1;
     s.hints_in_levels = 1;
     s.hints_on_level_map = 1;
+    s.touch_dpad_style = GEX_TOUCH_PAD_DPAD;
+    s.touch_opacity = 70;
+    s.touch_scale = 100;
+    s.touch_haptics = GEX_TOUCH_HAPTICS_PRESS;
+    s.avoid_notch = 1;
 }
 
 bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings &out) {
@@ -112,6 +133,7 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
         return false;
     if (buf[0] != 'G' || buf[1] != 'E' || buf[2] != 'X' || buf[3] != 'O')
         return false;
+    set_defaults(out);
     const std::uint32_t version = read_u32(buf + 4);
     if (version == kSettingsVersionV1) {
         const std::uint32_t expected_crc = read_u32(buf + kSettingsFileSizeV1 - 4);
@@ -173,6 +195,57 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
         clamp_settings(out);
         return true;
     }
+    if (version == kSettingsVersionV4 && len >= kSettingsFileSizeV4) {
+        const std::uint32_t expected_crc = read_u32(buf + kSettingsFileSizeV4 - 4);
+        if (fnv1a_32(buf, kSettingsFileSizeV4 - 4) != expected_crc)
+            return false;
+        const std::uint8_t *p = buf + 8;
+        out.output_mode = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 0)));
+        out.aspect_ratio = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 4)));
+        out.scaling_filter = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 8)));
+        out.framerate_60 = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 12)));
+        out.vsync = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 16)));
+        out.master_volume = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 20)));
+        out.music_volume = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 24)));
+        out.sfx_volume = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 28)));
+        out.company_logos = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 32)));
+        out.intro = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 36)));
+        out.hints_in_levels = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 40)));
+        out.hints_on_level_map = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 44)));
+        // p + 48 was legacy touch_controls mode (removed; always auto-hide on external input / non-touch).
+        out.touch_dpad_style = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 52)));
+        out.touch_opacity = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 56)));
+        out.touch_scale = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 60)));
+        out.touch_haptics = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 64)));
+        clamp_settings(out);
+        return true;
+    }
+    if (version == kSettingsVersionV5 && len >= kSettingsFileSizeV5) {
+        const std::uint32_t expected_crc = read_u32(buf + kSettingsFileSizeV5 - 4);
+        if (fnv1a_32(buf, kSettingsFileSizeV5 - 4) != expected_crc)
+            return false;
+        const std::uint8_t *p = buf + 8;
+        out.output_mode = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 0)));
+        out.aspect_ratio = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 4)));
+        out.scaling_filter = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 8)));
+        out.framerate_60 = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 12)));
+        out.vsync = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 16)));
+        out.master_volume = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 20)));
+        out.music_volume = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 24)));
+        out.sfx_volume = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 28)));
+        out.company_logos = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 32)));
+        out.intro = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 36)));
+        out.hints_in_levels = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 40)));
+        out.hints_on_level_map = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 44)));
+        // p + 48 reserved (former touch_controls mode).
+        out.touch_dpad_style = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 52)));
+        out.touch_opacity = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 56)));
+        out.touch_scale = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 60)));
+        out.touch_haptics = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 64)));
+        out.avoid_notch = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 68)));
+        clamp_settings(out);
+        return true;
+    }
     return false;
 }
 
@@ -181,7 +254,7 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     buf[1] = 'E';
     buf[2] = 'X';
     buf[3] = 'O';
-    write_u32(buf + 4, kSettingsVersionV3);
+    write_u32(buf + 4, kSettingsVersionV5);
     std::uint8_t *p = buf + 8;
     write_u32(p + 0, static_cast<std::uint32_t>(s.output_mode));
     write_u32(p + 4, static_cast<std::uint32_t>(s.aspect_ratio));
@@ -195,7 +268,13 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     write_u32(p + 36, static_cast<std::uint32_t>(s.intro));
     write_u32(p + 40, static_cast<std::uint32_t>(s.hints_in_levels));
     write_u32(p + 44, static_cast<std::uint32_t>(s.hints_on_level_map));
-    write_u32(buf + kSettingsFileSizeV3 - 4, fnv1a_32(buf, kSettingsFileSizeV3 - 4));
+    write_u32(p + 48, 0u); // reserved
+    write_u32(p + 52, static_cast<std::uint32_t>(s.touch_dpad_style));
+    write_u32(p + 56, static_cast<std::uint32_t>(s.touch_opacity));
+    write_u32(p + 60, static_cast<std::uint32_t>(s.touch_scale));
+    write_u32(p + 64, static_cast<std::uint32_t>(s.touch_haptics));
+    write_u32(p + 68, static_cast<std::uint32_t>(s.avoid_notch));
+    write_u32(buf + kSettingsFileSizeV5 - 4, fnv1a_32(buf, kSettingsFileSizeV5 - 4));
 }
 
 } // namespace
@@ -218,7 +297,7 @@ int gex_settings_reload(void) {
     set_defaults(g_settings);
 
     int loaded_from_storage = 0;
-    std::uint8_t raw[kSettingsFileSizeV3]{};
+    std::uint8_t raw[kSettingsFileSizeV5]{};
     std::size_t got = 0;
     if (gex_platform_settings_read(raw, sizeof(raw), &got)) {
         GexSettings loaded{};
@@ -238,6 +317,19 @@ int gex_settings_reload(void) {
     return loaded_from_storage;
 }
 
+#ifdef __ANDROID__
+void gex_android_apply_touch_settings(int dpad_style, int opacity, int scale, int haptics);
+void gex_android_apply_avoid_notch(int enabled);
+#endif
+
+void gex_settings_apply_controls(void) {
+    clamp_settings(g_settings);
+#ifdef __ANDROID__
+    gex_android_apply_touch_settings(g_settings.touch_dpad_style, g_settings.touch_opacity, g_settings.touch_scale,
+                                     g_settings.touch_haptics);
+#endif
+}
+
 void gex_settings_apply_video(void) {
     clamp_settings(g_settings);
 #ifdef __DREAMCAST__
@@ -249,6 +341,9 @@ void gex_settings_apply_video(void) {
 #else
     gex_video_apply_settings(g_settings.output_mode, g_settings.aspect_ratio, g_settings.scaling_filter,
                              g_settings.vsync);
+#ifdef __ANDROID__
+    gex_android_apply_avoid_notch(g_settings.avoid_notch);
+#endif
 #endif
 }
 
@@ -271,11 +366,12 @@ void gex_settings_apply_audio(void) {
 void gex_settings_apply_all(void) {
     gex_settings_apply_video();
     gex_settings_apply_audio();
+    gex_settings_apply_controls();
 }
 
 int gex_settings_save(void) {
     clamp_settings(g_settings);
-    std::uint8_t raw[kSettingsFileSizeV3]{};
+    std::uint8_t raw[kSettingsFileSizeV5]{};
     serialize_settings(g_settings, raw);
     return gex_platform_settings_write(raw, sizeof(raw));
 }

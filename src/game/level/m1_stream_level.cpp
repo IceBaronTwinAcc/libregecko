@@ -8,6 +8,9 @@
 #include "gex/game/level_api.h"
 #include "gex/game/player_api.h"
 #include "gex/game/string_resources.h"
+#ifdef __EMSCRIPTEN__
+#include "gex/platform/timer.h"
+#endif
 extern "C" {
 extern int gLevelStreamingResourceIndex;
 extern unsigned char **gLevelStreamingResourcePointerTable;
@@ -48,8 +51,9 @@ int M1_StreamLevel(gex::LevelState *level) {
     switch (gLevelStreamLoadStage) {
     case 0:
         TracePrintf_Debug(reinterpret_cast<const char *>(kStrLevelRuntimeLoadingSfxSamples));
-        gLevelStreamingResourceIndex =
-            M1_OpenLevelFile(level->directory, 1, &gLevelStreamingResourcePointerTable, &gLevelStreamingResourceCursor);
+        // Section 1 holds unused PlayStation SPU sound banks (PC/DC use SFX/gex.sfx),
+        // which stage 1 immediately frees via snd_release_level_sound_blocks(); skip loading it.
+        gLevelStreamingResourceIndex = 0;
         gLevelStreamLoadStage++;
         break;
     case 1:
@@ -176,8 +180,13 @@ int M1_StreamLevel(gex::LevelState *level) {
             isReady = VSIT_ForcedVoiceSituationReady();
         } else
             isReady = 1;
-        if (!isReady)
+        if (!isReady) {
+#ifdef __EMSCRIPTEN__
+            // Yield so the cooperative sound worker and WebAudio can finish the active voice clip.
+            gex_sleep(1);
+#endif
             break;
+        }
         gSpeechRelated = 0;
         if (gLevelEntryMetadataTable[gLevelStreamingLevelIndex].info & 0x10)
             LoadGex();

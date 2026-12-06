@@ -28,7 +28,7 @@ extern "C" void object_369_noop_hook(GXObject *) {}
 
 // --- object_370_init ---
 extern "C" {
-extern unsigned VFX_Reset(...);
+extern void VFX_Reset(void);
 void object_370_init(GXObject *gob)
 
 {
@@ -195,19 +195,26 @@ void object_93_install_particle_overlay_for_tree(GXObject *object, int direction
     object->gob_work2 = 0;
     const int32_t *currentFrame =
         static_cast<const int32_t *>(static_cast<const void *>(GOB_GetCurrentFrameWithDefault(object)));
-    int left, right, top, bottom;
-    right = object->gob_flags & 0x80000000;
-    bottom = object->gob_flags & 0x40000000;
-    left = right ? -(int)currentFrame[2] : (int)currentFrame[0];
-    right = right ? -(int)currentFrame[0] : (int)currentFrame[2];
-    top = bottom ? -(int)currentFrame[3] : (int)currentFrame[1];
-    bottom = bottom ? -(int)currentFrame[1] : (int)currentFrame[3];
-    right = (right - left + 1) >> 1;
-    bottom = (bottom - top + 1) >> 1;
-    object->gob_work4 = left + right;
-    object->gob_work5 = top + bottom;
-    object->gob_work6 = right;
-    object->gob_work7 = bottom;
+    if (currentFrame != nullptr) {
+        int left, right, top, bottom;
+        right = object->gob_flags & 0x80000000;
+        bottom = object->gob_flags & 0x40000000;
+        left = right ? -(int)currentFrame[2] : (int)currentFrame[0];
+        right = right ? -(int)currentFrame[0] : (int)currentFrame[2];
+        top = bottom ? -(int)currentFrame[3] : (int)currentFrame[1];
+        bottom = bottom ? -(int)currentFrame[1] : (int)currentFrame[3];
+        right = (right - left + 1) >> 1;
+        bottom = (bottom - top + 1) >> 1;
+        object->gob_work4 = left + right;
+        object->gob_work5 = top + bottom;
+        object->gob_work6 = right;
+        object->gob_work7 = bottom;
+    } else {
+        object->gob_work4 = 0;
+        object->gob_work5 = 0;
+        object->gob_work6 = 0;
+        object->gob_work7 = 0;
+    }
     CLD_RemoveObjectCollision(object);
 }
 }
@@ -218,7 +225,7 @@ extern "C" {
 
 void GOB_ResetPos(GXObject *gob);
 void object_94_draw_flickering_overlay(GXObject *gob) {
-    GXObject overlay;
+    GXObject overlay{};
     if (gob->gob_work1 < 0) {
         gob->gob_work1 = UTL_ReallyRandom(4);
         gob->gob_work0 = !gob->gob_work0;
@@ -274,20 +281,23 @@ extern "C" void object_94_install_flickering_overlay_for_tree(GXObject *object) 
     CLD_RemoveObjectCollision(object);
     const int32_t *currentFrame =
         static_cast<const int32_t *>(static_cast<const void *>(GOB_GetCurrentFrameWithDefault(object)));
-
-    unsigned int f = object->gob_flags & 0x40000000;
-    int a;
-    int b;
-    if (f)
-        a = -(int)currentFrame[3];
-    else
-        a = (int)currentFrame[1];
-    if (f)
-        b = -(int)currentFrame[1];
-    else
-        b = (int)currentFrame[3];
     object->gob_work4 = 0;
-    object->gob_work5 = static_cast<int32_t>((a + ((b - a + 1) >> 1)));
+    if (currentFrame != nullptr) {
+        unsigned int f = object->gob_flags & 0x40000000;
+        int a;
+        int b;
+        if (f)
+            a = -(int)currentFrame[3];
+        else
+            a = (int)currentFrame[1];
+        if (f)
+            b = -(int)currentFrame[1];
+        else
+            b = (int)currentFrame[3];
+        object->gob_work5 = static_cast<int32_t>((a + ((b - a + 1) >> 1)));
+    } else {
+        object->gob_work5 = 0;
+    }
 }
 }
 

@@ -7,7 +7,14 @@
 #include <cstring>
 
 extern "C" {
-const unsigned char gObject94OverlayPaletteA[36]{}, gObject94OverlayPaletteB[36]{};
+struct alignas(4) TestOverlayPalette {
+    unsigned char header[4];
+    unsigned char colors[32];
+};
+static TestOverlayPalette gObject94OverlayPaletteAStorage{{0x00, 0x00, 0xff, 0xff}, {}},
+    gObject94OverlayPaletteBStorage{{0x00, 0x00, 0xff, 0xff}, {}};
+unsigned char *const gObject94OverlayPaletteA = gObject94OverlayPaletteAStorage.colors;
+unsigned char *const gObject94OverlayPaletteB = gObject94OverlayPaletteBStorage.colors;
 }
 
 namespace {

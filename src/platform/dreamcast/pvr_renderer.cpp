@@ -36,7 +36,7 @@ constexpr int kAtlasPtW = 512;
 constexpr int kAtlasPtH = 512;
 constexpr float kInvAtlasPtW = 1.0f / static_cast<float>(kAtlasPtW);
 constexpr float kInvAtlasPtH = 1.0f / static_cast<float>(kAtlasPtH);
-constexpr int kAtlasTrW = 256;
+constexpr int kAtlasTrW = 512;
 constexpr int kAtlasTrH = 256;
 constexpr float kInvAtlasTrW = 1.0f / static_cast<float>(kAtlasTrW);
 constexpr float kInvAtlasTrH = 1.0f / static_cast<float>(kAtlasTrH);
@@ -1035,10 +1035,12 @@ class DreamcastPvrRenderer final : public RendererBackend {
             pvr_list_finish();
         }
 
-        if (!tr.empty() || has_pt_overbright || draw_pause_overlay || hud_font_vram_) {
+        if (!tr.empty() || has_pt_overbright || has_pt_bilinear_tr_ || draw_pause_overlay || hud_font_vram_) {
             pvr_list_begin(PVR_LIST_TR_POLY);
             if (has_pt_overbright)
                 submit_overbright_pt_list(pt, sx, sy, y_off, full_step);
+            if (has_pt_bilinear_tr_)
+                submit_bilinear_pt_list(pt, sx, sy, y_off, full_step);
             if (!tr.empty())
                 submit_translucent_list(tr, sx, sy, y_off, full_step);
             if (draw_pause_overlay)
@@ -1150,6 +1152,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         std::int8_t bank{-1};
         bool active{false};
         bool is_tr{false};
+        bool bilinear_tr{false};
     };
 
     struct PalLutEntry {
@@ -1168,6 +1171,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
         pvr_ptr_t vram[2]{nullptr, nullptr};
         pvr_poly_hdr_t hdr[2]{};
         pvr_poly_hdr_t overbright_hdr[2]{};
+        pvr_poly_hdr_t hdr_bilinear[2]{};
+        pvr_poly_hdr_t overbright_hdr_bilinear[2]{};
         int active_buf{0};
         int cursor_y{0};
         std::array<AtlasShelf, kNumAtlasShelves> shelves{};
@@ -1241,15 +1246,40 @@ class DreamcastPvrRenderer final : public RendererBackend {
             cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
             cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
             pvr_poly_compile(&atlas.overbright_hdr[i], &cxt);
+
+            if (is_tr) {
+                pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, fmt, w, h, atlas.vram[i], PVR_FILTER_BILINEAR);
+                cxt.gen.culling = PVR_CULLING_NONE;
+                cxt.depth.comparison = PVR_DEPTHCMP_GEQUAL;
+                cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+                cxt.blend.src = PVR_BLEND_SRCALPHA;
+                cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
+                cxt.gen.shading = PVR_SHADE_FLAT;
+                cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
+                cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
+                pvr_poly_compile(&atlas.hdr_bilinear[i], &cxt);
+
+                pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, fmt, w, h, atlas.vram[i], PVR_FILTER_BILINEAR);
+                cxt.gen.culling = PVR_CULLING_NONE;
+                cxt.depth.comparison = PVR_DEPTHCMP_GEQUAL;
+                cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+                cxt.blend.src = PVR_BLEND_SRCALPHA;
+                cxt.blend.dst = PVR_BLEND_ONE;
+                cxt.gen.shading = PVR_SHADE_FLAT;
+                cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
+                cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
+                pvr_poly_compile(&atlas.overbright_hdr_bilinear[i], &cxt);
+            }
         }
         atlas.active_buf = 0;
         reset_atlas_cache(atlas);
         return true;
     }
 
-    bool bake_to_atlas(const DrawCmd &cmd, bool is_tr, AtlasRemap &out) {
+    bool bake_to_atlas(const DrawCmd &cmd, bool is_tr, AtlasRemap &out, bool pad_opaque_bilinear = false) {
         out.active = false;
         out.is_tr = is_tr;
+        out.bilinear_tr = false;
         const int mode = (cmd.tpage >> 7) & 3;
         if (mode != 0 && mode != 1)
             return false;
@@ -1277,7 +1307,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         const int py = (cmd.tpage >> 4) & 1;
         const std::uint32_t pgen = region_generation(mode, px, py, u_min, v_min, w, h);
         const std::uint32_t cgen = clut_generation(mode, cmd.clut);
-        const std::uint8_t semi = is_tr ? 1u : 0u;
+        const std::uint8_t semi = pad_opaque_bilinear ? 2u : (is_tr ? 1u : 0u);
 
         std::uint32_t hash = static_cast<std::uint32_t>(cmd.tpage) * 2654435761u ^
                              (static_cast<std::uint32_t>(cmd.clut) * 2246822519u) ^
@@ -1297,6 +1327,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 out.v0 = static_cast<std::uint8_t>(v_min);
                 out.buf = static_cast<std::uint8_t>(atlas.active_buf);
                 out.active = true;
+                out.bilinear_tr = pad_opaque_bilinear;
                 return true;
             }
             slot = (slot + 1) & (kAtlasTableSize - 1);
@@ -1304,8 +1335,11 @@ class DreamcastPvrRenderer final : public RendererBackend {
 
         // Align allocation width to 16 pixels (32 bytes) so every row destination and length is
         // 32-byte aligned for SH-4 Store Queue (sq_cpy) transfers without uncached bus stalls.
-        const int w_alloc = (w + 15) & ~15;
-        const int bucket = (!is_tr || h <= 64) ? atlas_shelf_bucket(h) : -1;
+        const int pad_px = pad_opaque_bilinear ? 1 : 0;
+        const int w_padded = w + pad_px * 2;
+        const int h_padded = h + pad_px * 2;
+        const int w_alloc = (w_padded + 15) & ~15;
+        const int bucket = (!is_tr || h_padded <= 64) ? atlas_shelf_bucket(h_padded) : -1;
         int ax = 0;
         int ay = 0;
         if (atlas.used >= kAtlasTableSize - 32) {
@@ -1331,14 +1365,14 @@ class DreamcastPvrRenderer final : public RendererBackend {
             ay = static_cast<int>(sh.y);
             sh.x = static_cast<std::uint16_t>(sh.x + w_alloc);
         } else {
-            if (atlas.cursor_y + h > atlas_h) {
+            if (atlas.cursor_y + h_padded > atlas_h) {
                 ensure_render_idle();
                 swap_and_reset_atlas(atlas);
                 slot = hash & (kAtlasTableSize - 1);
             }
             ax = 0;
             ay = atlas.cursor_y;
-            atlas.cursor_y += h;
+            atlas.cursor_y += h_padded;
         }
         // Appending into unused regions of the double-buffered atlas never overlaps pixels sampled by
         // the previous frame's ISP pass, so no ensure_render_idle() stall is needed here.
@@ -1348,45 +1382,62 @@ class DreamcastPvrRenderer final : public RendererBackend {
             static_cast<std::size_t>(py * 256) * 2048u + static_cast<std::size_t>(px) * 128u;
         std::uint8_t *atlas_bytes = reinterpret_cast<std::uint8_t *>(atlas.vram[atlas.active_buf]);
         const std::size_t row_copy_bytes = static_cast<std::size_t>(w_alloc) * sizeof(std::uint16_t);
+        const bool pal_semi = is_tr && !pad_opaque_bilinear;
+
+        if (pad_opaque_bilinear) {
+            std::memset(g_atlas_row_stage, 0, row_copy_bytes);
+            sq_cpy(atlas_bytes + (static_cast<std::size_t>(ay) * atlas_w + ax) * sizeof(std::uint16_t),
+                   g_atlas_row_stage, row_copy_bytes);
+        }
 
         if (mode == 0) {
             std::uint16_t pal[16];
             const std::uint32_t offset = static_cast<std::uint32_t>(cmd.clut) << 4;
             const std::uint16_t *clut_src = gex::vram.data() + (offset & 0x7FFF0u);
             for (int c = 0; c < 16; ++c)
-                pal[c] = is_tr ? ps1_to_argb4444(clut_src[c], true) : ps1_to_argb1555(clut_src[c]);
+                pal[c] = is_tr ? ps1_to_argb4444(clut_src[c], pal_semi) : ps1_to_argb1555(clut_src[c]);
 
             for (int row = 0; row < h; ++row) {
                 const std::uint8_t *vrow = vram_bytes + base_row_byte + static_cast<std::size_t>(v_min + row) * 2048u;
+                if (pad_opaque_bilinear)
+                    g_atlas_row_stage[0] = 0;
                 for (int col = 0; col < w; ++col) {
                     const int sx = static_cast<int>(u_min) + col;
                     const std::uint8_t b = vrow[sx >> 1];
-                    g_atlas_row_stage[col] = pal[(sx & 1) ? (b >> 4) : (b & 0x0Fu)];
+                    g_atlas_row_stage[pad_px + col] = pal[(sx & 1) ? (b >> 4) : (b & 0x0Fu)];
                 }
-                const std::uint16_t pad = g_atlas_row_stage[w - 1];
-                for (int col = w; col < w_alloc; ++col)
+                const std::uint16_t pad = pad_opaque_bilinear ? 0u : g_atlas_row_stage[pad_px + w - 1];
+                for (int col = pad_px + w; col < w_alloc; ++col)
                     g_atlas_row_stage[col] = pad;
-                sq_cpy(atlas_bytes + (static_cast<std::size_t>(ay + row) * atlas_w + ax) * sizeof(std::uint16_t),
+                sq_cpy(atlas_bytes + (static_cast<std::size_t>(ay + pad_px + row) * atlas_w + ax) * sizeof(std::uint16_t),
                        g_atlas_row_stage, row_copy_bytes);
             }
         } else {
             std::uint16_t pal[256];
             const std::uint16_t *clut_src = gex::vram.data() + clut_offset_8bpp(cmd.clut);
             for (int c = 0; c < 256; ++c)
-                pal[c] = is_tr ? ps1_to_argb4444(clut_src[c], true) : ps1_to_argb1555(clut_src[c]);
+                pal[c] = is_tr ? ps1_to_argb4444(clut_src[c], pal_semi) : ps1_to_argb1555(clut_src[c]);
             const int max_cols = std::min(256, (16 - px) * 128);
             for (int row = 0; row < h; ++row) {
                 const std::uint8_t *vrow = vram_bytes + base_row_byte + static_cast<std::size_t>(v_min + row) * 2048u;
+                if (pad_opaque_bilinear)
+                    g_atlas_row_stage[0] = 0;
                 for (int col = 0; col < w; ++col) {
                     const int sx = static_cast<int>(u_min) + col;
-                    g_atlas_row_stage[col] = (sx < max_cols) ? pal[vrow[sx]] : 0;
+                    g_atlas_row_stage[pad_px + col] = (sx < max_cols) ? pal[vrow[sx]] : 0;
                 }
-                const std::uint16_t pad = g_atlas_row_stage[w - 1];
-                for (int col = w; col < w_alloc; ++col)
+                const std::uint16_t pad = pad_opaque_bilinear ? 0u : g_atlas_row_stage[pad_px + w - 1];
+                for (int col = pad_px + w; col < w_alloc; ++col)
                     g_atlas_row_stage[col] = pad;
-                sq_cpy(atlas_bytes + (static_cast<std::size_t>(ay + row) * atlas_w + ax) * sizeof(std::uint16_t),
+                sq_cpy(atlas_bytes + (static_cast<std::size_t>(ay + pad_px + row) * atlas_w + ax) * sizeof(std::uint16_t),
                        g_atlas_row_stage, row_copy_bytes);
             }
+        }
+
+        if (pad_opaque_bilinear) {
+            std::memset(g_atlas_row_stage, 0, row_copy_bytes);
+            sq_cpy(atlas_bytes + (static_cast<std::size_t>(ay + pad_px + h) * atlas_w + ax) * sizeof(std::uint16_t),
+                   g_atlas_row_stage, row_copy_bytes);
         }
 
         // Insert into open-addressed hash table.
@@ -1403,8 +1454,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
         e.used = 1;
         e.page_gen = pgen;
         e.clut_gen = cgen;
-        e.ax = static_cast<std::uint16_t>(ax);
-        e.ay = static_cast<std::uint16_t>(ay);
+        e.ax = static_cast<std::uint16_t>(ax + pad_px);
+        e.ay = static_cast<std::uint16_t>(ay + pad_px);
         ++atlas.used;
         ++accum_atlas_bakes_;
 
@@ -1414,6 +1465,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         out.v0 = e.v0;
         out.buf = static_cast<std::uint8_t>(atlas.active_buf);
         out.active = true;
+        out.bilinear_tr = pad_opaque_bilinear;
         return true;
     }
 
@@ -1992,6 +2044,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
             swap_and_reset_atlas(atlas_tr_);
         }
 
+        has_pt_bilinear_tr_ = false;
         prepare_atlas_remaps(pt, false, pt_remap_);
         prepare_atlas_remaps(tr, true, tr_remap_);
     }
@@ -2002,12 +2055,32 @@ class DreamcastPvrRenderer final : public RendererBackend {
         for (std::size_t i = 0; i < cmds.size(); ++i) {
             AtlasRemap &r = remaps[i];
             r.active = false;
+            r.bilinear_tr = false;
             r.bank = -1;
             const auto &cmd = cmds[i];
             if (!(cmd.flags & kFlagTextured))
                 continue;
             const int mode = (cmd.tpage >> 7) & 3;
             const bool semi = (cmd.flags & kFlagSemiTransparent) != 0;
+
+            // Promote minified small axis-aligned PT sprites (such as scaled UI glyphs) to the
+            // 1px-transparent-padded ARGB4444 bilinear atlas so 1px outlines blend smoothly
+            // instead of dropping rows/columns under point sampling.
+            if (!is_tr && (mode == 0 || mode == 1) && cmd.x[0] == cmd.x[2] && cmd.x[1] == cmd.x[3] &&
+                cmd.y[0] == cmd.y[1] && cmd.y[2] == cmd.y[3]) {
+                const int tex_w = std::abs(static_cast<int>(cmd.u[1]) - static_cast<int>(cmd.u[0]));
+                const int tex_h = std::abs(static_cast<int>(cmd.v[2]) - static_cast<int>(cmd.v[0]));
+                const int quad_w = std::abs(static_cast<int>(cmd.x[1]) - static_cast<int>(cmd.x[0]));
+                const int quad_h = std::abs(static_cast<int>(cmd.y[2]) - static_cast<int>(cmd.y[0]));
+                if (tex_w > 0 && tex_h > 0 && tex_w <= 32 && tex_h <= 32 &&
+                    (quad_w < tex_w || quad_h < tex_h)) {
+                    if (bake_to_atlas(cmd, true, r, true)) {
+                        has_pt_bilinear_tr_ = true;
+                        continue;
+                    }
+                }
+            }
+
             if (mode == 0) {
                 const int bank = find_pal4_bank(cmd.clut, semi);
                 r.bank = static_cast<std::int8_t>(bank);
@@ -2080,13 +2153,11 @@ class DreamcastPvrRenderer final : public RendererBackend {
                     if (cmd.v[i] > v_hi) v_hi = cmd.v[i];
                 }
             }
-            const int quad_w = std::abs(static_cast<int>(cmd.x[1]) - static_cast<int>(cmd.x[0]));
-            const int quad_h = std::abs(static_cast<int>(cmd.y[2]) - static_cast<int>(cmd.y[0]));
-            const bool minified = axis_aligned && (quad_w < static_cast<int>(u_hi - u_lo) ||
-                                                   quad_h < static_cast<int>(v_hi - v_lo));
-            // Rotated or minified quads can overshoot a 1/256-texel inset due to subpixel
-            // interpolation precision and bleed into adjacent tightly packed VRAM sprites.
-            const float uv_inset = (!axis_aligned || minified) ? 0.5f : (1.0f / 256.0f);
+            // Rotated quads can overshoot a 1/256-texel inset due to subpixel interpolation
+            // precision and bleed into adjacent tightly packed VRAM sprites. Padded bilinear
+            // atlas quads have a 1px transparent gutter and need no inset; keep 1/256 for
+            // other axis-aligned quads.
+            const float uv_inset = (use_atlas && remap->bilinear_tr) ? 0.0f : (!axis_aligned ? 0.5f : (1.0f / 256.0f));
             u_min_f = static_cast<float>(u_lo) + (u_hi > u_lo ? uv_inset : 0.0f);
             u_max_f = static_cast<float>(u_hi) - (u_hi > u_lo ? uv_inset : 0.0f);
             v_min_f = static_cast<float>(v_lo) + (v_hi > v_lo ? uv_inset : 0.0f);
@@ -2193,9 +2264,11 @@ class DreamcastPvrRenderer final : public RendererBackend {
         bool has_overbright = false;
         for (std::size_t i = 0; i < cmds.size(); ++i) {
             const auto &cmd = cmds[i];
+            const AtlasRemap *entry = (i < pt_remap_.size()) ? &pt_remap_[i] : nullptr;
+            if (entry && entry->bilinear_tr)
+                continue;
             if (cmd.oargb)
                 has_overbright = true;
-            const AtlasRemap *entry = (i < pt_remap_.size()) ? &pt_remap_[i] : nullptr;
             const AtlasRemap *remap = (entry && entry->active) ? entry : nullptr;
             if (remap) {
                 const pvr_poly_hdr_t &atlas_hdr = atlas_pt_.hdr[remap->buf];
@@ -2241,6 +2314,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
             if (!cmd.oargb)
                 continue;
             const AtlasRemap *entry = (i < pt_remap_.size()) ? &pt_remap_[i] : nullptr;
+            if (entry && entry->bilinear_tr)
+                continue;
             const AtlasRemap *remap = (entry && entry->active) ? entry : nullptr;
             if (remap) {
                 const pvr_poly_hdr_t &atlas_hdr = atlas_pt_.overbright_hdr[remap->buf];
@@ -2266,6 +2341,41 @@ class DreamcastPvrRenderer final : public RendererBackend {
             }
             const float z = 1.0f + static_cast<float>(cmd.order_index) * 0.001f;
             emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, remap, 0xFF000000u | cmd.oargb);
+        }
+        pvr_dr_finish();
+    }
+
+    void submit_bilinear_pt_list(const std::vector<DrawCmd> &cmds, float sx, float sy, float y_off, bool full_step) {
+        pvr_dr_state_t dr;
+        pvr_dr_init(&dr);
+        std::uint32_t last_m2 = 0xFFFFFFFFu;
+        std::uint32_t last_m3 = 0xFFFFFFFFu;
+        for (std::size_t i = 0; i < cmds.size(); ++i) {
+            const AtlasRemap *remap = (i < pt_remap_.size() && pt_remap_[i].bilinear_tr) ? &pt_remap_[i] : nullptr;
+            if (!remap)
+                continue;
+            const auto &cmd = cmds[i];
+            const pvr_poly_hdr_t &atlas_hdr = atlas_tr_.hdr_bilinear[remap->buf];
+            if (atlas_hdr.mode2 != last_m2 || atlas_hdr.mode3 != last_m3) {
+                auto *hdr = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
+                *hdr = atlas_hdr;
+                pvr_dr_commit(hdr);
+                last_m2 = atlas_hdr.mode2;
+                last_m3 = atlas_hdr.mode3;
+            }
+            const float z = 1.0f + static_cast<float>(cmd.order_index) * 0.001f;
+            emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, remap);
+            if (cmd.oargb) {
+                const pvr_poly_hdr_t &ob_hdr = atlas_tr_.overbright_hdr_bilinear[remap->buf];
+                if (ob_hdr.mode2 != last_m2 || ob_hdr.mode3 != last_m3) {
+                    auto *hdr = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
+                    *hdr = ob_hdr;
+                    pvr_dr_commit(hdr);
+                    last_m2 = ob_hdr.mode2;
+                    last_m3 = ob_hdr.mode3;
+                }
+                emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, remap, 0xFF000000u | cmd.oargb);
+            }
         }
         pvr_dr_finish();
     }
@@ -2526,6 +2636,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
     AtlasState atlas_tr_{};
     std::vector<AtlasRemap> pt_remap_;
     std::vector<AtlasRemap> tr_remap_;
+    bool has_pt_bilinear_tr_{false};
     std::uint32_t accum_atlas_bakes_{0};
     std::uint32_t accum_atlas_resets_{0};
     std::uint32_t accum_oom_{0};

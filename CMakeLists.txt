@@ -22,8 +22,8 @@ endif()
 
 if(gex_backend STREQUAL "WIN32" AND NOT MINGW)
     message(FATAL_ERROR "The WIN32 backend requires a MinGW toolchain.")
-elseif(gex_backend STREQUAL "SDL2" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "The SDL2 backend requires Linux with X11.")
+elseif(gex_backend STREQUAL "SDL2" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID AND NOT EMSCRIPTEN)
+    message(FATAL_ERROR "The SDL2 backend requires Linux, Android, or Emscripten.")
 elseif(gex_backend STREQUAL "DREAMCAST" AND NOT CMAKE_SYSTEM_NAME STREQUAL "dreamcast")
     message(FATAL_ERROR "The DREAMCAST backend requires the KallistiOS Dreamcast toolchain.")
 endif()
@@ -44,7 +44,7 @@ add_library(gex_platform STATIC src/platform/video.cpp src/platform/keyboard.cpp
 target_include_directories(gex_platform PUBLIC include)
 target_compile_features(gex_platform PUBLIC cxx_std_17)
 target_compile_options(gex_platform PRIVATE -Wall -Wextra)
-if(NOT gex_backend STREQUAL "DREAMCAST")
+if(NOT gex_backend STREQUAL "DREAMCAST" AND NOT EMSCRIPTEN)
     find_package(Threads REQUIRED)
     target_link_libraries(gex_platform PRIVATE Threads::Threads)
 endif()
@@ -88,14 +88,70 @@ if(gex_backend STREQUAL "WIN32")
         src/platform/win32/timer.cpp src/platform/win32/sound.cpp src/platform/win32/joystick.cpp)
     target_link_libraries(gex_platform PRIVATE winmm dsound user32 gdi32)
 elseif(gex_backend STREQUAL "SDL2")
-    find_path(GEX_SDL2_INCLUDE_DIR SDL.h PATH_SUFFIXES SDL2 REQUIRED)
-    find_path(GEX_X11_INCLUDE_DIR X11/Xlib.h REQUIRED)
     target_sources(gex_platform PRIVATE src/platform/sdl2/timer.cpp
         src/platform/sdl2/memory.cpp src/platform/sdl2/pcm_output.cpp
         src/platform/sdl2/video.cpp src/platform/sdl2/joystick.cpp)
-    target_include_directories(gex_platform PRIVATE "${GEX_SDL2_INCLUDE_DIR}" "${GEX_X11_INCLUDE_DIR}")
-    target_link_libraries(gex_platform PRIVATE SDL2 X11)
-    option(GEX_ENABLE_FFMPEG "Enable FFmpeg FMV playback when available" ON)
+    if(ANDROID)
+        set(SDL_TEST OFF CACHE BOOL "" FORCE)
+        set(SDL_SHARED ON CACHE BOOL "" FORCE)
+        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+        set(SDL2_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL2" CACHE PATH "Path to SDL2 source tree for Android")
+        add_subdirectory("${SDL2_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/SDL2" EXCLUDE_FROM_ALL)
+        target_sources(gex_platform PRIVATE src/platform/android/touch_input.cpp)
+        target_link_libraries(gex_platform PUBLIC SDL2::SDL2 PRIVATE log android)
+        set(GEX_ANDROID_FFMPEG_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/build/android/ffmpeg-install"
+            CACHE PATH "Prefix containing per-ABI static FFmpeg built for Android")
+        set(_gex_android_ffmpeg_abi_dir "${GEX_ANDROID_FFMPEG_PREFIX}/${ANDROID_ABI}")
+        if(EXISTS "${_gex_android_ffmpeg_abi_dir}/lib/libavformat.a"
+           AND EXISTS "${_gex_android_ffmpeg_abi_dir}/lib/libavcodec.a"
+           AND EXISTS "${_gex_android_ffmpeg_abi_dir}/lib/libswscale.a"
+           AND EXISTS "${_gex_android_ffmpeg_abi_dir}/lib/libswresample.a"
+           AND EXISTS "${_gex_android_ffmpeg_abi_dir}/lib/libavutil.a")
+            target_sources(gex_platform PRIVATE src/platform/ffmpeg_video.cpp)
+            target_compile_definitions(gex_platform PRIVATE GEX_HAVE_FFMPEG=1)
+            target_include_directories(gex_platform PRIVATE "${_gex_android_ffmpeg_abi_dir}/include")
+            target_link_libraries(gex_platform PRIVATE
+                "${_gex_android_ffmpeg_abi_dir}/lib/libavformat.a"
+                "${_gex_android_ffmpeg_abi_dir}/lib/libavcodec.a"
+                "${_gex_android_ffmpeg_abi_dir}/lib/libswscale.a"
+                "${_gex_android_ffmpeg_abi_dir}/lib/libswresample.a"
+                "${_gex_android_ffmpeg_abi_dir}/lib/libavutil.a")
+            message(STATUS "GEX FMV playback enabled via Android static FFmpeg (${_gex_android_ffmpeg_abi_dir})")
+        else()
+            message(STATUS "GEX FMV playback disabled for Android (no static FFmpeg at ${_gex_android_ffmpeg_abi_dir})")
+        endif()
+        set(GEX_ENABLE_FFMPEG OFF CACHE BOOL "Enable FFmpeg FMV playback when available" FORCE)
+    elseif(EMSCRIPTEN)
+        target_compile_options(gex_platform PUBLIC -sUSE_SDL=2)
+        target_link_options(gex_platform PUBLIC -sUSE_SDL=2)
+        set(GEX_EMSCRIPTEN_FFMPEG_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-install"
+            CACHE PATH "Prefix containing static FFmpeg built for Emscripten")
+        if(EXISTS "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libavformat.a"
+           AND EXISTS "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libavcodec.a"
+           AND EXISTS "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libswscale.a"
+           AND EXISTS "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libswresample.a"
+           AND EXISTS "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libavutil.a")
+            target_sources(gex_platform PRIVATE src/platform/ffmpeg_video.cpp)
+            target_compile_definitions(gex_platform PRIVATE GEX_HAVE_FFMPEG=1)
+            target_include_directories(gex_platform PRIVATE "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/include")
+            target_link_libraries(gex_platform PRIVATE
+                "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libavformat.a"
+                "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libavcodec.a"
+                "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libswscale.a"
+                "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libswresample.a"
+                "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}/lib/libavutil.a")
+            message(STATUS "GEX FMV playback enabled via Emscripten static FFmpeg (${GEX_EMSCRIPTEN_FFMPEG_PREFIX})")
+        else()
+            message(STATUS "GEX FMV playback disabled for Emscripten (no static FFmpeg at ${GEX_EMSCRIPTEN_FFMPEG_PREFIX})")
+        endif()
+        set(GEX_ENABLE_FFMPEG OFF CACHE BOOL "Enable FFmpeg FMV playback when available" FORCE)
+    else()
+        find_path(GEX_SDL2_INCLUDE_DIR SDL.h PATH_SUFFIXES SDL2 REQUIRED)
+        find_path(GEX_X11_INCLUDE_DIR X11/Xlib.h REQUIRED)
+        target_include_directories(gex_platform PRIVATE "${GEX_SDL2_INCLUDE_DIR}" "${GEX_X11_INCLUDE_DIR}")
+        target_link_libraries(gex_platform PRIVATE SDL2 X11)
+        option(GEX_ENABLE_FFMPEG "Enable FFmpeg FMV playback when available" ON)
+    endif()
     if(GEX_ENABLE_FFMPEG)
         find_package(PkgConfig QUIET)
         if(PkgConfig_FOUND)
@@ -229,6 +285,26 @@ if(gex_all_retail_tables)
         target_compile_options(gex_dc PRIVATE -Wall -Wextra -O3 -fno-lto -fomit-frame-pointer -fbuiltin -ffast-math -ffp-contract=fast -mfsca -mfsrra -DNDEBUG)
         target_link_options(gex_dc PRIVATE -fno-lto)
         set_target_properties(gex_dc PROPERTIES SUFFIX ".elf")
+    elseif(ANDROID)
+        add_library(main SHARED src/platform/launcher.cpp)
+        target_link_libraries(main PRIVATE gex_recovered gex_platform SDL2::SDL2main SDL2::SDL2 log android)
+        target_compile_options(main PRIVATE -Wall -Wextra)
+    elseif(EMSCRIPTEN)
+        add_executable(gex_web src/platform/launcher.cpp)
+        target_link_libraries(gex_web PRIVATE gex_recovered gex_platform)
+        target_compile_options(gex_web PRIVATE -Wall -Wextra)
+        set_target_properties(gex_web PROPERTIES SUFFIX ".js")
+        target_link_options(gex_web PRIVATE
+            -sUSE_SDL=2
+            -sASYNCIFY=1
+            -sASYNCIFY_STACK_SIZE=131072
+            -sEMULATE_FUNCTION_POINTER_CASTS=1
+            -sALLOW_MEMORY_GROWTH=1
+            -sINITIAL_MEMORY=134217728
+            -sINVOKE_RUN=0
+            -sEXIT_RUNTIME=0
+            "-sEXPORTED_RUNTIME_METHODS=['callMain','FS','IDBFS']"
+            -lidbfs.js)
     else()
         add_executable(gex_desktop src/platform/launcher.cpp)
         target_link_libraries(gex_desktop PRIVATE gex_recovered gex_platform)
