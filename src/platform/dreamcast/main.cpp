@@ -2,6 +2,7 @@
 
 #include "gex/engine/sound_bank.h"
 #include "gex/game/level_directory.h"
+#include "gex/game/retail_data.h"
 #include "gex/game/settings.h"
 #include "gex/game/string_resources.h"
 #include "gex/platform/input.h"
@@ -56,11 +57,9 @@ int main(int /*argc*/, char ** /*argv*/) {
 
     gex::dc::init_vblank();
 
-    if (!gex::load_retail_strings("/cd/DATA/STRINGS.BIN") ||
-        !gex::load_retail_level_data("/cd/DATA/LEVELDIR.BIN") ||
-        !gex::load_retail_demo_sequence("/cd/DATA/DEMOSEQ.BIN") ||
-        !gex::load_retail_sound_sizes("/cd/DATA/SOUNDSZ.BIN")) {
-        std::fputs("[GEX DC] Failed to load startup metadata from /cd/DATA/\n", stderr);
+    if (!gex::load_retail_data_from_exe("/cd/GEX.exe") &&
+        !gex::load_retail_data_from_exe("/cd/DATA/GEX.exe")) {
+        std::fputs("[GEX DC] Failed to load retail data from /cd/GEX.exe or /cd/DATA/GEX.exe\n", stderr);
         return 1;
     }
 

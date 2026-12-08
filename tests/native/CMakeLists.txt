@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(gex_native_component_tests LANGUAGES CXX)
+project(LibreGeckoNativeTests LANGUAGES CXX)
 
 get_filename_component(port "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 

@@ -1,4 +1,4 @@
-# Testing & Verification
+# LibreGecko — Testing & Verification
 
 ## Native-Width Component Tests
 
@@ -65,7 +65,7 @@ With a native window and audio device, `gex_sound_test /path/to/sound-sizes.bin`
 
 ## Headless Retail Boot Fixture (`gex_boot_test`)
 
-`gex_boot_test` takes the same four startup extract arguments as `gex_desktop` and uses a headless frame sink to select Start through the action interface. It requires:
+`gex_boot_test` loads retail metadata and tables from `GEX.exe` (just like `Gex`) and uses a headless frame sink to select Start through the action interface. It requires:
 
 - Twelve presented hub frames with an active retail player
 - Nonblack hub pixels

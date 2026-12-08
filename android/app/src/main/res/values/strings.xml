@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">GEX</string>
-    <string name="setup_title">GEX Asset Setup</string>
-    <string name="setup_description">Select your retail GEX folder (containing GEX.exe, DATA, LEV, SFX, and IDL). The files will be copied into internal app storage.</string>
-    <string name="setup_pick_button">Select GEX Asset Folder</string>
-    <string name="setup_scanning">Scanning selected folder…</string>
-    <string name="setup_error_missing_exe">Could not find GEX.exe in the selected folder. Please choose the retail GEX directory.</string>
+    <string name="app_name">Gex</string>
+    <string name="setup_title">Gex Setup</string>
+    <string name="setup_description">Select the original Gex installation folder</string>
+    <string name="setup_prompt_message">Select the original Gex installation folder</string>
+    <string name="setup_pick_button">Select Gex Folder</string>
+    <string name="setup_scanning">Checking selected folder…</string>
 </resources>

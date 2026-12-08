@@ -35,6 +35,43 @@ void gex_pump_sound_worker() {
     wasm_last_audio_step_ms = now;
     gex_sound_worker_step_once();
 }
+#elif defined(GEX_UWP)
+#include <windows.h>
+
+namespace {
+SRWLOCK stream_lock = SRWLOCK_INIT;
+HANDLE stream_thread = nullptr;
+
+DWORD WINAPI audio_thread_trampoline(LPVOID param) {
+    auto entry = reinterpret_cast<void (*)()>(param);
+    if (entry)
+        entry();
+    return 0;
+}
+} // namespace
+
+bool gex_start_audio_thread(void (*entry)()) {
+    if (stream_thread != nullptr)
+        return false;
+    stream_thread = CreateThread(nullptr, 0, audio_thread_trampoline, reinterpret_cast<LPVOID>(entry), 0, nullptr);
+    return stream_thread != nullptr;
+}
+
+void gex_join_audio_thread() {
+    if (stream_thread != nullptr) {
+        WaitForSingleObjectEx(stream_thread, INFINITE, FALSE);
+        CloseHandle(stream_thread);
+        stream_thread = nullptr;
+    }
+}
+
+void gex_lock_audio_stream() {
+    AcquireSRWLockExclusive(&stream_lock);
+}
+
+void gex_unlock_audio_stream() {
+    ReleaseSRWLockExclusive(&stream_lock);
+}
 #else
 #include <mutex>
 #include <system_error>

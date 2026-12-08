@@ -26,12 +26,17 @@ void gex::bind_video_window(VideoWindow *window) {
     gMainWindowHandle = window ? window->native_handle() : nullptr;
 }
 
-extern "C" void gex_video_apply_settings(int output_mode, int aspect_ratio, int scaling_filter, int vsync) {
+extern "C" void gex_video_apply_settings(int output_mode, int aspect_ratio, int scaling_filter, int vsync,
+                                         int windowed_scale, int upscale_filter, int image_fit, int deband) {
     if (!display)
         return;
+    display->set_windowed_scale(windowed_scale);
     display->set_output_mode(output_mode);
     display->set_aspect_ratio(aspect_ratio);
     display->set_scaling_filter(scaling_filter);
+    display->set_upscale_filter(upscale_filter);
+    display->set_deband(deband);
+    display->set_image_fit(image_fit);
     display->set_vsync(vsync);
 }
 
@@ -118,7 +123,7 @@ extern "C" int gex_present_frame(const std::uint16_t *pixels) {
 extern "C" bool gex_present_rgb32_frame(const std::uint32_t *pixels, int width, int height) {
     if (!display || !pixels || width <= 0 || height <= 0)
         return false;
-    return display->present_rgb({pixels, width * 4, width, height});
+    return display->present_rgb({pixels, width * 4, width, height, true});
 }
 
 extern "C" {

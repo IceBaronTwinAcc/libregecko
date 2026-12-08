@@ -298,6 +298,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         op_cmds_.reserve(256);
         pt_cmds_.reserve(2048);
         tr_cmds_.reserve(512);
+        gex_renderer_set_viewport_width(gex_settings_get()->aspect_ratio == GEX_ASPECT_16_9 ? 398 : 320);
     }
 
     ~DreamcastPvrRenderer() override {
@@ -583,7 +584,6 @@ class DreamcastPvrRenderer final : public RendererBackend {
     }
 
     void begin_frame() override {
-        gex_renderer_set_viewport_width(gex_settings_get()->aspect_ratio == GEX_ASPECT_16_9 ? 398 : 320);
         op_cmds_.clear();
         pt_cmds_.clear();
         tr_cmds_.clear();
@@ -728,6 +728,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
             tr_cmds_.clear();
             backdrop_active_ = false;
             draw_order_ = 0;
+            gex_renderer_set_viewport_width(gex_settings_get()->aspect_ratio == GEX_ASPECT_16_9 ? 398 : 320);
         }
         return ok;
     }

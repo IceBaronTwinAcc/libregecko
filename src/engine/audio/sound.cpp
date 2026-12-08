@@ -30,6 +30,7 @@ void gex_sound_worker_step_once(void) {
             audio_release(music_stream_audio_buffer);
             music_stream_audio_buffer = 0;
         }
+        gMusicStreamDrainPending = 0;
         if (gVoiceEffectBuffer) {
             audio_release(gVoiceEffectBuffer);
             gVoiceEffectBuffer = 0;
@@ -65,6 +66,7 @@ void gex_sound_worker_step_once(void) {
             if (music_stream_buffer_half_state == -1 && music_stream_audio_buffer) {
                 audio_release(music_stream_audio_buffer);
                 music_stream_audio_buffer = 0;
+                gMusicStreamDrainPending = 0;
                 music_stream_buffer_half_state = 0;
             } else {
                 SoundThreadOpenMusic();
@@ -112,6 +114,7 @@ void SoundThread() {
                     if (music_stream_buffer_half_state == -1 && music_stream_audio_buffer) {
                         audio_release(music_stream_audio_buffer);
                         music_stream_audio_buffer = 0;
+                        gMusicStreamDrainPending = 0;
                         music_stream_buffer_half_state = 0;
                     } else {
                         SoundThreadOpenMusic();
@@ -177,6 +180,7 @@ void SoundThread() {
         audio_release(music_stream_audio_buffer);
         music_stream_audio_buffer = 0;
     }
+    gMusicStreamDrainPending = 0;
     if (gVoiceEffectBuffer) {
         audio_release(gVoiceEffectBuffer);
         gVoiceEffectBuffer = 0;

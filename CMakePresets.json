@@ -10,27 +10,7 @@
       "name": "retail-data",
       "hidden": true,
       "cacheVariables": {
-        "BUILD_TESTING": "ON",
-        "GEX_COLLISION_EFFECTS": "${sourceDir}/build/linux/collision-effects.bin",
-        "GEX_CORNER_MOTION": "${sourceDir}/build/linux/retail-corner-motion.bin",
-        "GEX_ENCOUNTER_MOTION": "${sourceDir}/build/linux/encounter-motion.bin",
-        "GEX_HUB_TV": "${sourceDir}/build/linux/retail-hub-tv.bin",
-        "GEX_LEVEL_SELECTOR": "${sourceDir}/build/linux/retail-level-selector.bin",
-        "GEX_MENU_GRAPHICS": "${sourceDir}/build/linux/retail-menu-graphics.bin",
-        "GEX_OBJECT_DEFINITIONS": "${sourceDir}/build/linux/retail-object-definitions.bin",
-        "GEX_OBJECT_EFFECTS": "${sourceDir}/build/linux/object-effects.bin",
-        "GEX_OBJECT_PALETTES": "${sourceDir}/build/linux/object-palettes.bin",
-        "GEX_OBJECT_RUNTIME": "${sourceDir}/build/linux/object-runtime.bin",
-        "GEX_PLAYER_EFFECTS": "${sourceDir}/build/linux/retail-player-effects-full.bin",
-        "GEX_PLAYER_MOTION": "${sourceDir}/build/linux/player-motion.bin",
-        "GEX_PLAYER_STATES": "${sourceDir}/build/linux/retail-player-states.bin",
-        "GEX_RESULTS_UI": "${sourceDir}/build/linux/retail-results-ui.bin",
-        "GEX_SCRIPT_ROUTINES": "${sourceDir}/build/linux/script-routines.bin",
-        "GEX_SCRIPT_TABLES": "${sourceDir}/build/linux/retail-script-tables.bin",
-        "GEX_STATE_NAMES": "${sourceDir}/build/linux/retail-state-names.bin",
-        "GEX_TILE_ATTRIBUTES": "${sourceDir}/build/linux/retail-tile-attributes.bin",
-        "GEX_TITLE_DATA": "${sourceDir}/build/linux/retail-title-data.bin",
-        "GEX_VOICE_SITUATIONS": "${sourceDir}/build/linux/retail-voice-situations.bin"
+        "BUILD_TESTING": "ON"
       }
     },
     {

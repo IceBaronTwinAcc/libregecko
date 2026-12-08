@@ -18,6 +18,7 @@ struct RgbFrameView {
     int pitch_bytes{};
     int width{};
     int height{};
+    bool apply_upscale{false};
 };
 
 inline std::uint32_t frame_rgb(std::uint16_t pixel) {
@@ -71,8 +72,20 @@ class VideoWindow {
     virtual void set_scaling_filter(int filter) {
         (void)filter;
     }
+    virtual void set_upscale_filter(int filter) {
+        (void)filter;
+    }
+    virtual void set_deband(int enabled) {
+        (void)enabled;
+    }
+    virtual void set_image_fit(int fit) {
+        (void)fit;
+    }
     virtual void set_vsync(int enabled) {
         (void)enabled;
+    }
+    virtual void set_windowed_scale(int scale) {
+        (void)scale;
     }
 
     Keyboard &keyboard() {
@@ -111,5 +124,6 @@ void gex_cancel_intro_video();
 int gex_present_frame(const std::uint16_t *pixels);
 int gex_present_frame_sized(const std::uint16_t *pixels, int width);
 bool gex_present_rgb32_frame(const std::uint32_t *pixels, int width, int height);
-void gex_video_apply_settings(int output_mode, int aspect_ratio, int scaling_filter, int vsync);
+void gex_video_apply_settings(int output_mode, int aspect_ratio, int scaling_filter, int vsync, int windowed_scale,
+                              int upscale_filter, int image_fit, int deband);
 }

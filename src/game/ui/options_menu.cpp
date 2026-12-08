@@ -63,6 +63,8 @@ constexpr int kRightEdgeFp = 308 << 16;
 int g_options_page = kPageRoot;
 int g_options_cursor = 0;
 int g_root_cursor = 0;
+int g_video_scroll = 0;
+int g_video_scroll_y_fp = 0;
 bool g_options_dirty = false;
 FadeState g_fade_state = kFadeIdle;
 int g_pending_page = kPageRoot;
@@ -102,8 +104,38 @@ int eval_wave_offset(int phase) {
     return gex::quarter_sine(128, -p);
 }
 
-void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text) {
+extern "C" void gex_sanitize_menu_font_glyph_3(GXObject *);
+
+constexpr int kVideoRowStepFp = 32 << 16;
+constexpr int kVideoClipMinFp = 46 << 16;
+constexpr int kVideoClipFullTopFp = 54 << 16;
+constexpr int kVideoClipFullBotFp = 168 << 16;
+constexpr int kVideoClipMaxFp = 176 << 16;
+
+int clipped_y_scale_fp(int line_y_fp, int base_scale_fp) {
+    if (line_y_fp <= kVideoClipMinFp || line_y_fp >= kVideoClipMaxFp)
+        return 0;
+    if (line_y_fp < kVideoClipFullTopFp) {
+        const int num = line_y_fp - kVideoClipMinFp;
+        const int den = kVideoClipFullTopFp - kVideoClipMinFp;
+        return static_cast<int>((static_cast<std::int64_t>(base_scale_fp) * num) / den);
+    }
+    if (line_y_fp > kVideoClipFullBotFp) {
+        const int num = kVideoClipMaxFp - line_y_fp;
+        const int den = kVideoClipMaxFp - kVideoClipFullBotFp;
+        return static_cast<int>((static_cast<std::int64_t>(base_scale_fp) * num) / den);
+    }
+    return base_scale_fp;
+}
+
+void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text,
+               bool clip_scroll = false) {
     if (!text)
+        return;
+
+    const int scaleFp = (scale10 > 0 && scale10 != 10) ? ((scale10 * 0x10000) / 10) : 0x10000;
+    const int yScaleFp = clip_scroll ? clipped_y_scale_fp(y_fp, scaleFp) : scaleFp;
+    if (yScaleFp <= 0)
         return;
 
     const int savedX = gob->gob_xpos;
@@ -114,12 +146,11 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const 
     const int savedYScale = gob->gob_yScale;
     const int savedFrame = gob->gob_currentFrameIndex;
 
-    const int scaleFp = (scale10 > 0 && scale10 != 10) ? ((scale10 * 0x10000) / 10) : 0x10000;
     const int adv = scaled_advance_fp(scale10);
     const int waveOffset = wavy ? gMenuMainTextWavePhase : -1;
 
     gob->gob_xScale = scaleFp;
-    gob->gob_yScale = scaleFp;
+    gob->gob_yScale = yScaleFp;
     gob->gob_xpos = x_fp;
     gob->gob_ypos = y_fp;
     gob->gob_lastDrawX = x_fp;
@@ -172,6 +203,7 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const 
         const int glyphIdx = static_cast<unsigned char>(*p) - 0x20;
         gob->gob_currentFrameIndex = glyphIdx;
         gob->gob_flags2 |= 0x1000000;
+        gex_sanitize_menu_font_glyph_3(gob);
 
         if (waveOffset != -1) {
             const int waveCoord = ((gob->gob_xpos + y_fp + waveOffset) * 0x17) >> 16;
@@ -206,7 +238,8 @@ void draw_centered_text(GXObject *gob, int y_fp, int scale10, bool wavy, const c
     draw_text(gob, x, y_fp, scale10, wavy, text);
 }
 
-void draw_left_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text) {
+void draw_left_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text,
+                    bool clip_scroll = false) {
     if (!text)
         return;
     const char *line_start = text;
@@ -214,7 +247,7 @@ void draw_left_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, c
     while (true) {
         const char *nl = std::strchr(line_start, '\n');
         if (!nl) {
-            draw_text(gob, x_fp, line_y, scale10, wavy, line_start);
+            draw_text(gob, x_fp, line_y, scale10, wavy, line_start, clip_scroll);
             break;
         }
         char buf[64];
@@ -222,13 +255,14 @@ void draw_left_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, c
         const std::size_t copy_len = (len < sizeof(buf) - 1) ? len : (sizeof(buf) - 1);
         std::memcpy(buf, line_start, copy_len);
         buf[copy_len] = '\0';
-        draw_text(gob, x_fp, line_y, scale10, wavy, buf);
+        draw_text(gob, x_fp, line_y, scale10, wavy, buf, clip_scroll);
         line_start = nl + 1;
         line_y += kSubLineStepFp;
     }
 }
 
-void draw_right_text(GXObject *gob, int right_fp, int y_fp, int scale10, bool wavy, const char *text) {
+void draw_right_text(GXObject *gob, int right_fp, int y_fp, int scale10, bool wavy, const char *text,
+                     bool clip_scroll = false) {
     if (!text)
         return;
     const char *line_start = text;
@@ -237,7 +271,7 @@ void draw_right_text(GXObject *gob, int right_fp, int y_fp, int scale10, bool wa
         const char *nl = std::strchr(line_start, '\n');
         if (!nl) {
             const int w = measure_text_fp(line_start, scale10);
-            draw_text(gob, right_fp - w, line_y, scale10, wavy, line_start);
+            draw_text(gob, right_fp - w, line_y, scale10, wavy, line_start, clip_scroll);
             break;
         }
         char buf[64];
@@ -246,18 +280,19 @@ void draw_right_text(GXObject *gob, int right_fp, int y_fp, int scale10, bool wa
         std::memcpy(buf, line_start, copy_len);
         buf[copy_len] = '\0';
         const int w = measure_text_fp(buf, scale10);
-        draw_text(gob, right_fp - w, line_y, scale10, wavy, buf);
+        draw_text(gob, right_fp - w, line_y, scale10, wavy, buf, clip_scroll);
         line_start = nl + 1;
         line_y += kSubLineStepFp;
     }
 }
 
-void draw_option_row(GXObject *gob, int y_fp, bool selected, const char *label, const char *value) {
-    draw_left_text(gob, kLeftMarginFp, y_fp, kSubItemScale10, selected, label);
+void draw_option_row(GXObject *gob, int y_fp, bool selected, const char *label, const char *value,
+                     bool clip_scroll = false) {
+    draw_left_text(gob, kLeftMarginFp, y_fp, kSubItemScale10, selected, label, clip_scroll);
     const bool label_multiline = label && std::strchr(label, '\n') != nullptr;
     const bool value_multiline = value && std::strchr(value, '\n') != nullptr;
     const int value_y = (label_multiline && !value_multiline) ? (y_fp + kSubLineStepFp / 2) : y_fp;
-    draw_right_text(gob, kRightEdgeFp, value_y, kSubItemScale10, selected, value);
+    draw_right_text(gob, kRightEdgeFp, value_y, kSubItemScale10, selected, value, clip_scroll);
 }
 
 void draw_volume_slider(GXObject *gob, int y_fp, bool selected, int volume_pct) {
@@ -305,7 +340,83 @@ const char *output_mode_label(int mode) {
 
 #ifndef __DREAMCAST__
 const char *scaling_filter_label(int filter) {
-    return (filter == GEX_SCALING_BILINEAR) ? "Bilinear" : "Nearest";
+    switch (filter) {
+    case GEX_SCALING_BILINEAR:
+        return "Bilinear";
+    case GEX_SCALING_SHARP_BILINEAR:
+        return "Sharp\nbilinear";
+    case GEX_SCALING_NEAREST:
+    default:
+        return "Nearest";
+    }
+}
+
+const char *upscale_filter_label(int filter) {
+    switch (filter) {
+    case GEX_UPSCALE_XBRZ:
+        return "xBRZ";
+    case GEX_UPSCALE_SUPER_XBR:
+        return "Super-xBR";
+    case GEX_UPSCALE_2XSAI:
+        return "2xSaI";
+    case GEX_UPSCALE_NONE:
+    default:
+        return "None";
+    }
+}
+
+const char *image_fit_label(int fit) {
+    switch (fit) {
+    case GEX_IMAGE_FIT_CROP:
+        return "Crop";
+    case GEX_IMAGE_FIT_INTEGER:
+        return "Integer";
+    case GEX_IMAGE_FIT_FIT:
+    default:
+        return "Fit";
+    }
+}
+
+enum VideoOptionId {
+    kVidOutputMode = 0,
+    kVidWindowedScale,
+    kVidAspectRatio,
+    kVidImageFit,
+    kVidScalingFilter,
+    kVidUpscaleFilter,
+    kVidDeband,
+    kVidFramerate,
+    kVidVsync,
+    kVidAvoidNotch,
+};
+
+constexpr VideoOptionId kVideoOptions[] = {
+#if defined(__ANDROID__)
+    kVidAspectRatio, kVidImageFit, kVidScalingFilter, kVidUpscaleFilter, kVidDeband, kVidFramerate, kVidAvoidNotch,
+#elif defined(__EMSCRIPTEN__)
+    kVidAspectRatio, kVidImageFit, kVidScalingFilter, kVidUpscaleFilter, kVidDeband, kVidFramerate,
+#elif defined(GEX_UWP)
+    kVidOutputMode,    kVidAspectRatio, kVidImageFit, kVidScalingFilter,
+    kVidUpscaleFilter, kVidDeband,      kVidFramerate, kVidVsync,
+#else
+    kVidOutputMode,   kVidWindowedScale, kVidAspectRatio, kVidImageFit, kVidScalingFilter,
+    kVidUpscaleFilter, kVidDeband,       kVidFramerate,   kVidVsync,
+#endif
+};
+
+constexpr int kVideoOptionCount = static_cast<int>(sizeof(kVideoOptions) / sizeof(kVideoOptions[0]));
+constexpr int kMaxVisibleVideoRows = 4;
+
+void draw_scroll_arrow(int y_px, bool up) {
+    // Draw a small centered 3-row green chevron using GFX_DrawRectHelper.
+    const unsigned int col = 0x0000e820u;
+    for (int i = 0; i < 3; ++i) {
+        const int half_w = up ? (2 + i * 3) : (8 - i * 3);
+        const int x_fp = ((160 - half_w) << 16) - gLevelM1PlayLevelStateFlag;
+        const int w_fp = (half_w * 2) << 16;
+        const int y_fp = (y_px + i * 2) << 16;
+        GFX_DrawRectHelper(x_fp, y_fp, w_fp, 2 << 16, col, 0x1f001f00u);
+    }
 }
 #endif
 
@@ -360,12 +471,8 @@ int item_count_for_page(int page) {
     case kPageVideo:
 #ifdef __DREAMCAST__
         return 3; // Aspect ratio, Framerate, Back
-#elif defined(__ANDROID__)
-        return 5; // Aspect ratio, Scaling filter, Framerate, Avoid notch, Back
-#elif defined(__EMSCRIPTEN__)
-        return 4; // Aspect ratio, Scaling filter, Framerate, Back
 #else
-        return 6; // Output mode, Aspect ratio, Scaling filter, Framerate, VSync, Back
+        return kVideoOptionCount + 1; // Video options + Back
 #endif
     case kPageAudio:
         return 4; // Master, Music, SFX, Back
@@ -399,6 +506,10 @@ void save_if_dirty() {
 void begin_page_transition(int page, int cursor) {
     g_pending_page = page;
     g_pending_cursor = cursor;
+    if (page == kPageVideo) {
+        g_video_scroll = 0;
+        g_video_scroll_y_fp = 0;
+    }
     g_fade_state = kFadeOutToPage;
     SND_PlaySoundNoPosition(0x44, 0xff);
     GFX_Fade(6, 0, 0, 0, 0, 0, 0);
@@ -440,69 +551,52 @@ void adjust_video_option(int row, int delta) {
         SND_PlaySoundNoPosition(0x45, 0xff);
     }
     (void)delta;
-#elif defined(__ANDROID__)
-    if (row == 0) {
-        s->aspect_ratio = (s->aspect_ratio + delta + 3) % 3;
-        gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 1) {
-        s->scaling_filter = s->scaling_filter ? 0 : 1;
-        gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 2) {
-        s->framerate_60 = s->framerate_60 ? 0 : 1;
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 3) {
-        s->avoid_notch = s->avoid_notch ? 0 : 1;
-        gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    }
-#elif defined(__EMSCRIPTEN__)
-    if (row == 0) {
-        s->aspect_ratio = (s->aspect_ratio + delta + 3) % 3;
-        gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 1) {
-        s->scaling_filter = s->scaling_filter ? 0 : 1;
-        gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 2) {
-        s->framerate_60 = s->framerate_60 ? 0 : 1;
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    }
 #else
-    if (row == 0) {
+    if (row < 0 || row >= kVideoOptionCount)
+        return;
+    switch (kVideoOptions[row]) {
+    case kVidOutputMode:
         s->output_mode = (s->output_mode + delta + 3) % 3;
         gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 1) {
+        break;
+    case kVidWindowedScale:
+        s->windowed_scale = ((s->windowed_scale - 1 + delta + 16) % 16) + 1;
+        gex_settings_apply_video();
+        break;
+    case kVidAspectRatio:
         s->aspect_ratio = (s->aspect_ratio + delta + 3) % 3;
         gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 2) {
-        s->scaling_filter = s->scaling_filter ? 0 : 1;
+        break;
+    case kVidImageFit:
+        s->image_fit = (s->image_fit + delta + 3) % 3;
         gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 3) {
+        break;
+    case kVidScalingFilter:
+        s->scaling_filter = (s->scaling_filter + delta + 3) % 3;
+        gex_settings_apply_video();
+        break;
+    case kVidUpscaleFilter:
+        s->upscale_filter = (s->upscale_filter + delta + 4) % 4;
+        gex_settings_apply_video();
+        break;
+    case kVidDeband:
+        s->deband = s->deband ? 0 : 1;
+        gex_settings_apply_video();
+        break;
+    case kVidFramerate:
         s->framerate_60 = s->framerate_60 ? 0 : 1;
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
-    } else if (row == 4) {
+        break;
+    case kVidVsync:
         s->vsync = s->vsync ? 0 : 1;
         gex_settings_apply_video();
-        mark_dirty();
-        SND_PlaySoundNoPosition(0x45, 0xff);
+        break;
+    case kVidAvoidNotch:
+        s->avoid_notch = s->avoid_notch ? 0 : 1;
+        gex_settings_apply_video();
+        break;
     }
+    mark_dirty();
+    SND_PlaySoundNoPosition(0x45, 0xff);
 #endif
 }
 
@@ -703,30 +797,85 @@ void render_page(GXObject *gob) {
         draw_option_row(gob, 136 << 16, g_options_cursor == 1, "Framerate", framerate_label(s->framerate_60));
 
         draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 2, "Back");
-#elif defined(__ANDROID__)
-        draw_option_row(gob, 60 << 16, g_options_cursor == 0, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
-        draw_option_row(gob, 98 << 16, g_options_cursor == 1, "Scaling\nfilter",
-                        scaling_filter_label(s->scaling_filter));
-        draw_option_row(gob, 136 << 16, g_options_cursor == 2, "Framerate", framerate_label(s->framerate_60));
-        draw_option_row(gob, 164 << 16, g_options_cursor == 3, "Avoid notch", on_off_label(s->avoid_notch));
-
-        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 4, "Back");
-#elif defined(__EMSCRIPTEN__)
-        draw_option_row(gob, 68 << 16, g_options_cursor == 0, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
-        draw_option_row(gob, 112 << 16, g_options_cursor == 1, "Scaling\nfilter",
-                        scaling_filter_label(s->scaling_filter));
-        draw_option_row(gob, 156 << 16, g_options_cursor == 2, "Framerate", framerate_label(s->framerate_60));
-
-        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 3, "Back");
 #else
-        draw_option_row(gob, 54 << 16, g_options_cursor == 0, "Output\nmode", output_mode_label(s->output_mode));
-        draw_option_row(gob, 88 << 16, g_options_cursor == 1, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
-        draw_option_row(gob, 122 << 16, g_options_cursor == 2, "Scaling\nfilter",
-                        scaling_filter_label(s->scaling_filter));
-        draw_option_row(gob, 156 << 16, g_options_cursor == 3, "Framerate", framerate_label(s->framerate_60));
-        draw_option_row(gob, 178 << 16, g_options_cursor == 4, "VSync", on_off_label(s->vsync));
+        if (g_options_cursor < kVideoOptionCount) {
+            if (g_options_cursor < g_video_scroll)
+                g_video_scroll = g_options_cursor;
+            else if (g_options_cursor >= g_video_scroll + kMaxVisibleVideoRows)
+                g_video_scroll = g_options_cursor - kMaxVisibleVideoRows + 1;
+        }
+        const int max_scroll =
+            (kVideoOptionCount > kMaxVisibleVideoRows) ? (kVideoOptionCount - kMaxVisibleVideoRows) : 0;
+        if (g_video_scroll < 0)
+            g_video_scroll = 0;
+        if (g_video_scroll > max_scroll)
+            g_video_scroll = max_scroll;
 
-        draw_centered_text(gob, 204 << 16, kSubItemScale10, g_options_cursor == 5, "Back");
+        const int target_y_fp = g_video_scroll * kVideoRowStepFp;
+        const int diff_fp = target_y_fp - g_video_scroll_y_fp;
+        if (diff_fp != 0) {
+            const int adiff = (diff_fp < 0) ? -diff_fp : diff_fp;
+            if (adiff <= (1 << 15)) {
+                g_video_scroll_y_fp = target_y_fp;
+            } else {
+                int step = s->framerate_60 ? ((diff_fp * 3) / 16) : ((diff_fp * 3) / 8);
+                if (step == 0)
+                    step = (diff_fp > 0) ? (1 << 15) : -(1 << 15);
+                g_video_scroll_y_fp += step;
+            }
+        }
+
+        if (g_video_scroll_y_fp > (1 << 15))
+            draw_scroll_arrow(44, true);
+
+        char scale_buf[8];
+        std::snprintf(scale_buf, sizeof(scale_buf), "%dx", s->windowed_scale);
+
+        for (int idx = 0; idx < kVideoOptionCount; ++idx) {
+            const int row_y = (56 << 16) + idx * kVideoRowStepFp - g_video_scroll_y_fp;
+            if (row_y + kSubLineStepFp <= kVideoClipMinFp || row_y >= kVideoClipMaxFp)
+                continue;
+            const bool sel = (g_options_cursor == idx);
+            switch (kVideoOptions[idx]) {
+            case kVidOutputMode:
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+                draw_option_row(gob, row_y, sel, "Output\nmode", output_mode_label(s->output_mode), true);
+#endif
+                break;
+            case kVidWindowedScale:
+                draw_option_row(gob, row_y, sel, "Windowed\nscale", scale_buf, true);
+                break;
+            case kVidAspectRatio:
+                draw_option_row(gob, row_y, sel, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio), true);
+                break;
+            case kVidImageFit:
+                draw_option_row(gob, row_y, sel, "Image fit", image_fit_label(s->image_fit), true);
+                break;
+            case kVidScalingFilter:
+                draw_option_row(gob, row_y, sel, "Scaling\nfilter", scaling_filter_label(s->scaling_filter), true);
+                break;
+            case kVidUpscaleFilter:
+                draw_option_row(gob, row_y, sel, "Upscaling\nfilter", upscale_filter_label(s->upscale_filter), true);
+                break;
+            case kVidDeband:
+                draw_option_row(gob, row_y, sel, "Deband", on_off_label(s->deband), true);
+                break;
+            case kVidFramerate:
+                draw_option_row(gob, row_y, sel, "Framerate", framerate_label(s->framerate_60), true);
+                break;
+            case kVidVsync:
+                draw_option_row(gob, row_y, sel, "VSync", on_off_label(s->vsync), true);
+                break;
+            case kVidAvoidNotch:
+                draw_option_row(gob, row_y, sel, "Avoid\nnotch", on_off_label(s->avoid_notch), true);
+                break;
+            }
+        }
+
+        if (g_video_scroll_y_fp < max_scroll * kVideoRowStepFp - (1 << 15))
+            draw_scroll_arrow(184, false);
+
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == kVideoOptionCount, "Back");
 #endif
         return;
     }
@@ -788,6 +937,8 @@ void gex_options_menu_enter(void) {
     g_options_page = kPageRoot;
     g_options_cursor = 0;
     g_root_cursor = 0;
+    g_video_scroll = 0;
+    g_video_scroll_y_fp = 0;
     g_options_dirty = false;
     g_fade_state = kFadeInPending;
     g_pending_page = kPageRoot;

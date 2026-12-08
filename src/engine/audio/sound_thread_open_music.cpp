@@ -56,6 +56,7 @@ extern "C" void SoundThreadOpenMusic(void) {
         gMusicStreamWriteOffset = 0xe000;
         gMusicPlaybackOffset = 0x2b11;
         gMusicWorkerStopRequested = 1;
+        gMusicStreamDrainPending = 0;
         gMusicStreamReadOffset = 0xb4ef;
         audio_volume(music_stream_audio_buffer, gMusicAppliedVolume);
         audio_play(music_stream_audio_buffer, true);

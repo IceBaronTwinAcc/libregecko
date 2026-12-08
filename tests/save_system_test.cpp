@@ -1,11 +1,14 @@
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
+#include "gex/platform/pixel_scaler.h"
 
+#undef NDEBUG
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <vector>
 
 extern "C" {
 extern int gCurrentLevelIndex;
@@ -33,6 +36,10 @@ int main() {
 #else
     setenv("GEX_SAVE_PATH", save_path.string().c_str(), 1);
 #endif
+
+    /* Seed synthetic remote IDs for unit testing (retail values are loaded from GEX.exe at runtime). */
+    for (int i = 0; i < 19; ++i)
+        gRemoteObjectId[i] = static_cast<char>(i + 1);
 
     /* Initial reload on missing file -> all 3 decks empty. */
     assert(gex_save_reload() == 0);
@@ -134,9 +141,15 @@ int main() {
     assert(gex_settings_reload() == 0);
     GexSettings *opt = gex_settings_mut();
     assert(opt->avoid_notch == 1);
+    assert(opt->windowed_scale == 3);
+    assert(opt->upscale_filter == GEX_UPSCALE_NONE);
+    assert(opt->image_fit == GEX_IMAGE_FIT_FIT);
     opt->output_mode = GEX_OUTPUT_WINDOWED;
+    opt->windowed_scale = 6;
     opt->aspect_ratio = GEX_ASPECT_16_9;
-    opt->scaling_filter = GEX_SCALING_BILINEAR;
+    opt->scaling_filter = GEX_SCALING_SHARP_BILINEAR;
+    opt->upscale_filter = GEX_UPSCALE_SUPER_XBR;
+    opt->image_fit = GEX_IMAGE_FIT_INTEGER;
     opt->framerate_60 = 0;
     opt->vsync = 0;
     opt->master_volume = 70;
@@ -151,8 +164,11 @@ int main() {
 
     /* Clobber in-memory settings, reload from disk, and verify all fields. */
     opt->output_mode = GEX_OUTPUT_EXCLUSIVE_FULLSCREEN;
+    opt->windowed_scale = 1;
     opt->aspect_ratio = GEX_ASPECT_ORIGINAL;
     opt->scaling_filter = GEX_SCALING_NEAREST;
+    opt->upscale_filter = GEX_UPSCALE_NONE;
+    opt->image_fit = GEX_IMAGE_FIT_FIT;
     opt->framerate_60 = 1;
     opt->vsync = 1;
     opt->master_volume = 100;
@@ -167,8 +183,11 @@ int main() {
     assert(gex_settings_reload() == 1);
     const GexSettings *reloaded = gex_settings_get();
     assert(reloaded->output_mode == GEX_OUTPUT_WINDOWED);
+    assert(reloaded->windowed_scale == 6);
     assert(reloaded->aspect_ratio == GEX_ASPECT_16_9);
-    assert(reloaded->scaling_filter == GEX_SCALING_BILINEAR);
+    assert(reloaded->scaling_filter == GEX_SCALING_SHARP_BILINEAR);
+    assert(reloaded->upscale_filter == GEX_UPSCALE_SUPER_XBR);
+    assert(reloaded->image_fit == GEX_IMAGE_FIT_INTEGER);
     assert(reloaded->framerate_60 == 0);
     assert(reloaded->vsync == 0);
     assert(reloaded->master_volume == 70);
@@ -181,6 +200,47 @@ int main() {
     assert(reloaded->avoid_notch == 0);
 
     std::filesystem::remove(settings_path, ec);
+
+    /* Pixel scaler & image fit tests. */
+    {
+        const gex::FitRect fit = gex::compute_image_fit_rect(320, 224, 1920, 1080, GEX_IMAGE_FIT_FIT);
+        assert(fit.h == 1080 && fit.y == 0 && fit.w > 1540 && fit.w < 1545);
+
+        const gex::FitRect crop = gex::compute_image_fit_rect(320, 224, 1920, 1080, GEX_IMAGE_FIT_CROP);
+        assert(crop.w == 1920 && crop.x == 0 && crop.h == 1344 && crop.y == -132);
+
+        const gex::FitRect integ = gex::compute_image_fit_rect(320, 224, 1920, 1080, GEX_IMAGE_FIT_INTEGER);
+        assert(integ.w == 320 * 4 && integ.h == 224 * 4 && integ.x == (1920 - 1280) / 2 && integ.y == (1080 - 896) / 2);
+
+        const gex::SharpPrescale pre = gex::compute_sharp_bilinear_scale(320, 224, 1543, 1080);
+        assert(pre.sx == 4 && pre.sy == 4);
+
+        /* Verify all 3 CPU 2x upscalers preserve solid color and emit opaque ARGB. */
+        constexpr int kW = 8;
+        constexpr int kH = 8;
+        std::vector<std::uint32_t> solid(kW * kH, 0xFF336699u);
+        std::vector<std::uint32_t> out((kW * 2) * (kH * 2), 0u);
+        for (int filter : {GEX_UPSCALE_XBRZ, GEX_UPSCALE_SUPER_XBR, GEX_UPSCALE_2XSAI}) {
+            std::fill(out.begin(), out.end(), 0u);
+            assert(gex::upscale_2x(filter, solid.data(), kW, kH, out.data()));
+            for (std::uint32_t px : out)
+                assert(px == 0xFF336699u);
+        }
+
+        /* Verify diagonal step produces valid opaque output across all 3 upscalers. */
+        std::vector<std::uint32_t> diag(kW * kH, 0xFF102030u);
+        for (int y = 0; y < kH; ++y)
+            for (int x = 0; x < kW; ++x)
+                if (x >= y)
+                    diag[static_cast<std::size_t>(y * kW + x)] = 0xFFE0C0A0u;
+        for (int filter : {GEX_UPSCALE_XBRZ, GEX_UPSCALE_SUPER_XBR, GEX_UPSCALE_2XSAI}) {
+            std::fill(out.begin(), out.end(), 0u);
+            assert(gex::upscale_2x(filter, diag.data(), kW, kH, out.data()));
+            for (std::uint32_t px : out)
+                assert((px & 0xFF000000u) == 0xFF000000u);
+        }
+    }
+
     std::puts("save_system_test: OK");
     return 0;
 }

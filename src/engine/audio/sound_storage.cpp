@@ -36,7 +36,7 @@ int gAudioLoadedVoiceCount = 150;
 char kStrAudioRuntimeVoiceSituationOutRange[] = "ERROR: vsit #%ld out of range!!!\n";
 char kStrAudioRuntimeVoicefxOutRange[] = "ERROR: voicefx #%ld out of range!!!\n";
 extern const char kStrAudioRuntimeBadVoiceIndex[] = "ERROR: Bad Voice Index!!!\n";
-int32_t gMusicWorkerStopRequested, gMusicAppliedVolume, gMusicLoopOffset;
+int32_t gMusicWorkerStopRequested, gMusicAppliedVolume, gMusicLoopOffset, gMusicStreamDrainPending;
 uint32_t gMusicStreamWriteOffset, gMusicStreamReadOffset, gMusicPlaybackOffset;
 int music_stream_buffer_half_state;
 unsigned char gMusicStreamInputBuffer[0x10000];

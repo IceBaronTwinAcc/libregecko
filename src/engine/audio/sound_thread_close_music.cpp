@@ -22,9 +22,14 @@ void SoundThreadCloseMusic(void) {
             crossedBufferHalf = 1;
         if (crossedBufferHalf) {
             if (!gMusicStreamReadOffset && !gMusicStreamFileHandle) {
-                audio_release(music_stream_audio_buffer);
-                music_stream_audio_buffer = 0;
-                return;
+                if (gMusicStreamDrainPending) {
+                    gMusicStreamDrainPending = 0;
+                    audio_release(music_stream_audio_buffer);
+                    music_stream_audio_buffer = 0;
+                    return;
+                }
+                // Let the final half-buffer finish playing while filling the other half with silence.
+                gMusicStreamDrainPending = 1;
             }
             music_copy_stream_to_playback_buffer(gMusicWorkerStopRequested);
             gMusicWorkerStopRequested ^= 1;

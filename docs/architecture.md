@@ -1,4 +1,4 @@
-# Architecture & Portability Notes
+# LibreGecko — Architecture & Portability Notes
 
 ## Platform & Engine Boundaries
 

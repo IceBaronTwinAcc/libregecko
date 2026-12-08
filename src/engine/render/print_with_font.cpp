@@ -1,3 +1,4 @@
+#include "gex/engine/glob_runtime.h"
 #include "gex/engine/unaligned.h"
 #include "gex/game/gob.h"
 #include "gex/game/object.h"
@@ -6,6 +7,34 @@ extern "C" {
 extern int gGraphicsCurrentFont;
 
 GXObject *GOB_FindWithWork0(int, int);
+GXObFrame *GOB_GetCurrentFrameOrReset(GXObject *);
+
+// Strip the 1-pixel vertical yellow (palette index 0xd) artist guide line
+// baked into column 0 of the retail '3' glyph sprite in TITLE.LEV.
+void gex_sanitize_menu_font_glyph_3(GXObject *gob) {
+    if (!gob || gob->gob_currentFrameIndex != ('3' - 0x20))
+        return;
+    GXObFrame *frame = GOB_GetCurrentFrameOrReset(gob);
+    if (!frame || !frame->extras || !frame->extras[0] || !frame->extras[0]->image)
+        return;
+    unsigned char *image = frame->extras[0]->image;
+    if ((image[16] & 7u) != 0)
+        return;
+    const unsigned char *data = image + 20;
+    const unsigned int width = data[2];
+    const unsigned int height = data[3];
+    if (width != 0x18u || height != 0x16u)
+        return;
+    const unsigned int row_bytes = ((width + 7u) & 0xf8u) >> 1;
+    unsigned char *pixels = image + 36;
+    for (unsigned int y = 0; y < height; ++y) {
+        if ((pixels[y * row_bytes] & 0x0fu) != 0x0du)
+            return;
+    }
+    for (unsigned int y = 0; y < height; ++y) {
+        pixels[y * row_bytes] &= 0xf0u;
+    }
+}
 }
 
 extern "C" void PrintWithFont(int x, int y, int drawStyle, int objectFrame, int glyphObjectType, int waveOffset,
@@ -69,6 +98,7 @@ extern "C" void PrintWithFont(int x, int y, int drawStyle, int objectFrame, int 
                 } else {
                     glyphObject->gob_currentFrameIndex = *text + -0x20;
                     glyphObject->gob_flags2 = glyphObject->gob_flags2 | 0x1000000;
+                    gex_sanitize_menu_font_glyph_3(glyphObject);
                     GOB_DisplayObject(glyphObject);
                     glyphObject->gob_xpos = characterAdvance + 0x20000 + glyphObject->gob_xpos;
                     glyphObject->gob_lastDrawX = characterAdvance + 0x20000 + glyphObject->gob_lastDrawX;
@@ -93,6 +123,7 @@ extern "C" void PrintWithFont(int x, int y, int drawStyle, int objectFrame, int 
                     } else {
                         glyphObject->gob_currentFrameIndex = *text + -0x20;
                         glyphObject->gob_flags2 = glyphObject->gob_flags2 | 0x1000000;
+                        gex_sanitize_menu_font_glyph_3(glyphObject);
                         GOB_DisplayObject(glyphObject);
                         glyphObject->gob_xpos = characterAdvance + 0x20000 + glyphObject->gob_xpos;
                         cursorPosition = characterAdvance + 0x20000 + glyphObject->gob_lastDrawX;
@@ -180,6 +211,7 @@ extern "C" void PrintWithFont(int x, int y, int drawStyle, int objectFrame, int 
                         glyphObject->gob_ypos = glyphOrYOffset;
                         glyphObject->gob_lastDrawY = glyphOrYOffset;
                         glyphObject->gob_flags2 = glyphObject->gob_flags2 | 0x1000000;
+                        gex_sanitize_menu_font_glyph_3(glyphObject);
                         GOB_DisplayObject(glyphObject);
                         glyphObject->gob_ypos = cursorPosition;
                         glyphObject->gob_xpos = characterAdvance + 0x20000 + glyphObject->gob_xpos;

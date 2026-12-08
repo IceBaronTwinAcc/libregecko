@@ -176,8 +176,8 @@ bool read_vmu_pkg_payload(maple_device_t *dev, const char *filename, uint8_t *ou
 bool write_vmu_save_payload(maple_device_t *dev, const uint8_t *data, std::size_t bytes) {
     uint8_t icon[512]{};
     vmu_pkg_t pkg{};
-    std::strncpy(pkg.desc_short, "GEX", sizeof(pkg.desc_short) - 1);
-    std::strncpy(pkg.desc_long, "GEX", sizeof(pkg.desc_long) - 1);
+    std::strncpy(pkg.desc_short, "Gex", sizeof(pkg.desc_short) - 1);
+    std::strncpy(pkg.desc_long, "Gex", sizeof(pkg.desc_long) - 1);
     std::strncpy(pkg.app_id, "GEX_DC", sizeof(pkg.app_id) - 1);
     pkg.icon_cnt = 1;
     pkg.icon_anim_speed = 0;

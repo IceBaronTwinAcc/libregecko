@@ -14,4 +14,4 @@ struct TileAttribute {
 
 } // namespace gex
 
-extern "C" const gex::TileAttribute gex_tile_attributes[];
+extern "C" gex::TileAttribute gex_tile_attributes[];

@@ -18,6 +18,20 @@ enum GexAspectRatio : int {
 enum GexScalingFilter : int {
     GEX_SCALING_NEAREST = 0,
     GEX_SCALING_BILINEAR = 1,
+    GEX_SCALING_SHARP_BILINEAR = 2,
+};
+
+enum GexUpscaleFilter : int {
+    GEX_UPSCALE_NONE = 0,
+    GEX_UPSCALE_XBRZ = 1,
+    GEX_UPSCALE_SUPER_XBR = 2,
+    GEX_UPSCALE_2XSAI = 3,
+};
+
+enum GexImageFit : int {
+    GEX_IMAGE_FIT_FIT = 0,
+    GEX_IMAGE_FIT_CROP = 1,
+    GEX_IMAGE_FIT_INTEGER = 2,
 };
 
 enum GexTouchPadStyle : int {
@@ -49,6 +63,10 @@ struct GexSettings {
     int touch_scale;        // 70..130 in steps of 10 (Android only)
     int touch_haptics;      // GexTouchHaptics (Android only)
     int avoid_notch;        // 0 = Off, 1 = On (Android only)
+    int windowed_scale;     // 1..16 (Desktop only)
+    int upscale_filter;     // GexUpscaleFilter (non-DC)
+    int image_fit;          // GexImageFit (non-DC)
+    int deband;             // 0 = Off, 1 = On (non-DC; edge-stopping deband before upscaling)
 };
 
 extern "C" {

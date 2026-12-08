@@ -163,6 +163,12 @@ int main() {
     assert(std::equal(output.data.begin() + 0x2b11, output.data.begin() + 0x2b15, input.data.end() - 4));
     output.position = 0x2b11;
     SoundThreadCloseMusic();
-    assert(!music_stream_audio_buffer && releases == 1 && !errors);
+    assert(music_stream_audio_buffer == &output && !releases && gMusicStreamDrainPending == 1 &&
+           gMusicWorkerStopRequested == 1);
+    assert(std::all_of(output.data.begin(), output.data.begin() + 0x2b11,
+                       [](unsigned char byte) { return byte == 0x80; }));
+    output.position = 0;
+    SoundThreadCloseMusic();
+    assert(!music_stream_audio_buffer && releases == 1 && !gMusicStreamDrainPending && !errors);
     return 0;
 }

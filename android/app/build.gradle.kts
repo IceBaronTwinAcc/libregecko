@@ -1,11 +1,3 @@
-val gexTablesDir: File = run {
-    val prop = providers.gradleProperty("gexTablesDir").orNull
-    if (prop != null) file(prop) else file("../../build/linux")
-}
-
-fun tableArg(name: String, filename: String): String =
-    "-D$name=${File(gexTablesDir, filename).absolutePath}"
-
 plugins {
     id("com.android.application")
 }
@@ -33,26 +25,6 @@ android {
                     "-DGEX_PLATFORM_BACKEND=SDL2",
                     "-DGEX_ENABLE_FFMPEG=OFF",
                     "-DBUILD_TESTING=OFF",
-                    tableArg("GEX_OBJECT_DEFINITIONS", "retail-object-definitions.bin"),
-                    tableArg("GEX_PLAYER_STATES", "retail-player-states.bin"),
-                    tableArg("GEX_STATE_NAMES", "retail-state-names.bin"),
-                    tableArg("GEX_TILE_ATTRIBUTES", "retail-tile-attributes.bin"),
-                    tableArg("GEX_SCRIPT_TABLES", "retail-script-tables.bin"),
-                    tableArg("GEX_SCRIPT_ROUTINES", "script-routines.bin"),
-                    tableArg("GEX_CORNER_MOTION", "retail-corner-motion.bin"),
-                    tableArg("GEX_PLAYER_MOTION", "player-motion.bin"),
-                    tableArg("GEX_OBJECT_RUNTIME", "object-runtime.bin"),
-                    tableArg("GEX_COLLISION_EFFECTS", "collision-effects.bin"),
-                    tableArg("GEX_OBJECT_EFFECTS", "object-effects.bin"),
-                    tableArg("GEX_OBJECT_PALETTES", "object-palettes.bin"),
-                    tableArg("GEX_VOICE_SITUATIONS", "retail-voice-situations.bin"),
-                    tableArg("GEX_LEVEL_SELECTOR", "retail-level-selector.bin"),
-                    tableArg("GEX_MENU_GRAPHICS", "retail-menu-graphics.bin"),
-                    tableArg("GEX_TITLE_DATA", "retail-title-data.bin"),
-                    tableArg("GEX_PLAYER_EFFECTS", "retail-player-effects-full.bin"),
-                    tableArg("GEX_HUB_TV", "retail-hub-tv.bin"),
-                    tableArg("GEX_RESULTS_UI", "retail-results-ui.bin"),
-                    tableArg("GEX_ENCOUNTER_MOTION", "encounter-motion.bin"),
                 )
             }
         }

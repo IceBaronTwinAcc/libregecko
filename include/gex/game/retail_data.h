@@ -37,5 +37,7 @@ bool read_retail_table(const char *path, std::array<std::uint8_t, N> &bytes, std
 }
 
 bool load_retail_data_from_exe(const char *exe_path);
+bool load_retail_tables_from_exe_file(std::FILE *file, const char *exe_path);
+bool retail_tables_loaded();
 
 } // namespace gex

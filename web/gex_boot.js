@@ -1,15 +1,7 @@
 (function () {
-  const setupPanel = document.getElementById("setup-panel");
+  const setupPanel = document.getElementById("setup");
   const pickBtn = document.getElementById("pick-folder-btn");
   const folderInput = document.getElementById("folder-input");
-  const dropZone = document.getElementById("drop-zone");
-  const progressWrap = document.getElementById("progress-wrap");
-  const progressBar = document.getElementById("copy-progress");
-  const progressText = document.getElementById("progress-text");
-  const errorText = document.getElementById("error-text");
-  const statusPill = document.getElementById("status-pill");
-  const clearCacheBtn = document.getElementById("clear-cache-btn");
-  const fullscreenBtn = document.getElementById("fullscreen-btn");
   const canvas = document.getElementById("canvas");
 
   const ASSET_DB_NAME = "gex-assets-v1";
@@ -40,6 +32,12 @@
         });
     },
   };
+
+  function showSetup() {
+    if (launched) return;
+    pickBtn.disabled = false;
+    setupPanel.classList.remove("hidden");
+  }
 
   function openAssetDb() {
     if (!window.indexedDB) {
@@ -121,26 +119,6 @@
     });
   }
 
-  function deleteAssetDb() {
-    if (!window.indexedDB) return Promise.resolve();
-    return new Promise(function (resolve) {
-      const req = window.indexedDB.deleteDatabase(ASSET_DB_NAME);
-      req.onsuccess = function () { resolve(); };
-      req.onerror = function () { resolve(); };
-      req.onblocked = function () { resolve(); };
-    });
-  }
-
-  function setError(msg) {
-    if (!msg) {
-      errorText.textContent = "";
-      errorText.classList.add("hidden");
-    } else {
-      errorText.textContent = msg;
-      errorText.classList.remove("hidden");
-    }
-  }
-
   function ensureDir(FS, dirPath) {
     const parts = dirPath.split("/").filter(Boolean);
     let current = "";
@@ -215,8 +193,6 @@
     launched = true;
     setupPanel.classList.add("hidden");
     canvas.classList.remove("hidden");
-    fullscreenBtn.disabled = false;
-    statusPill.textContent = "Running";
     canvas.focus();
     window.Module.callMain(["--assets-dir", "/gex_assets"]);
   }
@@ -229,17 +205,9 @@
       const meta = await getCacheMeta(db);
       if (!meta || !meta.complete || !meta.fileCount) {
         db.close();
+        showSetup();
         return;
       }
-
-      if (clearCacheBtn) clearCacheBtn.classList.remove("hidden");
-      pickBtn.disabled = true;
-      dropZone.classList.add("hidden");
-      progressWrap.classList.remove("hidden");
-      progressBar.max = meta.fileCount;
-      progressBar.value = 0;
-      statusPill.textContent = "Restoring cached assets…";
-      progressText.textContent = "Loading cached GEX assets from browser storage…";
 
       await waitForRuntime();
       const FS = window.Module.FS;
@@ -264,11 +232,6 @@
           const bytes = rec.data instanceof Uint8Array ? rec.data : new Uint8Array(rec.data);
           FS.writeFile(fullPath, bytes);
           restored++;
-          if (restored === meta.fileCount || restored % 10 === 0) {
-            progressBar.value = restored;
-            progressText.textContent =
-              "Restoring cached assets (" + restored + "/" + meta.fileCount + ")…";
-          }
           cursor.continue();
         };
         req.onerror = function () {
@@ -280,42 +243,30 @@
       db = null;
 
       if (restored === 0) {
-        pickBtn.disabled = false;
-        dropZone.classList.remove("hidden");
-        progressWrap.classList.add("hidden");
-        statusPill.textContent = "Ready — select retail GEX folder";
+        showSetup();
         return;
       }
 
-      progressBar.value = meta.fileCount;
       startGame();
     } catch (err) {
       if (db) {
         try { db.close(); } catch (_) {}
       }
       console.warn("[GEX] Could not restore cached assets:", err);
-      pickBtn.disabled = false;
-      dropZone.classList.remove("hidden");
-      progressWrap.classList.add("hidden");
-      statusPill.textContent = "Ready — select retail GEX folder";
+      showSetup();
     }
   }
 
   async function loadAndLaunch(rawEntries) {
     if (launched) return;
-    setError("");
 
     const entries = normalizeRelativePaths(rawEntries);
     if (!entries || entries.length === 0) {
-      setError("Could not find GEX.exe in the selected folder. Please select your retail GEX folder.");
+      pickBtn.disabled = false;
       return;
     }
 
     pickBtn.disabled = true;
-    progressWrap.classList.remove("hidden");
-    progressBar.max = entries.length;
-    progressBar.value = 0;
-    statusPill.textContent = "Loading assets…";
 
     let db = null;
     let cachingEnabled = false;
@@ -344,9 +295,6 @@
 
       for (let i = 0; i < entries.length; i++) {
         const item = entries[i];
-        progressBar.value = i;
-        progressText.textContent = "Loading (" + (i + 1) + "/" + entries.length + "): " + item.relPath;
-
         const fullPath = "/gex_assets/" + item.relPath;
         const slashIdx = fullPath.lastIndexOf("/");
         if (slashIdx > 0) {
@@ -383,7 +331,6 @@
             totalBytes: totalBytes,
             savedAt: Date.now(),
           });
-          if (clearCacheBtn) clearCacheBtn.classList.remove("hidden");
         } catch (commitErr) {
           console.warn("[GEX] Failed to finalize asset cache:", commitErr);
         }
@@ -393,18 +340,41 @@
         db = null;
       }
 
-      progressBar.value = entries.length;
       startGame();
     } catch (err) {
       if (db) {
         try { db.close(); } catch (_) {}
       }
       console.error("[GEX] Launch failed:", err);
-      setError(err && err.message ? err.message : "Failed to load GEX assets.");
       pickBtn.disabled = false;
-      statusPill.textContent = "Error loading assets";
     }
   }
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(function () {});
+    } else {
+      const target = document.documentElement.requestFullscreen
+        ? document.documentElement
+        : canvas;
+      if (target && target.requestFullscreen) {
+        target.requestFullscreen().catch(function () {});
+      }
+    }
+  }
+
+  window.addEventListener(
+    "keydown",
+    function (e) {
+      if (e.repeat) return;
+      if (e.key === "F11" || (e.altKey && e.key === "Enter")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        toggleFullscreen();
+      }
+    },
+    true
+  );
 
   pickBtn.addEventListener("click", function () {
     folderInput.value = "";
@@ -418,72 +388,6 @@
       return { relPath: f.webkitRelativePath || f.name, file: f };
     });
     loadAndLaunch(entries);
-  });
-
-  async function collectDroppedEntry(fsEntry, prefix, out) {
-    if (fsEntry.isFile) {
-      await new Promise(function (resolve, reject) {
-        fsEntry.file(function (file) {
-          out.push({ relPath: prefix ? prefix + "/" + file.name : file.name, file: file });
-          resolve();
-        }, reject);
-      });
-    } else if (fsEntry.isDirectory) {
-      const reader = fsEntry.createReader();
-      const nextPrefix = prefix ? prefix + "/" + fsEntry.name : fsEntry.name;
-      while (true) {
-        const batch = await new Promise(function (resolve, reject) {
-          reader.readEntries(resolve, reject);
-        });
-        if (!batch || batch.length === 0) break;
-        for (const child of batch) {
-          await collectDroppedEntry(child, nextPrefix, out);
-        }
-      }
-    }
-  }
-
-  dropZone.addEventListener("dragover", function (e) {
-    e.preventDefault();
-    dropZone.classList.add("drag-over");
-  });
-
-  dropZone.addEventListener("dragleave", function () {
-    dropZone.classList.remove("drag-over");
-  });
-
-  dropZone.addEventListener("drop", async function (e) {
-    e.preventDefault();
-    dropZone.classList.remove("drag-over");
-    const items = Array.from((e.dataTransfer && e.dataTransfer.items) || []);
-    const entries = [];
-    for (const item of items) {
-      if (item.webkitGetAsEntry) {
-        const fsEntry = item.webkitGetAsEntry();
-        if (fsEntry) {
-          await collectDroppedEntry(fsEntry, "", entries);
-        }
-      }
-    }
-    if (entries.length > 0) {
-      loadAndLaunch(entries);
-    }
-  });
-
-  if (clearCacheBtn) {
-    clearCacheBtn.addEventListener("click", async function () {
-      clearCacheBtn.disabled = true;
-      statusPill.textContent = "Clearing cached assets…";
-      await deleteAssetDb();
-      window.location.reload();
-    });
-  }
-
-  fullscreenBtn.addEventListener("click", function () {
-    if (canvas.requestFullscreen) {
-      canvas.requestFullscreen().catch(function () {});
-    }
-    canvas.focus();
   });
 
   canvas.addEventListener("click", function () {

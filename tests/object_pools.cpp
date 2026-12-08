@@ -815,24 +815,25 @@ bool test_packed_block_animations() {
 }
 
 bool test_player_effect_palettes() {
-    struct Palette {
-        unsigned int header;
-        unsigned short entries[256];
-    };
-    Palette source{1, {}};
-    source.entries[1] = source.entries[255] = 0x7fff;
+    alignas(4) unsigned char raw_source[4 + 256 * 2]{};
+    raw_source[0] = 1;
+    const uint16_t white = 0x7fff;
+    std::memcpy(raw_source + 4 + 1 * 2, &white, sizeof(white));
+    std::memcpy(raw_source + 4 + 255 * 2, &white, sizeof(white));
+    void *source_entries = raw_source + 4;
     gPlayerDamageEffectBurstsRemaining = 7;
-    AdjustPlut(source.entries, gPlayerDamagePalette.entries, 0, 0, -100);
+    AdjustPlut(source_entries, gPlayerDamagePalette.entries, 0, 0, -100);
     const bool damage = !gPlayerDamagePalette.entries[0] && gPlayerDamagePalette.entries[1] == 0x8000 &&
                         gPlayerDamagePalette.entries[255] == 0x8000 && !gPlayerPowerupPalette.entries[255] &&
                         gPlayerDamageEffectBurstsRemaining == 7;
-    AdjustPlut(source.entries, gPlayerPowerupPalette.entries, 0, 0, -100);
+    AdjustPlut(source_entries, gPlayerPowerupPalette.entries, 0, 0, -100);
     const bool powerup = !gPlayerPowerupPalette.entries[0] && gPlayerPowerupPalette.entries[1] == 0x8000 &&
                          gPlayerPowerupPalette.entries[255] == 0x8000 && gPlayerDamageEffectBurstsRemaining == 7;
 #ifdef GEX_HAS_PLAYER_EFFECTS
-    source.entries[255] = 0x001f;
+    const uint16_t red = 0x001f;
+    std::memcpy(raw_source + 4 + 255 * 2, &red, sizeof(red));
     const auto &tint = gCollisionTileContactTypeResponses[4];
-    AdjustPlut(source.entries, gPlayerPowerupPalette.entries, tint[0], tint[1], tint[2]);
+    AdjustPlut(source_entries, gPlayerPowerupPalette.entries, tint[0], tint[1], tint[2]);
     const bool color = gPlayerPowerupPalette.entries[255] == 0x83e5 && gPlayerDamagePalette.entries[255] == 0x8000;
 #else
     const bool color = true;

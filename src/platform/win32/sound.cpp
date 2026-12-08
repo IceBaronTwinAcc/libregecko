@@ -3,9 +3,13 @@
 #include <dsound.h>
 #include "gex/platform/audio.h"
 
+#include <atomic>
+#include <cmath>
 #include <cstring>
 
 extern "C" void *gMainWindowHandle;
+
+static std::atomic<int> g_win32_master_volume_pct{100};
 
 static IDirectSound *native(AudioDevice *device) {
     return reinterpret_cast<IDirectSound *>(device);
@@ -121,7 +125,24 @@ int audio_stop(AudioBuffer *buffer) {
     return native(buffer)->Stop() == DS_OK ? 0 : -1;
 }
 int audio_volume(AudioBuffer *buffer, int32_t level) {
-    return native(buffer)->SetVolume(level) == DS_OK ? 0 : -1;
+    const int pct = g_win32_master_volume_pct.load(std::memory_order_relaxed);
+    if (pct <= 0)
+        return native(buffer)->SetVolume(DSBVOLUME_MIN) == DS_OK ? 0 : -1;
+    int32_t effective = level;
+    if (pct < 100) {
+        const int32_t offset = static_cast<int32_t>(std::lround(2000.0 * std::log10(static_cast<double>(pct) / 100.0)));
+        effective += offset;
+        if (effective < DSBVOLUME_MIN)
+            effective = DSBVOLUME_MIN;
+    }
+    return native(buffer)->SetVolume(effective) == DS_OK ? 0 : -1;
+}
+void audio_set_master_volume(int percent) {
+    if (percent < 0)
+        percent = 0;
+    else if (percent > 100)
+        percent = 100;
+    g_win32_master_volume_pct.store(percent, std::memory_order_relaxed);
 }
 int audio_pan(AudioBuffer *buffer, int32_t pan) {
     return native(buffer)->SetPan(pan) == DS_OK ? 0 : -1;

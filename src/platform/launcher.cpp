@@ -3,10 +3,12 @@
 #include "gex/game/retail_data.h"
 #include "gex/game/settings.h"
 #include "gex/game/string_resources.h"
+#include "gex/platform/asset_setup.h"
 #include "gex/platform/video.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -19,6 +21,8 @@
 #include <android/log.h>
 #elif defined(_WIN32)
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #elif defined(__linux__)
 #include <unistd.h>
 #endif
@@ -52,6 +56,18 @@ std::filesystem::path get_executable_dir(const char *argv0) {
         if (len < buf.size())
             return std::filesystem::path(buf.data(), buf.data() + len).parent_path();
         buf.resize(buf.size() * 2);
+    }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::vector<char> buf(size);
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            const auto p = std::filesystem::weakly_canonical(std::filesystem::path(buf.data()), ec);
+            if (!ec && !p.empty())
+                return p.parent_path();
+            return std::filesystem::path(buf.data()).parent_path();
+        }
     }
 #elif defined(__linux__)
     std::vector<char> buf(4096);
@@ -100,6 +116,30 @@ std::filesystem::path find_entry_case_insensitive(const std::filesystem::path &d
     return {};
 }
 
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+std::filesystem::path get_user_data_asset_dir() {
+#if defined(_WIN32)
+    if (const char *appdata = std::getenv("APPDATA"); appdata && appdata[0] != '\0')
+        return std::filesystem::path(appdata) / "gex" / "Gex";
+#elif defined(__APPLE__)
+    if (const char *home = std::getenv("HOME"); home && home[0] != '\0')
+        return std::filesystem::path(home) / "Library" / "Application Support" / "Gex" / "Gex";
+#else
+    if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0] != '\0')
+        return std::filesystem::path(xdg) / "gex" / "Gex";
+    if (const char *home = std::getenv("HOME"); home && home[0] != '\0')
+        return std::filesystem::path(home) / ".local" / "share" / "gex" / "Gex";
+#endif
+    return {};
+}
+
+std::filesystem::path default_asset_placement_dir(const std::filesystem::path &exe_dir) {
+    if (const auto user_dir = get_user_data_asset_dir(); !user_dir.empty())
+        return user_dir;
+    return exe_dir / "Gex";
+}
+#endif
+
 void print_usage(const char *program) {
     std::fprintf(stderr,
                  "Usage: %s [--skip-intro] [--assets-dir DIR]\n"
@@ -128,6 +168,10 @@ int main(int argc, char **argv) {
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
             return 0;
+#ifdef __APPLE__
+        } else if (std::strncmp(argv[i], "-psn_", 5) == 0) {
+            continue;
+#endif
         } else {
             positional.push_back(argv[i]);
         }
@@ -168,9 +212,43 @@ int main(int argc, char **argv) {
             }
 #else
             const auto exe_dir = get_executable_dir(argc > 0 ? argv[0] : nullptr);
-            asset_dir = find_entry_case_insensitive(exe_dir, "Gex", true);
-            if (asset_dir.empty())
+            std::vector<std::filesystem::path> candidates;
+            if (auto p = find_entry_case_insensitive(exe_dir, "Gex", true); !p.empty())
+                candidates.push_back(std::move(p));
+#ifdef __APPLE__
+            if (auto p = find_entry_case_insensitive(exe_dir / ".." / "Resources", "Gex", true); !p.empty())
+                candidates.push_back(std::move(p));
+            if (auto p = find_entry_case_insensitive(exe_dir / ".." / ".." / "..", "Gex", true); !p.empty())
+                candidates.push_back(std::move(p));
+#endif
+#ifndef __EMSCRIPTEN__
+            if (const auto user_dir = get_user_data_asset_dir(); !user_dir.empty()) {
+                if (auto p = find_entry_case_insensitive(user_dir.parent_path(), "Gex", true); !p.empty())
+                    candidates.push_back(std::move(p));
+            }
+#endif
+
+            for (const auto &candidate : candidates) {
+                if (gex::has_required_assets(candidate)) {
+                    asset_dir = candidate;
+                    break;
+                }
+            }
+
+            if (asset_dir.empty()) {
+#ifndef __EMSCRIPTEN__
+                const auto dest_dir = default_asset_placement_dir(exe_dir);
+                std::string setup_error;
+                if (!gex::run_interactive_asset_setup(dest_dir, &setup_error)) {
+                    if (!setup_error.empty())
+                        std::fprintf(stderr, "%s\n", setup_error.c_str());
+                    return 1;
+                }
+                asset_dir = dest_dir;
+#else
                 asset_dir = exe_dir / "Gex";
+#endif
+            }
 #endif
         }
 

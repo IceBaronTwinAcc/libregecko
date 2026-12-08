@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "GEX"
+rootProject.name = "LibreGecko"
 include(":app")

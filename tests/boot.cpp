@@ -1,6 +1,7 @@
 #include "gex/platform/audio.h"
 #include "gex/game/level_directory.h"
 #include "gex/game/level_api.h"
+#include "gex/game/retail_data.h"
 #include "gex/engine/archive_api.h"
 #include "gex/engine/render_api.h"
 #include "gex/engine/sound_bank.h"
@@ -71,7 +72,7 @@ class BootWindow final : public gex::VideoWindow {
 
     gex::InputFrame read_actions(bool sample_primary) override {
         gex::InputFrame frame{};
-        if (sample_primary && gCurrentLevelIndex == title_level && title_frames >= 50 && title_frames % 4 < 2)
+        if (sample_primary && gCurrentLevelIndex == title_level && title_frames >= 50 && frames % 4 < 2)
             frame.primary = gex::action(gex::Action::Jump);
         return frame;
     }
@@ -94,15 +95,15 @@ class BootWindow final : public gex::VideoWindow {
 } // namespace
 
 int main(int argc, char **argv) {
-    const bool silent_arg = argc == 6 && std::strcmp(argv[5], "--silent") == 0;
-    if (argc != 5 && !silent_arg) {
-        std::fputs("usage: gex_boot_test STRINGS LEVEL_DIRECTORY DEMO_SEQUENCE SOUND_SIZES [--silent]\n", stderr);
+    const bool exe_mode = argc == 2 || (argc == 3 && std::strcmp(argv[2], "--silent") == 0);
+    if (!exe_mode) {
+        std::fputs("usage: gex_boot_test GEX.exe [--silent]\n", stderr);
         return 2;
     }
     const char *silent_env = std::getenv("GEX_BOOT_SILENT");
-    const bool silent = silent_arg || (silent_env && std::strcmp(silent_env, "1") == 0);
-    if (!gex::load_retail_strings(argv[1]) || !gex::load_retail_level_data(argv[2]) ||
-        !gex::load_retail_demo_sequence(argv[3]) || !gex::load_retail_sound_sizes(argv[4]))
+    const bool silent = (argc == 3 && std::strcmp(argv[2], "--silent") == 0) ||
+                        (silent_env && std::strcmp(silent_env, "1") == 0);
+    if (!gex::load_retail_data_from_exe(argv[1]))
         return 1;
 
     if (!gex::open_sound_bank()) {

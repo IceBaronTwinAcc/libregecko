@@ -4,6 +4,8 @@
 
 #include <array>
 #include <cstdio>
+#include <cstring>
+#include <vector>
 
 namespace {
 
@@ -29,7 +31,7 @@ class WindowsWindow final : public gex::VideoWindow {
         RECT area{0, 0, width, height};
         if (!AdjustWindowRect(&area, style, FALSE))
             return false;
-        window = CreateWindowExA(0, window_class, "GEX", style, CW_USEDEFAULT, CW_USEDEFAULT, area.right - area.left,
+        window = CreateWindowExA(0, window_class, "Gex", style, CW_USEDEFAULT, CW_USEDEFAULT, area.right - area.left,
                                  area.bottom - area.top, nullptr, nullptr, instance, this);
         if (!window)
             return false;
@@ -57,9 +59,33 @@ class WindowsWindow final : public gex::VideoWindow {
     bool present(gex::FrameView frame) override {
         if (!window)
             return false;
+        presenting_rgb = false;
         for (int y = 0; y < height; ++y)
             for (int x = 0; x < width; ++x)
                 pixels[y * width + x] = gex::frame_rgb(frame.pixels[y * frame.pitch + x]);
+        return InvalidateRect(window, nullptr, FALSE) && UpdateWindow(window) && !paint_failed;
+    }
+
+    bool present_rgb(gex::RgbFrameView frame) override {
+        if (!window || !frame.pixels || frame.width <= 0 || frame.height <= 0 || frame.pitch_bytes <= 0)
+            return false;
+        rgb_width = frame.width;
+        rgb_height = frame.height;
+        rgb_pixels.resize(static_cast<std::size_t>(rgb_width) * static_cast<std::size_t>(rgb_height));
+        const auto *src = reinterpret_cast<const std::uint8_t *>(frame.pixels);
+        const std::size_t row_bytes = static_cast<std::size_t>(rgb_width) * sizeof(std::uint32_t);
+        for (int y = 0; y < rgb_height; ++y) {
+            std::memcpy(rgb_pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rgb_width),
+                        src + static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.pitch_bytes), row_bytes);
+        }
+        rgb_info = {};
+        rgb_info.bmiHeader.biSize = sizeof(rgb_info.bmiHeader);
+        rgb_info.bmiHeader.biWidth = rgb_width;
+        rgb_info.bmiHeader.biHeight = -rgb_height;
+        rgb_info.bmiHeader.biPlanes = 1;
+        rgb_info.bmiHeader.biBitCount = 32;
+        rgb_info.bmiHeader.biCompression = BI_RGB;
+        presenting_rgb = true;
         return InvalidateRect(window, nullptr, FALSE) && UpdateWindow(window) && !paint_failed;
     }
 
@@ -85,7 +111,12 @@ class WindowsWindow final : public gex::VideoWindow {
         if (self && id == WM_PAINT) {
             PAINTSTRUCT ps;
             auto dc = BeginPaint(hwnd, &ps);
-            if (dc && self->info.bmiHeader.biSize) {
+            if (dc && self->presenting_rgb && self->rgb_info.bmiHeader.biSize && !self->rgb_pixels.empty()) {
+                SetStretchBltMode(dc, COLORONCOLOR);
+                const auto rows = StretchDIBits(dc, 0, 0, width, height, 0, 0, self->rgb_width, self->rgb_height,
+                                                self->rgb_pixels.data(), &self->rgb_info, DIB_RGB_COLORS, SRCCOPY);
+                self->paint_failed = rows != self->rgb_height;
+            } else if (dc && self->info.bmiHeader.biSize) {
                 const auto rows = SetDIBitsToDevice(dc, 0, 0, width, height, 0, 0, 0, height, self->pixels.data(),
                                                     &self->info, DIB_RGB_COLORS);
                 self->paint_failed = rows != height;
@@ -102,9 +133,14 @@ class WindowsWindow final : public gex::VideoWindow {
     HINSTANCE instance = GetModuleHandleA(nullptr);
     bool registered = false;
     bool paint_failed = false;
+    bool presenting_rgb = false;
     HWND window = nullptr;
     BITMAPINFO info{};
+    BITMAPINFO rgb_info{};
+    int rgb_width = 0;
+    int rgb_height = 0;
     std::array<std::uint32_t, width * height> pixels{};
+    std::vector<std::uint32_t> rgb_pixels;
 };
 
 } // namespace

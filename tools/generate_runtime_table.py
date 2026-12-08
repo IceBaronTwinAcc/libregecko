@@ -617,7 +617,8 @@ def generate(data, inventory, source_root, kind):
             (0x45ac5c, "s_Error_numbits_d_too_small_for_v_0045ac5c"),
             (0x45ac88, "s_Put_value_d_d_d_2x_addr_0045ac88"), (0x45acac, "DAT_0045ACAC"),
         )
-        for (addr, name), (end, _) in zip(pass_labels, (*pass_labels[1:], (PASSWORD_END, ""))):
+        for i, (addr, name) in enumerate(pass_labels):
+            end = next((next_addr for next_addr, _ in pass_labels[i + 1:] if next_addr > addr), PASSWORD_END)
             chars = ", ".join(f"static_cast<char>({b:#04x})" for b in password[addr - PASSWORD_BASE:end - PASSWORD_BASE])
             output.append(f"extern const char {name}[{end - addr}] = {{ {chars} }};")
         output.append("}")
@@ -756,23 +757,765 @@ def generate(data, inventory, source_root, kind):
     return rename_generated("\n".join(lines))
 
 
+def generate_runtime_loader(inventory, source_root):
+    """Generate a single TU with zero-initialized storage and a runtime loader from GEX.exe.
+
+    Reads only tools/functions.tsv, tools/symbol_renames.json, and repo sources — zero retail bytes.
+    """
+    header_extern_c = set()
+    for hdr in (source_root / "include" / "gex").rglob("*.h"):
+        clean = re.sub(r"//.*?$|/\*.*?\*/", "", hdr.read_text(encoding="utf-8", errors="ignore"), flags=re.S | re.M)
+        for m in re.finditer(r'extern\s+"C"\s*\{', clean):
+            depth = 1
+            pos = m.end()
+            while pos < len(clean) and depth > 0:
+                if clean[pos] == "{":
+                    depth += 1
+                elif clean[pos] == "}":
+                    depth -= 1
+                pos += 1
+            block = clean[m.end():pos - 1]
+            for fm in re.finditer(r"\b([A-Za-z_]\w*)\s*\(", block):
+                header_extern_c.add(fm.group(1))
+
+    src_cache = {}
+
+    def is_extern_c_def(src_path, name):
+        clean = src_cache.get(src_path)
+        if clean is None:
+            clean = re.sub(
+                r"//.*?$|/\*.*?\*/",
+                "",
+                src_path.read_text(encoding="utf-8", errors="ignore"),
+                flags=re.S | re.M,
+            )
+            src_cache[src_path] = clean
+        m = re.search(rf"(?m)^[^\n;{{}}]*\b{re.escape(name)}\s*\([^;{{}}]*\)\s*\{{", clean)
+        if not m:
+            return False
+        line_before = m.group(0)
+        if re.search(r"\bstatic\b", line_before):
+            return False
+        if name in header_extern_c or re.search(r'extern\s+"C"', line_before):
+            return True
+        for em in re.finditer(r'extern\s+"C"\s*\{', clean):
+            depth = 1
+            pos = em.end()
+            while pos < len(clean) and depth > 0:
+                if clean[pos] == "{":
+                    depth += 1
+                elif clean[pos] == "}":
+                    depth -= 1
+                pos += 1
+            block = clean[em.end():pos - 1]
+            if re.search(rf"\b{re.escape(name)}\s*\(", block):
+                return True
+        return False
+
+    excluded_callback_sources = {
+        "src/engine/audio/sound_release_directsound_resources.cpp",
+        "src/game/core/game_unpause.cpp",
+        "src/game/core/game_pause.cpp",
+        "src/game/core/game_wait_for_freeze_handshake.cpp",
+        "src/game/core/vsprintf.cpp",
+        "src/game/input/cheat_match_recent_input.cpp",
+        "src/game/input/read_analog_value.cpp",
+        "src/game/input/read_axis_from_analog.cpp",
+        "src/game/input/read_axis_from_mouse.cpp",
+        "src/game/input/read_axis_from_keyboard.cpp",
+        "src/game/input/read_axis_from_unknown.cpp",
+    }
+
+    callbacks = []
+    seen_addrs = set()
+    with inventory.open(encoding="utf-8", newline="") as file:
+        for row in csv.DictReader(file, delimiter="\t"):
+            src = row["source"]
+            if not (src.startswith("src/engine/") or src.startswith("src/game/")):
+                continue
+            if src.startswith("src/engine/render/software/") or src in excluded_callback_sources:
+                continue
+            src_path = source_root / src
+            if not src_path.is_file():
+                continue
+            raw_name = row["name"]
+            if not re.fullmatch(r"[a-zA-Z_]\w*", raw_name, re.ASCII):
+                continue
+            name = RENAME_SYMBOLS.get(raw_name, raw_name)
+            if not is_extern_c_def(src_path, name):
+                continue
+            address = int(row["address"], 16)
+            if address in seen_addrs:
+                continue
+            seen_addrs.add(address)
+            callbacks.append((address, name))
+    callbacks.sort(key=lambda item: item[0])
+
+    globals_by_address = []
+    for entry in SCRIPT_GLOBAL_NAMES:
+        if "@" in entry:
+            raw_name, addr_str = entry.split("@", 1)
+            addr = int(addr_str, 16)
+        else:
+            raw_name = entry
+            addr = int(re.search(r"(?<=_)004[0-9a-fA-F]{5}(?=_|$)", entry)[0], 16)
+        globals_by_address.append((addr, RENAME_SYMBOLS.get(raw_name, raw_name)))
+    globals_by_address.sort(key=lambda item: item[0])
+
+    # Collect all asm zero-initialized contiguous spans: (span_start, span_end, [(addr, renamed_label), ...])
+    asm_spans = []
+
+    def add_span_group(spans, raw_labels):
+        by_addr = {}
+        for addr, raw_name in raw_labels:
+            by_addr.setdefault(addr, []).append(RENAME_SYMBOLS.get(raw_name, raw_name))
+        for start, end in spans:
+            addrs = sorted(a for a in by_addr if start <= a < end)
+            if not addrs or addrs[0] != start:
+                raise ValueError(f"unlabeled span at {start:#x}")
+            entries = []
+            for a in addrs:
+                for n in by_addr[a]:
+                    entries.append((a, n))
+            asm_spans.append((start, end, entries))
+
+    # player-data (6 * 90 * 4 bytes)
+    player_data_labels = [
+        (0x456b08, "DAT_00456b08"), (0x456c70, "DAT_00456c70"), (0x456dd8, "DAT_00456dd8"),
+        (0x456f40, "INT_ARRAY_00456f40"), (0x456f40, "DAT_00456f40"),
+        (0x4570a8, "DAT_004570a8"), (0x457210, "DAT_00457210"),
+    ]
+    add_span_group(((0x456b08, 0x457378),), player_data_labels)
+    add_span_group(((CORNER_START, CORNER_END),), [(int(n.rsplit("_", 1)[1], 16), n) for n in CORNER_LABELS])
+    add_span_group(PLAYER_MOTION_SPANS, [(int(n.rsplit("_", 1)[1], 16), n) for n in PLAYER_MOTION_LABELS])
+    add_span_group(OBJECT_RUNTIME_SPANS, [(int(n.rsplit("_", 1)[1], 16), n) for n in OBJECT_RUNTIME_LABELS])
+    add_span_group(
+        OBJECT_EFFECTS_SPANS,
+        [(int(re.search(r"_0045([0-9a-f]{4})", n, re.I)[0][1:], 16), n) for n in OBJECT_EFFECTS_LABELS],
+    )
+    add_span_group(
+        ((PLAYER_EFFECT_BASE, PLAYER_EFFECT_END), (BUBBLE_MOTION_BASE, BUBBLE_MOTION_END), (BREAKABLE_BASE, BREAKABLE_END)),
+        [
+            (0x458a60, "DAT_00458a60"), (0x458a64, "DAT_00458a64"), (0x458a68, "DAT_00458a68"),
+            (0x458ad8, "DAT_00458ad8"), (0x458adc, "DAT_00458adc"),
+            (0x458b5c, "DAT_00458b5c"), (0x458b60, "DAT_00458b60"), (0x458b70, "DAT_00458b70"),
+            (0x458b74, "DAT_00458b74"), (0x458b78, "DAT_00458b78"), (0x458b7c, "DAT_00458b7c"),
+            (0x458b80, "DAT_00458b80"), (0x458b84, "DAT_00458b84"), (0x458b88, "DAT_00458b88"),
+            (0x458b8c, "gPlayerBubblePIXC_00458b8c"), (0x458b90, "DAT_00458B90"),
+            (0x458bb8, "s_Error_InitPlayerSideInside90Tran_00458bb8"),
+            (0x458be4, "s_Bad_Initial_Side_Stick_Angle_00458be4"),
+            (0x458c04, "DAT_00458C04"), (0x458c20, "DAT_00458c20"),
+            (0x458c3c, "s_duplicate_GX_at___ld___ld__00458c3c"),
+            (0x458c58, "s_ERROR__player_already_introed__00458c58"),
+        ]
+        + [(addr, f"D_{addr:08X}") for addr in range(BUBBLE_MOTION_BASE, BUBBLE_MOTION_END, 4)]
+        + [
+            (0x459118, "DAT_00459118"), (0x459178, "DAT_00459178"), (0x4591a0, "DAT_004591a0"),
+            (0x4591c4, "DAT_004591C4"), (0x4591c8, "DAT_004591C8"), (0x4591cc, "D_004591CC"),
+            (0x4591fc, "D_004591FC"), (0x459230, "D_00459230"),
+            (0x459248, "D_00459248"), (0x45927c, "D_0045927C"),
+        ],
+    )
+    add_span_group(
+        HUB_TV_SPANS,
+        [
+            (0x45acc8, "DAT_0045ACC8"), (0x45acd0, "DAT_0045ACD0"),
+            (0x45acd0, "DAT_0045acd0_animationFrame"), (0x45acf0, "DAT_0045ACF0"),
+            (0x45acf4, "DAT_0045ACF4"), (0x45acf8, "D_0045ACF8"), (0x45ad00, "DAT_0045AD00"),
+            (0x45ad00, "DAT_0045ad00"), (0x45ad20, "DAT_0045AD20"), (0x45ad24, "DAT_0045AD24"),
+            (0x45ad28, "D_0045AD28"), (0x45ad30, "DAT_0045AD30"), (0x45ad58, "DAT_0045AD58"),
+            (0x45ad80, "DAT_0045AD80"), (0x45ada8, "DAT_0045ADA8"),
+            (0x45adf8, "DAT_0045adf8"), (0x45adff, "DAT_0045adff"), (0x45ae18, "DAT_0045ae18"),
+            (0x45ae58, "DAT_0045ae58"), (0x45aed4, "s_ERROR__Remote_is_not_for_TV_in_t_0045aed4"),
+            (0x45af04, "s_ERROR__Couldn_t_find_GX_on_map_0045af04"),
+        ],
+    )
+    add_span_group(
+        RESULTS_UI_SPANS,
+        [
+            (0x4560f0, "D_004560F0"), (0x4560f4, "D_004560F4"), (0x4560f8, "DAT_004560F8"),
+            (0x456158, "DAT_00456158"), (0x456160, "gResultsVoiceAnim_00456160"),
+            (0x456168, "DAT_00456168"), (0x456208, "DAT_00456208"), (0x456220, "DAT_00456220"),
+            (0x456224, "DAT_00456224"), (0x456228, "DAT_00456228"), (0x45624c, "D_0045624C"),
+            (0x456260, "D_00456260"), (0x456274, "D_00456274"),
+        ],
+    )
+    add_span_group(
+        ENCOUNTER_MOTION_SPANS,
+        [
+            (0x45c990, "DAT_0045C990"), (0x45c994, "DAT_0045C994"), (0x45c998, "DAT_0045C998"),
+            (0x45c99c, "DAT_0045C99C"), (0x45c9a0, "DAT_0045C9A0"),
+            (0x45c9a8, "gTurtleBossAttackX"), (0x45c9c0, "gTurtleBossAttackY"),
+            (0x45c9d4, "DAT_0045c9d4"), (0x45c9d8, "DAT_0045c9d8"), (0x45c9dc, "D_0045C9DC"),
+            (0x45f200, "gTurtleBossHeadingLookupTable"), (0x45f688, "gTurtleBossDistanceLookupTable"),
+            (0x45ff10, "DAT_0045FF10"), (0x45ff38, "DAT_0045FF38"), (0x45ff60, "DAT_0045FF60"),
+            (0x45ff88, "DAT_0045FF88"), (0x45ffb4, "DAT_0045FFB4"), (0x45ffb8, "DAT_0045FFB8"),
+            (0x45ffc4, "DAT_0045FFC4"), (0x45ffcc, "DAT_0045FFCC"),
+            (0x45ffd4, "gObject305FadeActive"), (0x45ffd8, "gObject307FadePhase"),
+            (0x45ffdc, "gObject287SpawnThreshold"), (0x45ffe0, "DAT_0045FFE0"),
+            (0x45ffe4, "DAT_0045FFE4"), (0x45ffe8, "DAT_0045ffe8"), (0x460008, "gObject271ContactOffset_00460008"),
+        ],
+    )
+
+    out = [
+        '// Auto-generated runtime retail table storage and loader (contains zero retail data).',
+        '#include "gex/engine/script_native.h"',
+        '#include "gex/game/object.h"',
+        '#include "gex/game/object_definitions.h"',
+        '#include "gex/game/retail_data.h"',
+        '#include "gex/game/tile_attributes.h"',
+        '',
+        '#include <algorithm>',
+        '#include <array>',
+        '#include <cstdint>',
+        '#include <cstdio>',
+        '#include <cstring>',
+        '#include <vector>',
+        '',
+        '#define GEX_ASM_STRING_IMPL(value) #value',
+        '#define GEX_ASM_STRING(value) GEX_ASM_STRING_IMPL(value)',
+        '#define GEX_ASM_SYMBOL(name) GEX_ASM_STRING(__USER_LABEL_PREFIX__) #name',
+        '#ifdef __wasm__',
+        '#define GEX_ASM_SIZE(name) ".size " GEX_ASM_SYMBOL(name) ", . - " GEX_ASM_SYMBOL(name) "\\n"',
+        '#else',
+        '#define GEX_ASM_SIZE(name) ""',
+        '#endif',
+        '',
+    ]
+
+    # Emit zero-initialized asm spans in .data
+    out.append('asm(')
+    out.append('    ".data\\n.balign 4\\n"')
+    span_decls = []
+    for idx, (start, end, entries) in enumerate(asm_spans):
+        anchor = f"gex_retail_span_{idx}"
+        span_decls.append((anchor, start, end - start))
+        out.append('    ".balign 4\\n"')
+        out.append(f'    ".globl " GEX_ASM_SYMBOL({anchor}) "\\n"')
+        out.append(f'    GEX_ASM_SYMBOL({anchor}) ":\\n"')
+        by_addr = {}
+        for a, n in entries:
+            by_addr.setdefault(a, []).append(n)
+        addrs = sorted(by_addr)
+        for i, addr in enumerate(addrs):
+            next_addr = addrs[i + 1] if i + 1 < len(addrs) else end
+            size = next_addr - addr
+            for n in by_addr[addr]:
+                out.append(f'    ".globl " GEX_ASM_SYMBOL({n}) "\\n"')
+                out.append(f'    GEX_ASM_SYMBOL({n}) ":\\n"')
+            out.append(f'    ".space {size}, 0\\n"')
+            for n in by_addr[addr]:
+                out.append(f'    GEX_ASM_SIZE({n})')
+        out.append(f'    GEX_ASM_SIZE({anchor})')
+    out.append('    ".text\\n"')
+    out.append(');')
+    out.append('')
+
+    def sym(name):
+        return RENAME_SYMBOLS.get(name, name)
+
+    # Struct definitions matching generate()
+    out.extend([
+        'using StateFunc = void (*)(GXObject *);',
+        'using ErasedFn = void (*)();',
+        'struct SelectorEntry { const char *name; uint32_t level; };',
+        'struct TitleMenuEntry { const char *name; uint32_t value; };',
+        'struct alignas(4) GexObject94OverlayPalette { unsigned char header[4]; unsigned char colors[32]; };',
+        '',
+        'extern "C" {',
+    ])
+
+    for anchor, _, _ in span_decls:
+        out.append(f'extern unsigned char {anchor}[];')
+
+    # Callback extern declarations (skip functions already declared in included headers)
+    included_decls = set()
+    for rel in (
+        "include/gex/engine/script_native.h",
+        "include/gex/game/object.h",
+        "include/gex/game/object_intro.h",
+        "include/gex/game/object_definitions.h",
+        "include/gex/game/retail_data.h",
+        "include/gex/game/tile_attributes.h",
+    ):
+        hdr_path = source_root / rel
+        if hdr_path.is_file():
+            hclean = re.sub(r"//.*?$|/\*.*?\*/", "", hdr_path.read_text(encoding="utf-8", errors="ignore"), flags=re.S | re.M)
+            for fm in re.finditer(r"\b([A-Za-z_]\w*)\s*\(", hclean):
+                included_decls.add(fm.group(1))
+    for _, name in callbacks:
+        if name not in included_decls:
+            out.append(f'void {name}();')
+    # Script global extern declarations
+    for _, name in dict.fromkeys(globals_by_address):
+        out.append(f'extern int {name};')
+
+    # Zero-initialized C++ table definitions (all non-const so they live in .bss/.data and are writable at runtime)
+    out.extend([
+        f'gex::ScriptNative {sym("gScriptNativeFunctionTable_00458cd0")}[gex::script_native_count] = {{}};',
+        f'void *{sym("gEventHandlersByNumber_0045f00c")}[27] = {{}};',
+        f'void *{sym("D_0045B808")}[89] = {{}};',
+        f'void *{sym("DAT_00458C90")}[4] = {{}};',
+        f'void *{sym("DAT_00458CA0")}[4] = {{}};',
+        f'void *{sym("DAT_00458CB0")}[4] = {{}};',
+        f'void *{sym("PTR_CLD_CheckCollisionNormal_00458cc0")}[4] = {{}};',
+        f'gex::ObjectDefinition {sym("FUN_0045CA38")}[{RECORDS}] = {{}};',
+        f'gex::TileAttribute {sym("gex_tile_attributes_0045b9a0")}[{TILE_COUNT}] = {{}};',
+        f'uint32_t {sym("D_0045B9A0")}[{TILE_COUNT * 8}] = {{}};',
+        f'StateFunc {sym("DAT_00457378")}[{STATE_COUNT}] = {{}};',
+        f'StateFunc {sym("DAT_004574E0")}[{STATE_COUNT}] = {{}};',
+        # object-palettes
+        'static unsigned char gAnimatedObjectPaletteData[0xb8] = {};',
+        f'const unsigned char *{sym("gAnimatedObjectPalettes")}[1] = {{ gAnimatedObjectPaletteData }};',
+        'static GexObject94OverlayPalette gObject94OverlayPaletteAStorage = {};',
+        'static GexObject94OverlayPalette gObject94OverlayPaletteBStorage = {};',
+        f'unsigned char *{sym("gObject94OverlayPaletteA")} = gObject94OverlayPaletteAStorage.colors;',
+        f'unsigned char *{sym("gObject94OverlayPaletteB")} = gObject94OverlayPaletteBStorage.colors;',
+        # collision-effects
+        f'unsigned char {sym("gPickupContactSelector")}[178] = {{}};',
+        f'unsigned char {sym("gPickupPowerSelector")}[177] = {{}};',
+        f'unsigned char {sym("gPickupCompletionSelector")}[177] = {{}};',
+        f'unsigned char {sym("DAT_00456888")}[{0x456998 - COLLISION_EFFECTS_BASE}] = {{}};',
+        f'unsigned char {sym("DAT_00456998")}[{COLLISION_PALETTE_TABLE - 0x456998}] = {{}};',
+        f'unsigned char *{sym("PTRDAT_00456ac8")}[4] = {{}};',
+        f'unsigned int {sym("DAT_00457ee0")}[2] = {{}};',
+        # voice-situations
+        f'static uint16_t gVoiceClipsData[{(VOICE_POINTERS - VOICE_CLIPS) // 2}] = {{}};',
+        f'const uint16_t *{sym("D_00459F30")}[{(VOICE_END - VOICE_POINTERS) // 4}] = {{}};',
+        # level-selector
+        f'static char gSelectorStrings[{0x45a408 - SELECTOR_BASE}] = {{}};',
+        'static SelectorEntry gSelector_45a408[10] = {};',
+        'static SelectorEntry gSelector_45a458[36] = {};',
+        f'uint32_t {sym("UINT_ARRAY_0045a578")}[2] = {{}};',
+        f'const SelectorEntry *{sym("D_0045A580")}[2] = {{}};',
+        f'char {sym("STR_0045A588")}[{0x45a5a4 - 0x45a588}] = {{}};',
+        f'char {sym("STR_0045A5A4")}[{0x45a5bc - 0x45a5a4}] = {{}};',
+        f'char {sym("STR_0045A5BC")}[{SELECTOR_END - 0x45a5bc}] = {{}};',
+        # menu-graphics
+        f'unsigned char {sym("D_004517F0")}[{PAUSE_BYTES}] = {{}};',
+        f'uint32_t {sym("DAT_00460258")}[{(0x460674 - 0x460258) // 4}] = {{}};',
+        f'uint32_t {sym("DAT_00460674")} = 0;',
+        f'uint32_t {sym("DAT_00460678")}[{(0x460688 - 0x460678) // 4}] = {{}};',
+        'static uint32_t gStaticPalette_460688[10] = {};',
+        'static uint32_t gStaticPalette_4606b0[10] = {};',
+        'static uint32_t gStaticPalette_4606d8[10] = {};',
+        f'uint32_t *{sym("PTR_UINT_00460700")}[3] = {{}};',
+        f'uint32_t {sym("DAT_0046070c")} = 0;',
+        # title-data
+        f'static char gTitleStrings[{0x45601c - TITLE_BASE}] = {{}};',
+        f'uint32_t {sym("DAT_0045601c_LevelMusicUnk")} = 0;',
+        f'uint32_t {sym("DAT_00456020_MusicOnUnk")}[{(0x456034 - 0x456020) // 4}] = {{}};',
+        f'uint32_t {sym("DAT_00456034")} = 0;',
+        f'TitleMenuEntry {sym("D_00456038")}[{(0x4560e0 - 0x456038) // 8}] = {{}};',
+        f'const char *{sym("D_004560E0")}[2] = {{}};',
+        f'uint32_t {sym("DAT_004561C8")}[11] = {{}};',
+        f'uint32_t {sym("DAT_004561f4")} = 0;',
+        f'uint32_t {sym("DAT_004561f8")} = 0;',
+        f'uint32_t {sym("DAT_004561fc")} = 0;',
+        f'uint32_t {sym("DAT_00456200")} = 0;',
+        f'uint32_t {sym("DAT_00456204")} = 0;',
+        # state-names
+        f'static char gStateNamesPool[{STATE_NAMES_END - STATE_NAMES_START}] = {{}};',
+        f'const char *{sym("stateNames_00457648")}[{STATE_COUNT}] = {{}};',
+        f'char {sym("stateTraceFormat_0045aad8")}[{STATE_TRACE_BYTES}] = {{}};',
+    ])
+
+    pass_labels = (
+        (0x45aba8, "gPasswordXorMask_0045aba8"), (0x45abac, "DAT_0045abac_LevelNumberList"),
+        (0x45abad, "FUN_0045ABAD"), (0x45abb8, "DAT_0045abb8_RemoteID"),
+        (0x45abcc, "DAT_0045abcc_HubTVIndex"), (0x45abd0, "DAT_0045abd0_RemoteID"),
+        (0x45abd8, "gPasswordCharacterSet_0045abd8"), (0x45abd8, "DAT_0045ABD8"),
+        (0x45abe8, "D_0045ABE8"), (0x45abfc, "D_0045ABFC"),
+        (0x45ac14, "D_0045AC14"), (0x45ac2c, "D_0045AC2C"),
+        (0x45ac44, "s_stream_value_now_2x_0045ac44"),
+        (0x45ac5c, "s_Error_numbits_d_too_small_for_v_0045ac5c"),
+        (0x45ac88, "s_Put_value_d_d_d_2x_addr_0045ac88"), (0x45acac, "DAT_0045ACAC"),
+    )
+    pass_specs = []
+    for i, (addr, raw_name) in enumerate(pass_labels):
+        end = next((next_addr for next_addr, _ in pass_labels[i + 1:] if next_addr > addr), PASSWORD_END)
+        rname = sym(raw_name)
+        out.append(f'char {rname}[{end - addr}] = {{}};')
+        pass_specs.append((rname, addr, end - addr))
+
+    out.append('} // extern "C"')
+    out.append('')
+
+    # Lookup tables and runtime loader implementation
+    out.extend([
+        'namespace {',
+        '',
+        'struct CallbackEntry { uint32_t va; ErasedFn fn; };',
+        'struct GlobalEntry { uint32_t va; void *ptr; };',
+        '',
+        f'const CallbackEntry kRetailCallbacks[{len(callbacks)}] = {{',
+    ])
+    for addr, name in callbacks:
+        out.append(f'    {{ {addr:#010x}u, reinterpret_cast<ErasedFn>(&{name}) }},')
+    out.extend([
+        '};',
+        '',
+        f'const GlobalEntry kRetailGlobals[{len(globals_by_address)}] = {{',
+    ])
+    for addr, name in globals_by_address:
+        out.append(f'    {{ {addr:#010x}u, &{name} }},')
+    out.extend([
+        '};',
+        '',
+        'bool gRetailTablesLoaded = false;',
+        '',
+        'bool lookup_callback(uint32_t va, ErasedFn &out_fn, const char *ctx) {',
+        '    if (va == 0) { out_fn = nullptr; return true; }',
+        '    const auto *begin = kRetailCallbacks;',
+        f'    const auto *end = kRetailCallbacks + {len(callbacks)};',
+        '    const auto *it = std::lower_bound(begin, end, va,',
+        '        [](const CallbackEntry &e, uint32_t key) { return e.va < key; });',
+        '    if (it == end || it->va != va) {',
+        '        std::fprintf(stderr, "retail table %s: unknown callback VA 0x%08x\\n", ctx, va);',
+        '        return false;',
+        '    }',
+        '    out_fn = it->fn;',
+        '    return true;',
+        '}',
+        '',
+        'bool lookup_global(uint32_t va, void *&out_ptr) {',
+        '    const auto *begin = kRetailGlobals;',
+        f'    const auto *end = kRetailGlobals + {len(globals_by_address)};',
+        '    const auto *it = std::lower_bound(begin, end, va,',
+        '        [](const GlobalEntry &e, uint32_t key) { return e.va < key; });',
+        '    if (it == end || it->va != va) {',
+        '        std::fprintf(stderr, "retail table script-globals: unknown global VA 0x%08x\\n", va);',
+        '        return false;',
+        '    }',
+        '    out_ptr = it->ptr;',
+        '    return true;',
+        '}',
+        '',
+        'constexpr long data_offset(uint32_t va) { return static_cast<long>(0x4f000u + va - 0x451000u); }',
+        'constexpr long text_offset(uint32_t va) { return static_cast<long>(0x400u + va - 0x401000u); }',
+        '',
+        'uint32_t read_le32(const uint8_t *p) {',
+        '    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |',
+        '           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);',
+        '}',
+        '',
+        'uint16_t read_le16(const uint8_t *p) {',
+        '    return static_cast<uint16_t>(p[0]) | static_cast<uint16_t>(static_cast<uint16_t>(p[1]) << 8);',
+        '}',
+        '',
+        'bool read_exe_span(std::FILE *file, long offset, void *dst, std::size_t size, const char *exe_path) {',
+        '    if (std::fseek(file, offset, SEEK_SET) != 0 || std::fread(dst, 1, size, file) != size) {',
+        '        std::fprintf(stderr, "%s: failed reading %zu bytes at offset 0x%lx\\n", exe_path, size,',
+        '                     static_cast<unsigned long>(offset));',
+        '        return false;',
+        '    }',
+        '    return true;',
+        '}',
+        '',
+        '} // namespace',
+        '',
+        'bool gex::retail_tables_loaded() { return gRetailTablesLoaded; }',
+        '',
+        'bool gex::load_retail_tables_from_exe_file(std::FILE *file, const char *exe_path) {',
+        '    if (!file || !exe_path) return false;',
+        '',
+        '    // 1. Raw contiguous .data spans (zero-initialized asm blocks).',
+    ])
+
+    for anchor, start, size in span_decls:
+        out.append(f'    if (!read_exe_span(file, data_offset({start:#010x}u), {anchor}, {size}u, exe_path)) return false;')
+
+    out.extend([
+        '',
+        '    // 2. script-native (86 entries at 0x458cd0)',
+        '    {',
+        '        std::array<uint8_t, 86 * 4> buf{};',
+        '        if (!read_exe_span(file, data_offset(0x458cd0u), buf.data(), buf.size(), exe_path)) return false;',
+        '        for (std::size_t i = 0; i < 86; ++i) {',
+        '            ErasedFn fn = nullptr;',
+        '            if (!lookup_callback(read_le32(buf.data() + i * 4), fn, "script-native") || !fn) return false;',
+        f'            {sym("gScriptNativeFunctionTable_00458cd0")}[i] = reinterpret_cast<gex::ScriptNative>(fn);',
+        '        }',
+        '    }',
+        '',
+        '    // 3. script-events (27 entries at 0x45f00c)',
+        '    {',
+        '        std::array<uint8_t, 27 * 4> buf{};',
+        '        if (!read_exe_span(file, data_offset(0x45f00cu), buf.data(), buf.size(), exe_path)) return false;',
+        '        for (std::size_t i = 0; i < 27; ++i) {',
+        '            ErasedFn fn = nullptr;',
+        '            if (!lookup_callback(read_le32(buf.data() + i * 4), fn, "script-events")) return false;',
+        f'            {sym("gEventHandlersByNumber_0045f00c")}[i] = reinterpret_cast<void *>(fn);',
+        '        }',
+        '    }',
+        '',
+        '    // 4. script-globals (89 entries at 0x45b808)',
+        '    {',
+        '        std::array<uint8_t, 89 * 4> buf{};',
+        '        if (!read_exe_span(file, data_offset(0x45b808u), buf.data(), buf.size(), exe_path)) return false;',
+        '        for (std::size_t i = 0; i < 89; ++i) {',
+        '            void *ptr = nullptr;',
+        '            if (!lookup_global(read_le32(buf.data() + i * 4), ptr)) return false;',
+        f'            {sym("D_0045B808")}[i] = ptr;',
+        '        }',
+        '    }',
+        '',
+        '    // 5. script-routines (4 tables x 4 entries at 0x458c90)',
+        '    {',
+        '        std::array<uint8_t, 16 * 4> buf{};',
+        '        if (!read_exe_span(file, data_offset(0x458c90u), buf.data(), buf.size(), exe_path)) return false;',
+        f'        void **tables[4] = {{ {sym("DAT_00458C90")}, {sym("DAT_00458CA0")}, {sym("DAT_00458CB0")}, {sym("PTR_CLD_CheckCollisionNormal_00458cc0")} }};',
+        '        for (std::size_t t = 0; t < 4; ++t) {',
+        '            for (std::size_t i = 0; i < 4; ++i) {',
+        '                ErasedFn fn = nullptr;',
+        '                if (!lookup_callback(read_le32(buf.data() + (t * 4 + i) * 4), fn, "script-routines")) return false;',
+        '                tables[t][i] = reinterpret_cast<void *>(fn);',
+        '            }',
+        '        }',
+        '    }',
+        '',
+        f'    // 6. objects ({RECORDS} records at 0x45ca38)',
+        '    {',
+        f'        std::vector<uint8_t> buf({RECORDS} * 24u);',
+        '        if (!read_exe_span(file, data_offset(0x45ca38u), buf.data(), buf.size(), exe_path)) return false;',
+        f'        for (std::size_t i = 0; i < {RECORDS}; ++i) {{',
+        '            const uint8_t *row = buf.data() + i * 24u;',
+        '            ErasedFn f0 = nullptr, f1 = nullptr, f2 = nullptr, f3 = nullptr;',
+        '            if (!lookup_callback(read_le32(row + 0), f0, "objects") ||',
+        '                !lookup_callback(read_le32(row + 4), f1, "objects") ||',
+        '                !lookup_callback(read_le32(row + 8), f2, "objects") ||',
+        '                !lookup_callback(read_le32(row + 12), f3, "objects")) return false;',
+        f'            {sym("FUN_0045CA38")}[i] = {{ reinterpret_cast<void *>(f0), reinterpret_cast<void *>(f1),',
+        '                reinterpret_cast<void *>(f2), reinterpret_cast<void *>(f3),',
+        '                read_le32(row + 16), read_le32(row + 20) };',
+        '        }',
+        '    }',
+        '',
+        f'    // 7. tiles ({TILE_COUNT} records at 0x45b9a0)',
+        '    {',
+        f'        std::vector<uint8_t> buf({TILE_COUNT} * 32u);',
+        '        if (!read_exe_span(file, data_offset(0x45b9a0u), buf.data(), buf.size(), exe_path)) return false;',
+        f'        for (std::size_t i = 0; i < {TILE_COUNT}; ++i) {{',
+        '            const uint8_t *row = buf.data() + i * 32u;',
+        f'            auto &attr = {sym("gex_tile_attributes_0045b9a0")}[i];',
+        '            attr.flags = read_le32(row + 0);',
+        '            attr.word1 = read_le32(row + 4);',
+        '            for (std::size_t c = 0; c < 6; ++c) {',
+        '                ErasedFn fn = nullptr;',
+        '                if (!lookup_callback(read_le32(row + (c + 2) * 4), fn, "tiles")) return false;',
+        '                attr.handlers[c] = reinterpret_cast<gex::TileHandler>(fn);',
+        '            }',
+        f'            {sym("D_0045B9A0")}[i * 8 + 0] = attr.flags;',
+        f'            {sym("D_0045B9A0")}[i * 8 + 1] = attr.word1;',
+        '        }',
+        '    }',
+        '',
+        f'    // 8. player-dispatch (2 x {STATE_COUNT} entries at 0x457378)',
+        '    {',
+        f'        std::array<uint8_t, 2 * {STATE_COUNT} * 4> buf{{}};',
+        '        if (!read_exe_span(file, data_offset(0x457378u), buf.data(), buf.size(), exe_path)) return false;',
+        f'        for (std::size_t i = 0; i < {STATE_COUNT}; ++i) {{',
+        '            ErasedFn f0 = nullptr, f1 = nullptr;',
+        '            if (!lookup_callback(read_le32(buf.data() + i * 4), f0, "player-dispatch") ||',
+        f'                !lookup_callback(read_le32(buf.data() + ({STATE_COUNT} + i) * 4), f1, "player-dispatch")) return false;',
+        f'            {sym("DAT_00457378")}[i] = reinterpret_cast<StateFunc>(f0);',
+        f'            {sym("DAT_004574E0")}[i] = reinterpret_cast<StateFunc>(f1);',
+        '        }',
+        '    }',
+        '',
+        '    // 9. object-palettes (0x45b154..0x45b268)',
+        '    {',
+        '        std::array<uint8_t, 0x45b268u - 0x45b154u> buf{};',
+        '        if (!read_exe_span(file, data_offset(0x45b154u), buf.data(), buf.size(), exe_path)) return false;',
+        '        std::memcpy(gAnimatedObjectPaletteData, buf.data() + 4, 0xb8u);',
+        '        std::memcpy(gObject94OverlayPaletteAStorage.header, buf.data() + 0xc4, 4u);',
+        '        std::memcpy(gObject94OverlayPaletteAStorage.colors, buf.data() + 0xc8, 32u);',
+        '        std::memcpy(gObject94OverlayPaletteBStorage.header, buf.data() + 0xec, 4u);',
+        '        std::memcpy(gObject94OverlayPaletteBStorage.colors, buf.data() + 0xf0, 32u);',
+        '    }',
+        '',
+        '    // 10. collision-effects (.text selectors + .data palettes)',
+        '    {',
+        f'        if (!read_exe_span(file, text_offset(0x417284u), {sym("gPickupContactSelector")}, 178u, exe_path) ||',
+        f'            !read_exe_span(file, text_offset(0x41735cu), {sym("gPickupPowerSelector")}, 177u, exe_path) ||',
+        f'            !read_exe_span(file, text_offset(0x41742cu), {sym("gPickupCompletionSelector")}, 177u, exe_path) ||',
+        f'            !read_exe_span(file, data_offset(0x456888u), {sym("DAT_00456888")}, sizeof({sym("DAT_00456888")}), exe_path) ||',
+        f'            !read_exe_span(file, data_offset(0x456998u), {sym("DAT_00456998")}, sizeof({sym("DAT_00456998")}), exe_path)) return false;',
+        '        std::array<uint8_t, 16> ptrs{};',
+        '        if (!read_exe_span(file, data_offset(0x456ac8u), ptrs.data(), ptrs.size(), exe_path)) return false;',
+        '        for (std::size_t i = 0; i < 4; ++i) {',
+        '            const uint32_t addr = read_le32(ptrs.data() + i * 4);',
+        '            if (addr < 0x456998u || addr >= 0x456ac8u || (addr & 3u) != 0) return false;',
+        f'            {sym("PTRDAT_00456ac8")}[i] = {sym("DAT_00456998")} + (addr - 0x456998u);',
+        '        }',
+        '        std::array<uint8_t, 8> tail{};',
+        '        if (!read_exe_span(file, data_offset(0x457ee0u), tail.data(), tail.size(), exe_path)) return false;',
+        f'        {sym("DAT_00457ee0")}[0] = read_le32(tail.data() + 0);',
+        f'        {sym("DAT_00457ee0")}[1] = read_le32(tail.data() + 4);',
+        '    }',
+        '',
+        '    // 11. voice-situations (0x4598b8..0x45a10c)',
+        '    {',
+        f'        std::array<uint8_t, {VOICE_POINTERS - VOICE_CLIPS}> clips_raw{{}};',
+        f'        std::array<uint8_t, {VOICE_END - VOICE_POINTERS}> ptrs_raw{{}};',
+        f'        if (!read_exe_span(file, data_offset({VOICE_CLIPS:#010x}u), clips_raw.data(), clips_raw.size(), exe_path) ||',
+        f'            !read_exe_span(file, data_offset({VOICE_POINTERS:#010x}u), ptrs_raw.data(), ptrs_raw.size(), exe_path)) return false;',
+        f'        for (std::size_t i = 0; i < {(VOICE_POINTERS - VOICE_CLIPS) // 2}; ++i)',
+        '            gVoiceClipsData[i] = read_le16(clips_raw.data() + i * 2);',
+        f'        for (std::size_t i = 0; i < {(VOICE_END - VOICE_POINTERS) // 4}; ++i) {{',
+        '            const uint32_t addr = read_le32(ptrs_raw.data() + i * 4);',
+        '            if (addr == 0) {',
+        f'                {sym("D_00459F30")}[i] = nullptr;',
+        '            } else {',
+        f'                if (addr < {VOICE_CLIPS:#010x}u || addr >= {VOICE_POINTERS:#010x}u || ((addr - {VOICE_CLIPS:#010x}u) & 1u) != 0) return false;',
+        f'                {sym("D_00459F30")}[i] = gVoiceClipsData + (addr - {VOICE_CLIPS:#010x}u) / 2u;',
+        '            }',
+        '        }',
+        '    }',
+        '',
+        '    // 12. level-selector (0x45a1d4..0x45a5c4)',
+        '    {',
+        f'        std::array<uint8_t, {SELECTOR_END - SELECTOR_BASE}> buf{{}};',
+        f'        if (!read_exe_span(file, data_offset({SELECTOR_BASE:#010x}u), buf.data(), buf.size(), exe_path)) return false;',
+        f'        constexpr std::size_t kStrEnd = {0x45a408 - SELECTOR_BASE}u;',
+        '        std::memcpy(gSelectorStrings, buf.data(), kStrEnd);',
+        '        auto fill_sel = [&](uint32_t table_va, SelectorEntry *dst, std::size_t count) -> bool {',
+        '            for (std::size_t i = 0; i < count; ++i) {',
+        f'                const uint8_t *e = buf.data() + (table_va - {SELECTOR_BASE:#010x}u) + i * 8u;',
+        '                const uint32_t name_va = read_le32(e + 0);',
+        '                const uint32_t level = read_le32(e + 4);',
+        '                if (i + 1 == count) {',
+        '                    if (name_va != 0 || level != 0) return false;',
+        '                    dst[i] = { nullptr, 0u };',
+        '                } else {',
+        f'                    if (name_va < {SELECTOR_BASE:#010x}u || name_va - {SELECTOR_BASE:#010x}u >= kStrEnd) return false;',
+        f'                    dst[i] = {{ gSelectorStrings + (name_va - {SELECTOR_BASE:#010x}u), level }};',
+        '                }',
+        '            }',
+        '            return true;',
+        '        };',
+        '        if (!fill_sel(0x45a408u, gSelector_45a408, 10) || !fill_sel(0x45a458u, gSelector_45a458, 36)) return false;',
+        f'        {sym("UINT_ARRAY_0045a578")}[0] = read_le32(buf.data() + (0x45a578u - {SELECTOR_BASE:#010x}u));',
+        f'        {sym("UINT_ARRAY_0045a578")}[1] = read_le32(buf.data() + (0x45a57cu - {SELECTOR_BASE:#010x}u));',
+        '        for (std::size_t i = 0; i < 2; ++i) {',
+        f'            const uint32_t root = read_le32(buf.data() + (0x45a580u - {SELECTOR_BASE:#010x}u) + i * 4u);',
+        f'            if (root == 0x45a408u) {sym("D_0045A580")}[i] = gSelector_45a408;',
+        f'            else if (root == 0x45a458u) {sym("D_0045A580")}[i] = gSelector_45a458;',
+        '            else return false;',
+        '        }',
+        f'        std::memcpy({sym("STR_0045A588")}, buf.data() + (0x45a588u - {SELECTOR_BASE:#010x}u), sizeof({sym("STR_0045A588")}));',
+        f'        std::memcpy({sym("STR_0045A5A4")}, buf.data() + (0x45a5a4u - {SELECTOR_BASE:#010x}u), sizeof({sym("STR_0045A5A4")}));',
+        f'        std::memcpy({sym("STR_0045A5BC")}, buf.data() + (0x45a5bcu - {SELECTOR_BASE:#010x}u), sizeof({sym("STR_0045A5BC")}));',
+        '    }',
+        '',
+        '    // 13. menu-graphics (0x4517f0..0x45350c, 0x460258..0x460710)',
+        '    {',
+        f'        if (!read_exe_span(file, data_offset(0x4517f0u), {sym("D_004517F0")}, {PAUSE_BYTES}u, exe_path)) return false;',
+        f'        std::array<uint8_t, {STATIC_END - STATIC_START}> buf{{}};',
+        f'        if (!read_exe_span(file, data_offset({STATIC_START:#010x}u), buf.data(), buf.size(), exe_path)) return false;',
+        '        auto read_words = [&](uint32_t va, uint32_t *dst, std::size_t count) {',
+        f'            const uint8_t *p = buf.data() + (va - {STATIC_START:#010x}u);',
+        '            for (std::size_t i = 0; i < count; ++i) dst[i] = read_le32(p + i * 4u);',
+        '        };',
+        f'        read_words(0x460258u, {sym("DAT_00460258")}, {(0x460674 - 0x460258) // 4}u);',
+        f'        read_words(0x460674u, &{sym("DAT_00460674")}, 1u);',
+        f'        read_words(0x460678u, {sym("DAT_00460678")}, {(0x460688 - 0x460678) // 4}u);',
+        '        read_words(0x460688u, gStaticPalette_460688, 10u);',
+        '        read_words(0x4606b0u, gStaticPalette_4606b0, 10u);',
+        '        read_words(0x4606d8u, gStaticPalette_4606d8, 10u);',
+        '        for (std::size_t i = 0; i < 3; ++i) {',
+        f'            const uint32_t v = read_le32(buf.data() + (0x460700u - {STATIC_START:#010x}u) + i * 4u);',
+        f'            if (v == 0x460688u) {sym("PTR_UINT_00460700")}[i] = gStaticPalette_460688;',
+        f'            else if (v == 0x4606b0u) {sym("PTR_UINT_00460700")}[i] = gStaticPalette_4606b0;',
+        f'            else if (v == 0x4606d8u) {sym("PTR_UINT_00460700")}[i] = gStaticPalette_4606d8;',
+        '            else return false;',
+        '        }',
+        f'        read_words(0x46070cu, &{sym("DAT_0046070c")}, 1u);',
+        '    }',
+        '',
+        '    // 14. title-data (0x455f64..0x4560e8, 0x4561c8..0x456208, 0x45aba8..0x45acc0)',
+        '    {',
+        f'        std::array<uint8_t, {TITLE_END - TITLE_BASE}> tbuf{{}};',
+        f'        if (!read_exe_span(file, data_offset({TITLE_BASE:#010x}u), tbuf.data(), tbuf.size(), exe_path)) return false;',
+        f'        constexpr std::size_t kTitleStrEnd = {0x45601c - TITLE_BASE}u;',
+        '        std::memcpy(gTitleStrings, tbuf.data(), kTitleStrEnd);',
+        f'        {sym("DAT_0045601c_LevelMusicUnk")} = read_le32(tbuf.data() + kTitleStrEnd);',
+        f'        for (std::size_t i = 0; i < {(0x456034 - 0x456020) // 4}; ++i)',
+        f'            {sym("DAT_00456020_MusicOnUnk")}[i] = read_le32(tbuf.data() + (0x456020u - {TITLE_BASE:#010x}u) + i * 4u);',
+        f'        {sym("DAT_00456034")} = read_le32(tbuf.data() + (0x456034u - {TITLE_BASE:#010x}u));',
+        '        auto title_ptr = [&](uint32_t va, const char *&out_p) -> bool {',
+        '            if (va == 0) { out_p = nullptr; return true; }',
+        f'            if (va < {TITLE_BASE:#010x}u || va >= 0x456034u) return false;',
+        f'            out_p = gTitleStrings + (va - {TITLE_BASE:#010x}u);',
+        '            return true;',
+        '        };',
+        f'        for (std::size_t i = 0; i < {(0x4560e0 - 0x456038) // 8}; ++i) {{',
+        f'            const uint8_t *e = tbuf.data() + (0x456038u - {TITLE_BASE:#010x}u) + i * 8u;',
+        '            const char *p = nullptr;',
+        '            if (!title_ptr(read_le32(e + 0), p)) return false;',
+        f'            {sym("D_00456038")}[i] = {{ p, read_le32(e + 4) }};',
+        '        }',
+        f'        if (!title_ptr(read_le32(tbuf.data() + (0x4560e0u - {TITLE_BASE:#010x}u)), {sym("D_004560E0")}[0]) ||',
+        f'            !title_ptr(read_le32(tbuf.data() + (0x4560e4u - {TITLE_BASE:#010x}u)), {sym("D_004560E0")}[1])) return false;',
+        f'        std::array<uint8_t, {TITLE_COLORS * 4}> cbuf{{}};',
+        '        if (!read_exe_span(file, data_offset(0x4561c8u), cbuf.data(), cbuf.size(), exe_path)) return false;',
+        f'        for (std::size_t i = 0; i < 11; ++i) {sym("DAT_004561C8")}[i] = read_le32(cbuf.data() + i * 4u);',
+        f'        {sym("DAT_004561f4")} = read_le32(cbuf.data() + 11 * 4u);',
+        f'        {sym("DAT_004561f8")} = read_le32(cbuf.data() + 12 * 4u);',
+        f'        {sym("DAT_004561fc")} = read_le32(cbuf.data() + 13 * 4u);',
+        f'        {sym("DAT_00456200")} = read_le32(cbuf.data() + 14 * 4u);',
+        f'        {sym("DAT_00456204")} = read_le32(cbuf.data() + 15 * 4u);',
+    ])
+    for rname, addr, sz in pass_specs:
+        out.append(f'        if (!read_exe_span(file, data_offset({addr:#010x}u), {rname}, {sz}u, exe_path)) return false;')
+    out.extend([
+        '    }',
+        '',
+        '    // 15. state-names (0x4563b0..0x456888, 0x457648..0x4577b0, 0x45aad8..0x45aaec)',
+        '    {',
+        f'        if (!read_exe_span(file, data_offset({STATE_NAMES_START:#010x}u), gStateNamesPool, sizeof(gStateNamesPool), exe_path) ||',
+        f'            !read_exe_span(file, data_offset(0x45aad8u), {sym("stateTraceFormat_0045aad8")}, {STATE_TRACE_BYTES}u, exe_path)) return false;',
+        f'        std::array<uint8_t, {STATE_COUNT * 4}> pbuf{{}};',
+        '        if (!read_exe_span(file, data_offset(0x457648u), pbuf.data(), pbuf.size(), exe_path)) return false;',
+        f'        for (std::size_t i = 0; i < {STATE_COUNT}; ++i) {{',
+        '            const uint32_t addr = read_le32(pbuf.data() + i * 4u);',
+        f'            if (addr < {STATE_NAMES_START:#010x}u || addr >= {STATE_NAMES_END:#010x}u) return false;',
+        f'            {sym("stateNames_00457648")}[i] = gStateNamesPool + (addr - {STATE_NAMES_START:#010x}u);',
+        '        }',
+        '    }',
+        '',
+        '    gRetailTablesLoaded = true;',
+        '    return true;',
+        '}',
+        '',
+    ])
+    return "\n".join(out)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("table", type=Path)
+    parser.add_argument("table", type=Path, nargs="?")
     parser.add_argument("source_root", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--runtime-loader", action="store_true",
+                        help="Generate zero-initialized runtime table storage and GEX.exe loader (no retail .bin required)")
     parser.add_argument("--kind", choices=("objects", "tiles", "player-data", "player-dispatch", "corner-motion",
         "voice-situations", "level-selector", "menu-graphics", "title-data", "player-effects", "hub-tv",
         "state-names", "results-ui", "encounter-motion", "script-routines", "player-motion", "object-runtime",
         "collision-effects", "object-effects", "object-palettes",
-        *SCRIPT_SECTIONS), required=True)
+        *SCRIPT_SECTIONS))
     args = parser.parse_args()
     try:
         inventory = args.source_root / "functions.tsv"
         if not inventory.is_file():
             inventory = args.source_root / "tools" / "functions.tsv"
-        code = generate(args.table.read_bytes(), inventory,
-            args.source_root, args.kind)
+        if args.runtime_loader:
+            code = generate_runtime_loader(inventory, args.source_root)
+        else:
+            if not args.kind or not args.table:
+                parser.error("--kind and table path are required unless --runtime-loader is specified")
+            code = generate(args.table.read_bytes(), inventory,
+                args.source_root, args.kind)
         if not args.output.is_file() or args.output.read_text(encoding="ascii") != code:
             args.output.write_text(code, encoding="ascii")
     except (OSError, ValueError) as error:

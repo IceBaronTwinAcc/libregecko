@@ -1,6 +1,7 @@
 #include "gex/platform/video.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/settings.h"
+#include "gex/platform/pixel_scaler.h"
 #ifdef __ANDROID__
 #include "../android/touch_input.h"
 #endif
@@ -13,6 +14,7 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 extern "C" int gCelDrawInHalfStep;
@@ -64,12 +66,12 @@ unsigned virtual_key(SDL_Keycode symbol) {
 
 class SdlWindow final : public gex::VideoWindow {
   public:
-    static constexpr int windowed_scale = 3;
-
     ~SdlWindow() override {
 #ifdef __ANDROID__
         gex::android::shutdown_input();
 #endif
+        if (sharp_target)
+            SDL_DestroyTexture(sharp_target);
         if (rgb_texture)
             SDL_DestroyTexture(rgb_texture);
         if (texture)
@@ -88,7 +90,15 @@ class SdlWindow final : public gex::VideoWindow {
         const GexSettings *settings = gex_settings_get();
         output_mode = settings ? settings->output_mode : GEX_OUTPUT_FULLSCREEN_WINDOW;
         scaling_filter = settings ? settings->scaling_filter : GEX_SCALING_NEAREST;
+        upscale_filter = settings ? settings->upscale_filter : GEX_UPSCALE_NONE;
+        image_fit = settings ? settings->image_fit : GEX_IMAGE_FIT_FIT;
         vsync = settings ? (settings->vsync ? 1 : 0) : 1;
+        deband = settings ? (settings->deband ? 1 : 0) : 0;
+        windowed_scale = settings ? settings->windowed_scale : 3;
+        if (windowed_scale < 1)
+            windowed_scale = 1;
+        else if (windowed_scale > 16)
+            windowed_scale = 16;
         const int aspect_ratio = settings ? settings->aspect_ratio : GEX_ASPECT_DISPLAY;
 
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scaling_filter == GEX_SCALING_BILINEAR ? "1" : "0");
@@ -105,14 +115,14 @@ class SdlWindow final : public gex::VideoWindow {
         SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
         SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
         window_flags = SDL_WINDOW_FULLSCREEN;
-        window = SDL_CreateWindow("GEX", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 0, 0, window_flags);
+        window = SDL_CreateWindow("Gex", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 0, 0, window_flags);
         if (!window) {
             std::fprintf(stderr, "GEX SDL2 window creation failed: %s\n", SDL_GetError());
             return false;
         }
         fullscreen = true;
 #elif defined(__EMSCRIPTEN__)
-        window = SDL_CreateWindow("GEX", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+        window = SDL_CreateWindow("Gex", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                   init_logical_w * 2, height * 2, window_flags);
         if (!window) {
             std::fprintf(stderr, "GEX SDL2 window creation failed: %s\n", SDL_GetError());
@@ -123,7 +133,7 @@ class SdlWindow final : public gex::VideoWindow {
         if (output_mode == GEX_OUTPUT_FULLSCREEN_WINDOW)
             window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 
-        window = SDL_CreateWindow("GEX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        window = SDL_CreateWindow("Gex", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                   init_logical_w * windowed_scale, height * windowed_scale, window_flags);
         if (!window) {
             std::fprintf(stderr, "GEX SDL2 window creation failed: %s\n", SDL_GetError());
@@ -146,6 +156,10 @@ class SdlWindow final : public gex::VideoWindow {
             std::fprintf(stderr, "GEX SDL2 renderer creation failed: %s\n", SDL_GetError());
             return false;
         }
+
+        SDL_RendererInfo rinfo{};
+        if (SDL_GetRendererInfo(renderer, &rinfo) == 0)
+            supports_render_target = (rinfo.flags & SDL_RENDERER_TARGETTEXTURE) != 0;
 
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         if (!sync_viewport())
@@ -209,9 +223,9 @@ class SdlWindow final : public gex::VideoWindow {
                     break;
                 case SDL_WINDOWEVENT_RESIZED:
                 case SDL_WINDOWEVENT_SIZE_CHANGED: {
-                    const int prev_width = texture_width;
+                    const int prev_width = logical_width;
                     sync_viewport();
-                    if (has_frame && texture_width == prev_width)
+                    if (has_frame && logical_width == prev_width)
                         paint();
                     break;
                 }
@@ -256,18 +270,14 @@ class SdlWindow final : public gex::VideoWindow {
         const int frameWidth = frame.width > 0 ? frame.width : width;
         if (!ensure_texture(frameWidth))
             return false;
-        if (presenting_rgb) {
-            presenting_rgb = false;
-            SDL_RenderSetLogicalSize(renderer, texture_width, height);
-        }
+        presenting_rgb = false;
         for (int y = 0; y < height; ++y) {
             std::uint32_t *dst = pixels.data() + y * frameWidth;
             const std::uint16_t *src = frame.pixels + y * frame.pitch;
             for (int x = 0; x < frameWidth; ++x)
                 dst[x] = 0xff000000u | gex::frame_rgb(src[x]);
         }
-        if (SDL_UpdateTexture(texture, nullptr, pixels.data(), frameWidth * static_cast<int>(sizeof(std::uint32_t))) !=
-            0)
+        if (!upload_game_pixels())
             return false;
         has_frame = true;
         paint();
@@ -285,20 +295,89 @@ class SdlWindow final : public gex::VideoWindow {
     bool present_rgb(gex::RgbFrameView frame) override {
         if (!window || !renderer || !frame.pixels || frame.width <= 0 || frame.height <= 0 || frame.pitch_bytes <= 0)
             return false;
-        if (!ensure_rgb_texture(frame.width, frame.height))
+        const bool do_deband = frame.apply_upscale && (deband != 0);
+        const bool do_upscale = frame.apply_upscale && upscale_filter != GEX_UPSCALE_NONE;
+        const int tex_w = do_upscale ? frame.width * 2 : frame.width;
+        const int tex_h = do_upscale ? frame.height * 2 : frame.height;
+        if (!ensure_rgb_texture(tex_w, tex_h))
             return false;
-        if (!presenting_rgb) {
-            presenting_rgb = true;
-            SDL_RenderSetLogicalSize(renderer, rgb_width, rgb_height);
+        rgb_logical_width = frame.width;
+        rgb_logical_height = frame.height;
+        presenting_rgb = true;
+        if (do_deband || do_upscale) {
+            const std::uint32_t *src_ptr = frame.pixels;
+            const int expected_pitch = frame.width * static_cast<int>(sizeof(std::uint32_t));
+            if (frame.pitch_bytes != expected_pitch) {
+                rgb_scratch.resize(static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height));
+                const auto *base = reinterpret_cast<const std::uint8_t *>(frame.pixels);
+                for (int y = 0; y < frame.height; ++y) {
+                    std::memcpy(rgb_scratch.data() + static_cast<size_t>(y) * static_cast<size_t>(frame.width),
+                                base + static_cast<size_t>(y) * static_cast<size_t>(frame.pitch_bytes),
+                                static_cast<size_t>(expected_pitch));
+                }
+                src_ptr = rgb_scratch.data();
+            }
+            if (do_deband) {
+                deband_pixels.resize(static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height));
+                gex::deband_frame(src_ptr, frame.width, frame.height, deband_pixels.data());
+                src_ptr = deband_pixels.data();
+            }
+            if (do_upscale) {
+                upscaled_pixels.resize(static_cast<size_t>(tex_w) * static_cast<size_t>(tex_h));
+                gex::upscale_2x(upscale_filter, src_ptr, frame.width, frame.height, upscaled_pixels.data());
+                src_ptr = upscaled_pixels.data();
+            }
+            if (SDL_UpdateTexture(rgb_texture, nullptr, src_ptr,
+                                  tex_w * static_cast<int>(sizeof(std::uint32_t))) != 0)
+                return false;
+        } else {
+            if (SDL_UpdateTexture(rgb_texture, nullptr, frame.pixels, frame.pitch_bytes) != 0)
+                return false;
         }
-        if (SDL_UpdateTexture(rgb_texture, nullptr, frame.pixels, frame.pitch_bytes) != 0)
-            return false;
         has_frame = true;
         paint();
         return true;
     }
 
   private:
+    bool upload_game_pixels() {
+        if (!texture || logical_width <= 0)
+            return false;
+        const std::uint32_t *src_ptr = pixels.data();
+        if (deband != 0) {
+            deband_pixels.resize(static_cast<size_t>(logical_width) * static_cast<size_t>(height));
+            gex::deband_frame(src_ptr, logical_width, height, deband_pixels.data());
+            src_ptr = deband_pixels.data();
+        }
+        if (upscale_filter != GEX_UPSCALE_NONE) {
+            upscaled_pixels.resize(static_cast<size_t>(logical_width * 2) * static_cast<size_t>(height * 2));
+            gex::upscale_2x(upscale_filter, src_ptr, logical_width, height, upscaled_pixels.data());
+            return SDL_UpdateTexture(texture, nullptr, upscaled_pixels.data(),
+                                     logical_width * 2 * static_cast<int>(sizeof(std::uint32_t))) == 0;
+        }
+        return SDL_UpdateTexture(texture, nullptr, src_ptr,
+                                 logical_width * static_cast<int>(sizeof(std::uint32_t))) == 0;
+    }
+
+    bool ensure_sharp_target(int targetWidth, int targetHeight) {
+        if (sharp_target && sharp_width == targetWidth && sharp_height == targetHeight)
+            return true;
+        if (sharp_target) {
+            SDL_DestroyTexture(sharp_target);
+            sharp_target = nullptr;
+        }
+        sharp_target =
+            SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, targetWidth, targetHeight);
+        if (!sharp_target)
+            return false;
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+        SDL_SetTextureScaleMode(sharp_target, SDL_ScaleModeLinear);
+#endif
+        sharp_width = targetWidth;
+        sharp_height = targetHeight;
+        return true;
+    }
+
     bool ensure_rgb_texture(int targetWidth, int targetHeight) {
         if (rgb_texture && rgb_width == targetWidth && rgb_height == targetHeight)
             return true;
@@ -318,18 +397,20 @@ class SdlWindow final : public gex::VideoWindow {
 #endif
         rgb_width = targetWidth;
         rgb_height = targetHeight;
-        if (presenting_rgb)
-            SDL_RenderSetLogicalSize(renderer, rgb_width, rgb_height);
         return true;
     }
-    bool ensure_texture(int targetWidth) {
-        if (texture && texture_width == targetWidth)
+
+    bool ensure_texture(int targetLogicalWidth) {
+        const int scale = (upscale_filter != GEX_UPSCALE_NONE) ? 2 : 1;
+        const int texW = targetLogicalWidth * scale;
+        const int texH = height * scale;
+        if (texture && logical_width == targetLogicalWidth && texture_width == texW && texture_height == texH)
             return true;
         if (texture) {
             SDL_DestroyTexture(texture);
             texture = nullptr;
         }
-        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, targetWidth, height);
+        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, texW, texH);
         if (!texture) {
             std::fprintf(stderr, "GEX SDL2 texture creation failed: %s\n", SDL_GetError());
             return false;
@@ -338,9 +419,12 @@ class SdlWindow final : public gex::VideoWindow {
         SDL_SetTextureScaleMode(texture,
                                 scaling_filter == GEX_SCALING_BILINEAR ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
 #endif
-        texture_width = targetWidth;
-        pixels.assign(static_cast<size_t>(targetWidth) * height, 0xff000000u);
-        SDL_RenderSetLogicalSize(renderer, targetWidth, height);
+        if (logical_width != targetLogicalWidth) {
+            logical_width = targetLogicalWidth;
+            pixels.assign(static_cast<size_t>(targetLogicalWidth) * height, 0xff000000u);
+        }
+        texture_width = texW;
+        texture_height = texH;
         return true;
     }
 
@@ -352,10 +436,6 @@ class SdlWindow final : public gex::VideoWindow {
         gex_renderer_set_viewport_width(targetWidth);
         if (!ensure_texture(targetWidth))
             return false;
-        if (presenting_rgb && rgb_width > 0 && rgb_height > 0)
-            SDL_RenderSetLogicalSize(renderer, rgb_width, rgb_height);
-        else if (renderer && texture_width > 0)
-            SDL_RenderSetLogicalSize(renderer, texture_width, height);
         return true;
     }
 
@@ -391,14 +471,14 @@ class SdlWindow final : public gex::VideoWindow {
         if (SDL_SetWindowFullscreen(window, fs_flag) != 0 && fs_flag == SDL_WINDOW_FULLSCREEN)
             SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
         if (!fullscreen) {
-            const int win_w = (texture_width > 0 ? texture_width : width) * windowed_scale;
+            const int win_w = (logical_width > 0 ? logical_width : width) * windowed_scale;
             SDL_SetWindowSize(window, win_w, height * windowed_scale);
             SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         }
         SDL_ShowCursor(fullscreen ? SDL_DISABLE : SDL_ENABLE);
-        const int prev_width = texture_width;
+        const int prev_width = logical_width;
         sync_viewport();
-        if (has_frame && texture_width == prev_width)
+        if (has_frame && logical_width == prev_width)
             paint();
 #endif
     }
@@ -444,7 +524,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void set_scaling_filter(int filter) override {
-        if (filter < GEX_SCALING_NEAREST || filter > GEX_SCALING_BILINEAR)
+        if (filter < GEX_SCALING_NEAREST || filter > GEX_SCALING_SHARP_BILINEAR)
             filter = GEX_SCALING_NEAREST;
         scaling_filter = filter;
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scaling_filter == GEX_SCALING_BILINEAR ? "1" : "0");
@@ -460,6 +540,39 @@ class SdlWindow final : public gex::VideoWindow {
             paint();
     }
 
+    void set_upscale_filter(int filter) override {
+        if (filter < GEX_UPSCALE_NONE || filter > GEX_UPSCALE_2XSAI)
+            filter = GEX_UPSCALE_NONE;
+        if (upscale_filter == filter)
+            return;
+        upscale_filter = filter;
+        if (renderer && logical_width > 0 && ensure_texture(logical_width) && has_frame && !presenting_rgb) {
+            if (upload_game_pixels())
+                paint();
+        }
+    }
+
+    void set_deband(int enabled) override {
+        const int next = enabled ? 1 : 0;
+        if (deband == next)
+            return;
+        deband = next;
+        if (renderer && logical_width > 0 && has_frame && !presenting_rgb) {
+            if (upload_game_pixels())
+                paint();
+        }
+    }
+
+    void set_image_fit(int fit) override {
+        if (fit < GEX_IMAGE_FIT_FIT || fit > GEX_IMAGE_FIT_INTEGER)
+            fit = GEX_IMAGE_FIT_FIT;
+        if (image_fit == fit)
+            return;
+        image_fit = fit;
+        if (has_frame)
+            paint();
+    }
+
     void set_vsync(int enabled) override {
         const int next = enabled ? 1 : 0;
         if (vsync == next)
@@ -471,6 +584,30 @@ class SdlWindow final : public gex::VideoWindow {
 #endif
     }
 
+    void set_windowed_scale(int scale) override {
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+        (void)scale;
+        return;
+#else
+        if (scale < 1)
+            scale = 1;
+        if (scale > 16)
+            scale = 16;
+        if (windowed_scale == scale)
+            return;
+        windowed_scale = scale;
+        if (window && !fullscreen) {
+            const int base_w = logical_width > 0 ? logical_width : width;
+            SDL_SetWindowSize(window, base_w * windowed_scale, height * windowed_scale);
+            SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+            const int prev_width = logical_width;
+            sync_viewport();
+            if (has_frame && logical_width == prev_width)
+                paint();
+        }
+#endif
+    }
+
     void toggle_fullscreen() {
         const int next_mode = fullscreen ? GEX_OUTPUT_WINDOWED : GEX_OUTPUT_FULLSCREEN_WINDOW;
         gex_settings_mut()->output_mode = next_mode;
@@ -479,10 +616,54 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void paint() {
-        SDL_RenderClear(renderer);
+        int outW = 0, outH = 0;
+        if (SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
+            SDL_GetWindowSize(window, &outW, &outH);
+
         SDL_Texture *active = (presenting_rgb && rgb_texture) ? rgb_texture : texture;
-        if (active)
-            SDL_RenderCopy(renderer, active, nullptr, nullptr);
+        if (!active) {
+            SDL_RenderClear(renderer);
+            SDL_RenderPresent(renderer);
+            return;
+        }
+
+        const int src_w = (presenting_rgb && rgb_texture) ? rgb_width : texture_width;
+        const int src_h = (presenting_rgb && rgb_texture) ? rgb_height : texture_height;
+        const int log_w = (presenting_rgb && rgb_texture)
+                              ? (rgb_logical_width > 0 ? rgb_logical_width : rgb_width)
+                              : (logical_width > 0 ? logical_width : width);
+        const int log_h = (presenting_rgb && rgb_texture)
+                              ? (rgb_logical_height > 0 ? rgb_logical_height : rgb_height)
+                              : height;
+        const gex::FitRect fit = gex::compute_image_fit_rect(log_w, log_h, outW, outH, image_fit);
+        SDL_Rect dst{fit.x, fit.y, fit.w, fit.h};
+
+        if (scaling_filter == GEX_SCALING_SHARP_BILINEAR && src_w > 0 && src_h > 0) {
+            const gex::SharpPrescale pre = gex::compute_sharp_bilinear_scale(src_w, src_h, dst.w, dst.h);
+            if (supports_render_target && (pre.sx > 1 || pre.sy > 1) &&
+                ensure_sharp_target(src_w * pre.sx, src_h * pre.sy)) {
+                SDL_SetRenderTarget(renderer, sharp_target);
+                SDL_RenderCopy(renderer, active, nullptr, nullptr);
+                SDL_SetRenderTarget(renderer, nullptr);
+                SDL_RenderClear(renderer);
+                SDL_RenderCopy(renderer, sharp_target, nullptr, &dst);
+                SDL_RenderPresent(renderer);
+                return;
+            }
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+            SDL_SetTextureScaleMode(active, SDL_ScaleModeLinear);
+#endif
+            SDL_RenderClear(renderer);
+            SDL_RenderCopy(renderer, active, nullptr, &dst);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+            SDL_SetTextureScaleMode(active, SDL_ScaleModeNearest);
+#endif
+            SDL_RenderPresent(renderer);
+            return;
+        }
+
+        SDL_RenderClear(renderer);
+        SDL_RenderCopy(renderer, active, nullptr, &dst);
         SDL_RenderPresent(renderer);
     }
 
@@ -490,12 +671,24 @@ class SdlWindow final : public gex::VideoWindow {
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *texture = nullptr;
     SDL_Texture *rgb_texture = nullptr;
+    SDL_Texture *sharp_target = nullptr;
+    int logical_width = 0;
     int texture_width = 0;
+    int texture_height = 0;
+    int sharp_width = 0;
+    int sharp_height = 0;
     int rgb_width = 0;
     int rgb_height = 0;
+    int rgb_logical_width = 0;
+    int rgb_logical_height = 0;
     int output_mode = GEX_OUTPUT_FULLSCREEN_WINDOW;
     int scaling_filter = GEX_SCALING_NEAREST;
+    int upscale_filter = GEX_UPSCALE_NONE;
+    int deband = 0;
+    int image_fit = GEX_IMAGE_FIT_FIT;
     int vsync = 1;
+    int windowed_scale = 3;
+    bool supports_render_target = false;
     bool video_initialized = false;
     bool fullscreen = false;
     bool has_frame = false;
@@ -503,6 +696,9 @@ class SdlWindow final : public gex::VideoWindow {
     bool pending_aspect_sync = false;
     int pending_aspect_mode = GEX_ASPECT_DISPLAY;
     std::vector<std::uint32_t> pixels;
+    std::vector<std::uint32_t> deband_pixels;
+    std::vector<std::uint32_t> upscaled_pixels;
+    std::vector<std::uint32_t> rgb_scratch;
 };
 
 } // namespace

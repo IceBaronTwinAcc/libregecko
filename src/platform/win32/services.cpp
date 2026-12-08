@@ -62,6 +62,6 @@ extern "C" bool gex_platform_show_error_dialog(int type, const char *text) {
     const unsigned style = type == 1   ? MB_RETRYCANCEL | MB_ICONERROR
                            : type == 0 ? MB_OK | MB_ICONWARNING
                                        : MB_OK | MB_ICONERROR;
-    const int choice = MessageBoxA(static_cast<HWND>(gMainWindowHandle), text, "GEX", style);
+    const int choice = MessageBoxA(static_cast<HWND>(gMainWindowHandle), text, "Gex", style);
     return type == 1 && choice == IDRETRY;
 }

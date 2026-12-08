@@ -1,0 +1,407 @@
+#include "uwp_runtime.h"
+
+#include "gex/platform/asset_setup.h"
+
+#include <windows.foundation.collections.h>
+#include <windows.storage.h>
+
+#include <algorithm>
+#include <cwctype>
+#include <string>
+
+namespace {
+
+using gex::uwp::ComPtr;
+using gex::uwp::HString;
+
+// Minimal WinRT ABI declarations for Windows.UI.Popups and Windows.Storage.Pickers
+// (not included in mingw-w64's WinRT headers; GUIDs verified from Windows 10/11 SDK).
+
+struct IUICommand : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Label(HSTRING *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Label(HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Invoked(IUnknown **value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Invoked(IUnknown *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Id(IInspectable **value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Id(IInspectable *value) = 0;
+};
+
+struct IUICommandFactory : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE Create(HSTRING label, IUICommand **instance) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateWithHandler(HSTRING label, IUnknown *action, IUICommand **instance) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateWithHandlerAndId(HSTRING label, IUnknown *action, IInspectable *commandId,
+                                                             IUICommand **instance) = 0;
+};
+
+struct IUICommandVector : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE GetAt(UINT32 index, IUICommand **item) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Size(UINT32 *size) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetView(IInspectable **view) = 0;
+    virtual HRESULT STDMETHODCALLTYPE IndexOf(IUICommand *value, UINT32 *index, boolean *found) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetAt(UINT32 index, IUICommand *item) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertAt(UINT32 index, IUICommand *item) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RemoveAt(UINT32 index) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Append(IUICommand *item) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RemoveAtEnd() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Clear() = 0;
+};
+
+struct IAsyncOperation_IUICommand : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE put_Completed(IUnknown *handler) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Completed(IUnknown **handler) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetResults(IUICommand **results) = 0;
+};
+
+struct IMessageDialog : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Title(HSTRING *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Title(HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Commands(IUICommandVector **value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_DefaultCommandIndex(UINT32 *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_DefaultCommandIndex(UINT32 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CancelCommandIndex(UINT32 *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CancelCommandIndex(UINT32 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Content(HSTRING *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Content(HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ShowAsync(IAsyncOperation_IUICommand **op) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Options(UINT32 *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Options(UINT32 value) = 0;
+};
+
+struct IMessageDialogFactory : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE Create(HSTRING content, IMessageDialog **dialog) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateWithTitle(HSTRING content, HSTRING title, IMessageDialog **dialog) = 0;
+};
+
+struct IHStringVector : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE GetAt(UINT32 index, HSTRING *item) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Size(UINT32 *size) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetView(IInspectable **view) = 0;
+    virtual HRESULT STDMETHODCALLTYPE IndexOf(HSTRING value, UINT32 *index, boolean *found) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetAt(UINT32 index, HSTRING item) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertAt(UINT32 index, HSTRING item) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RemoveAt(UINT32 index) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Append(HSTRING item) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RemoveAtEnd() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Clear() = 0;
+};
+
+struct IFolderPicker : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_ViewMode(INT32 *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_ViewMode(INT32 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_SettingsIdentifier(HSTRING *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_SettingsIdentifier(HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_SuggestedStartLocation(INT32 *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_SuggestedStartLocation(INT32 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CommitButtonText(HSTRING *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CommitButtonText(HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FileTypeFilter(IHStringVector **value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE PickSingleFolderAsync(
+        ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFolder *> **operation) = 0;
+};
+
+// Verified Windows SDK WinRT interface IIDs.
+const IID kIidMessageDialogFactory = {
+    0x2d161777, 0xa66f, 0x4ea5, {0xbb, 0x87, 0x79, 0x3f, 0xfa, 0x49, 0x41, 0xf2}};
+const IID kIidUICommandFactory = {
+    0xa21a8182, 0x26b0, 0x4676, {0xae, 0x94, 0x54, 0x04, 0x1b, 0xc1, 0x25, 0xe8}};
+const IID kIidFolderPicker = {
+    0x084f7799, 0xf3fb, 0x400a, {0x99, 0xb1, 0x7b, 0x4a, 0x77, 0x2f, 0xd6, 0x0d}};
+
+bool equals_icase(const std::wstring &a, const wchar_t *b) {
+    std::size_t i = 0;
+    for (; b[i] != L'\0'; ++i) {
+        if (i >= a.size())
+            return false;
+        if (std::towlower(a[i]) != std::towlower(b[i]))
+            return false;
+    }
+    return i == a.size();
+}
+
+std::wstring storage_item_name(IInspectable *item) {
+    if (!item)
+        return {};
+    ComPtr<ABI::Windows::Storage::IStorageItem> si;
+    if (FAILED(item->QueryInterface(IID_PPV_ARGS(si.put()))) || !si)
+        return {};
+    HString name;
+    if (FAILED(si->get_Name(name.put())))
+        return {};
+    return name.to_wstring();
+}
+
+ComPtr<ABI::Windows::Storage::IStorageFolder> find_subfolder_icase(ABI::Windows::Storage::IStorageFolder *parent,
+                                                                   const wchar_t *target) {
+    using FolderVec = ABI::Windows::Foundation::Collections::IVectorView<ABI::Windows::Storage::StorageFolder *>;
+    ComPtr<ABI::Windows::Foundation::IAsyncOperation<FolderVec *>> op;
+    if (FAILED(parent->GetFoldersAsyncOverloadDefaultOptionsStartAndCount(op.put())) || !op)
+        return {};
+    ComPtr<FolderVec> folders;
+    if (!gex::uwp::await_async(op.get(), gex::uwp::core_dispatcher(), folders.put()) || !folders)
+        return {};
+
+    UINT32 count = 0;
+    if (FAILED(folders->get_Size(&count)))
+        return {};
+    for (UINT32 i = 0; i < count; ++i) {
+        ComPtr<ABI::Windows::Storage::IStorageFolder> sub;
+        if (SUCCEEDED(folders->GetAt(i, sub.put())) && sub) {
+            if (equals_icase(storage_item_name(sub.get()), target))
+                return sub;
+        }
+    }
+    return {};
+}
+
+bool has_file_icase(ABI::Windows::Storage::IStorageFolder *parent, const wchar_t *target) {
+    using FileVec = ABI::Windows::Foundation::Collections::IVectorView<ABI::Windows::Storage::StorageFile *>;
+    ComPtr<ABI::Windows::Foundation::IAsyncOperation<FileVec *>> op;
+    if (FAILED(parent->GetFilesAsyncOverloadDefaultOptionsStartAndCount(op.put())) || !op)
+        return false;
+    ComPtr<FileVec> files;
+    if (!gex::uwp::await_async(op.get(), gex::uwp::core_dispatcher(), files.put()) || !files)
+        return false;
+
+    UINT32 count = 0;
+    if (FAILED(files->get_Size(&count)))
+        return false;
+    for (UINT32 i = 0; i < count; ++i) {
+        ComPtr<ABI::Windows::Storage::IStorageFile> f;
+        if (SUCCEEDED(files->GetAt(i, f.put())) && f) {
+            if (equals_icase(storage_item_name(f.get()), target))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool folder_has_required_assets(ABI::Windows::Storage::IStorageFolder *folder) {
+    if (!folder)
+        return false;
+    if (!has_file_icase(folder, L"GEX.exe"))
+        return false;
+    auto sfx = find_subfolder_icase(folder, L"SFX");
+    if (!sfx || !has_file_icase(sfx.get(), L"GEX.SFX"))
+        return false;
+    auto idl = find_subfolder_icase(folder, L"IDL");
+    if (!idl || !has_file_icase(idl.get(), L"GEX000.IDL"))
+        return false;
+    auto lev = find_subfolder_icase(folder, L"LEV");
+    return static_cast<bool>(lev);
+}
+
+ComPtr<ABI::Windows::Storage::IStorageFolder> resolve_source_folder(ABI::Windows::Storage::IStorageFolder *picked) {
+    if (!picked)
+        return {};
+    if (folder_has_required_assets(picked)) {
+        picked->AddRef();
+        return ComPtr<ABI::Windows::Storage::IStorageFolder>(picked);
+    }
+    auto gex_sub = find_subfolder_icase(picked, L"Gex");
+    if (gex_sub && folder_has_required_assets(gex_sub.get()))
+        return gex_sub;
+    return {};
+}
+
+bool copy_folder_recursive(ABI::Windows::Storage::IStorageFolder *src, ABI::Windows::Storage::IStorageFolder *dst) {
+    using FileVec = ABI::Windows::Foundation::Collections::IVectorView<ABI::Windows::Storage::StorageFile *>;
+    using FolderVec = ABI::Windows::Foundation::Collections::IVectorView<ABI::Windows::Storage::StorageFolder *>;
+    auto *disp = gex::uwp::core_dispatcher();
+
+    // Copy all files in this directory.
+    {
+        ComPtr<ABI::Windows::Foundation::IAsyncOperation<FileVec *>> op;
+        if (FAILED(src->GetFilesAsyncOverloadDefaultOptionsStartAndCount(op.put())) || !op)
+            return false;
+        ComPtr<FileVec> files;
+        if (!gex::uwp::await_async(op.get(), disp, files.put()) || !files)
+            return false;
+
+        UINT32 count = 0;
+        if (FAILED(files->get_Size(&count)))
+            return false;
+        for (UINT32 i = 0; i < count; ++i) {
+            ComPtr<ABI::Windows::Storage::IStorageFile> f;
+            if (FAILED(files->GetAt(i, f.put())) || !f)
+                continue;
+            const std::wstring name = storage_item_name(f.get());
+            if (name.empty())
+                continue;
+            HString hname(name);
+            ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFile *>> copy_op;
+            if (FAILED(f->CopyOverload(dst, hname.get(),
+                                       ABI::Windows::Storage::NameCollisionOption_ReplaceExisting, copy_op.put())) ||
+                !copy_op) {
+                return false;
+            }
+            ComPtr<ABI::Windows::Storage::IStorageFile> copied;
+            if (!gex::uwp::await_async(copy_op.get(), disp, copied.put()))
+                return false;
+        }
+    }
+
+    // Recurse into subdirectories.
+    {
+        ComPtr<ABI::Windows::Foundation::IAsyncOperation<FolderVec *>> op;
+        if (FAILED(src->GetFoldersAsyncOverloadDefaultOptionsStartAndCount(op.put())) || !op)
+            return false;
+        ComPtr<FolderVec> folders;
+        if (!gex::uwp::await_async(op.get(), disp, folders.put()) || !folders)
+            return false;
+
+        UINT32 count = 0;
+        if (FAILED(folders->get_Size(&count)))
+            return false;
+        for (UINT32 i = 0; i < count; ++i) {
+            ComPtr<ABI::Windows::Storage::IStorageFolder> sub;
+            if (FAILED(folders->GetAt(i, sub.put())) || !sub)
+                continue;
+            const std::wstring name = storage_item_name(sub.get());
+            if (name.empty())
+                continue;
+            HString hname(name);
+            ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFolder *>> mk_op;
+            if (FAILED(dst->CreateFolderAsync(
+                    hname.get(), ABI::Windows::Storage::CreationCollisionOption_OpenIfExists, mk_op.put())) ||
+                !mk_op) {
+                return false;
+            }
+            ComPtr<ABI::Windows::Storage::IStorageFolder> dst_sub;
+            if (!gex::uwp::await_async(mk_op.get(), disp, dst_sub.put()) || !dst_sub)
+                return false;
+            if (!copy_folder_recursive(sub.get(), dst_sub.get()))
+                return false;
+        }
+    }
+
+    return true;
+}
+
+ComPtr<ABI::Windows::Storage::IStorageFolder> pick_single_folder() {
+    HString class_name(L"Windows.Storage.Pickers.FolderPicker");
+    ComPtr<IInspectable> insp;
+    if (FAILED(RoActivateInstance(class_name.get(), insp.put())) || !insp)
+        return {};
+
+    ComPtr<IFolderPicker> picker;
+    if (FAILED(insp->QueryInterface(kIidFolderPicker, picker.put_void())) || !picker)
+        return {};
+
+    // PickerLocationId::ComputerFolder = 4
+    picker->put_SuggestedStartLocation(4);
+
+    ComPtr<IHStringVector> filter;
+    if (SUCCEEDED(picker->get_FileTypeFilter(filter.put())) && filter) {
+        HString star(L"*");
+        filter->Append(star.get());
+    }
+
+    ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFolder *>> op;
+    if (FAILED(picker->PickSingleFolderAsync(op.put())) || !op)
+        return {};
+
+    ComPtr<ABI::Windows::Storage::IStorageFolder> picked;
+    if (!gex::uwp::await_async(op.get(), gex::uwp::core_dispatcher(), picked.put()))
+        return {};
+    return picked;
+}
+
+} // namespace
+
+namespace gex::uwp {
+
+bool show_message_dialog(const std::wstring &title, const std::wstring &content, bool ok_cancel) {
+    HString dlg_class(L"Windows.UI.Popups.MessageDialog");
+    ComPtr<IMessageDialogFactory> factory;
+    if (FAILED(RoGetActivationFactory(dlg_class.get(), kIidMessageDialogFactory, factory.put_void())) || !factory)
+        return false;
+
+    HString hcontent(content);
+    HString htitle(title);
+    ComPtr<IMessageDialog> dlg;
+    if (FAILED(factory->CreateWithTitle(hcontent.get(), htitle.get(), dlg.put())) || !dlg)
+        return false;
+
+    ComPtr<IUICommand> ok_cmd;
+    ComPtr<IUICommand> cancel_cmd;
+    if (ok_cancel) {
+        HString cmd_class(L"Windows.UI.Popups.UICommand");
+        ComPtr<IUICommandFactory> cmd_factory;
+        if (SUCCEEDED(RoGetActivationFactory(cmd_class.get(), kIidUICommandFactory, cmd_factory.put_void())) &&
+            cmd_factory) {
+            HString hok(L"OK");
+            HString hcancel(L"Cancel");
+            cmd_factory->Create(hok.get(), ok_cmd.put());
+            cmd_factory->Create(hcancel.get(), cancel_cmd.put());
+            ComPtr<IUICommandVector> cmds;
+            if (SUCCEEDED(dlg->get_Commands(cmds.put())) && cmds && ok_cmd && cancel_cmd) {
+                cmds->Append(ok_cmd.get());
+                cmds->Append(cancel_cmd.get());
+                dlg->put_DefaultCommandIndex(0);
+                dlg->put_CancelCommandIndex(1);
+            }
+        }
+    }
+
+    ComPtr<IAsyncOperation_IUICommand> op;
+    if (FAILED(dlg->ShowAsync(op.put())) || !op)
+        return false;
+
+    ComPtr<IUICommand> chosen;
+    if (!await_async(op.get(), core_dispatcher(), chosen.put()))
+        return false;
+
+    if (!ok_cancel)
+        return true;
+    if (!chosen || !ok_cmd)
+        return false;
+    return chosen.get() == ok_cmd.get();
+}
+
+std::filesystem::path run_asset_setup() {
+    const auto base = local_folder_path();
+    if (base.empty())
+        return {};
+    const auto dest = base / "Gex";
+    if (gex::has_required_assets(dest))
+        return dest;
+
+    // Match the established popup wording across all platforms.
+    if (!show_message_dialog(L"Gex", L"Select the original Gex installation folder", true))
+        return {};
+
+    auto root_folder = local_folder();
+    if (!root_folder)
+        return {};
+
+    while (!window_closed()) {
+        auto picked = pick_single_folder();
+        if (!picked)
+            return {};
+
+        auto src = resolve_source_folder(picked.get());
+        if (!src)
+            continue; // Invalid folder: reopen the picker, matching other platforms.
+
+        HString gex_name(L"Gex");
+        ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFolder *>> mk_op;
+        if (FAILED(root_folder->CreateFolderAsync(
+                gex_name.get(), ABI::Windows::Storage::CreationCollisionOption_OpenIfExists, mk_op.put())) ||
+            !mk_op) {
+            return {};
+        }
+        ComPtr<ABI::Windows::Storage::IStorageFolder> dst_folder;
+        if (!await_async(mk_op.get(), core_dispatcher(), dst_folder.put()) || !dst_folder)
+            return {};
+
+        if (!copy_folder_recursive(src.get(), dst_folder.get()))
+            return {};
+
+        if (gex::has_required_assets(dest))
+            return dest;
+    }
+
+    return {};
+}
+
+} // namespace gex::uwp

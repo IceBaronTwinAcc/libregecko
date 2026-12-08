@@ -7,5 +7,5 @@ unsigned char *call_script_native(unsigned index, unsigned char *cursor, void *o
 } // namespace gex
 
 extern "C" {
-extern gex::ScriptNative const gScriptNativeFunctionTable[gex::script_native_count];
+extern gex::ScriptNative gScriptNativeFunctionTable[gex::script_native_count];
 }

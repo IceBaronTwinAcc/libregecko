@@ -15,5 +15,4 @@ struct ObjectDefinition {
 
 } // namespace gex
 
-extern "C" const gex::ObjectDefinition kGameObjectDefinitions[];
-extern "C" const gex::ObjectDefinition kGameObjectDefinitions[];
+extern "C" gex::ObjectDefinition kGameObjectDefinitions[];

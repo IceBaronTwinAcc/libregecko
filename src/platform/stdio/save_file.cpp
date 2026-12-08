@@ -12,11 +12,16 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
 #endif
+#ifdef GEX_UWP
+#include "platform/uwp/uwp_runtime.h"
+#endif
 
 namespace {
 
 std::filesystem::path resolve_data_dir() {
-#if defined(__EMSCRIPTEN__)
+#if defined(GEX_UWP)
+    return gex::uwp::local_folder_path();
+#elif defined(__EMSCRIPTEN__)
     return std::filesystem::path("/gex_save");
 #elif defined(__ANDROID__)
     if (const char *internal = SDL_AndroidGetInternalStoragePath(); internal && internal[0] != '\0')
@@ -24,6 +29,9 @@ std::filesystem::path resolve_data_dir() {
 #elif defined(_WIN32)
     if (const char *appdata = std::getenv("APPDATA"); appdata && appdata[0] != '\0')
         return std::filesystem::path(appdata) / "gex";
+#elif defined(__APPLE__)
+    if (const char *home = std::getenv("HOME"); home && home[0] != '\0')
+        return std::filesystem::path(home) / "Library" / "Application Support" / "Gex";
 #else
     if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0] != '\0')
         return std::filesystem::path(xdg) / "gex";

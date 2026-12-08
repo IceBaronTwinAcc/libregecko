@@ -106,12 +106,14 @@ bool gex::load_retail_data_from_exe(const char *exe_path) {
         read_span(file, data_offset(0x455c67u), demo_seq.data(), demo_seq.size(), exe_path) &&
         read_span(file, data_offset(0x451048u), sound_sizes.data(), sound_sizes.size(), exe_path);
 
-    std::fclose(file);
-    if (!read_ok)
-        return false;
+    const bool core_ok =
+        read_ok &&
+        load_retail_strings_from_bytes(strings.data(), strings.size(), exe_path) &&
+        load_retail_level_data_from_bytes(level_dir.data(), level_dir.size(), exe_path) &&
+        load_retail_demo_sequence_from_bytes(demo_seq.data(), demo_seq.size(), exe_path) &&
+        load_retail_sound_sizes_from_bytes(sound_sizes.data(), sound_sizes.size(), exe_path);
 
-    return load_retail_strings_from_bytes(strings.data(), strings.size(), exe_path) &&
-           load_retail_level_data_from_bytes(level_dir.data(), level_dir.size(), exe_path) &&
-           load_retail_demo_sequence_from_bytes(demo_seq.data(), demo_seq.size(), exe_path) &&
-           load_retail_sound_sizes_from_bytes(sound_sizes.data(), sound_sizes.size(), exe_path);
+    const bool tables_ok = core_ok && load_retail_tables_from_exe_file(file, exe_path);
+    std::fclose(file);
+    return tables_ok;
 }
