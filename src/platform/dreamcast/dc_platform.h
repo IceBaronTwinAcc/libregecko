@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../gamepad.h"
+
 #include "gex/platform/input.h"
 #include "gex/platform/renderer.h"
 #include "gex/platform/video.h"
@@ -14,6 +16,7 @@ void shutdown_vblank();
 void wait_vblank();
 std::uint32_t vblank_count();
 void update_vmu_lcd();
+unsigned poll_keyboard_movie_keys();
 
 class DreamcastInputBackend final : public InputBackend {
   public:
@@ -22,7 +25,8 @@ class DreamcastInputBackend final : public InputBackend {
     void set_rumble(unsigned id, float intensity, std::uint32_t duration_ms) override;
 
   private:
-    std::uint32_t prev_buttons_{0};
+    Keyboard keyboard_;
+    GamepadActions gamepad_;
 };
 
 std::unique_ptr<RendererBackend> create_pvr_renderer();

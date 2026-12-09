@@ -1,20 +1,14 @@
 #include "dc_platform.h"
 
-#include "gex/engine/audio_api.h"
-#include "gex/engine/globals.h"
-#include "gex/engine/render_api.h"
-#include "gex/game/globals.h"
-
 #include <dc/maple.h>
 #include <dc/maple/controller.h>
+#include <dc/maple/keyboard.h>
 #include <dc/maple/purupuru.h>
 
 #include <algorithm>
 #include <cmath>
 
 namespace {
-
-constexpr int kAnalogDeadzone = 40;
 
 const cont_state_t *read_controller_state(unsigned id) {
     maple_device_t *dev = maple_enum_type(static_cast<int>(id), MAPLE_FUNC_CONTROLLER);
@@ -23,79 +17,119 @@ const cont_state_t *read_controller_state(unsigned id) {
     return static_cast<const cont_state_t *>(maple_dev_status(dev));
 }
 
+unsigned arrow_key(kbd_key_t key) {
+    switch (key) {
+    case KBD_KEY_LEFT:
+        return 0x25;
+    case KBD_KEY_UP:
+        return 0x26;
+    case KBD_KEY_RIGHT:
+        return 0x27;
+    case KBD_KEY_DOWN:
+        return 0x28;
+    default:
+        return 0;
+    }
+}
+
+template <typename Handler> void drain_keyboard_queue(maple_device_t *device, Handler handle) {
+    for (unsigned i = 0; i < KBD_QUEUE_SIZE; ++i) {
+        const int event = kbd_queue_pop(device, false);
+        if (event == KBD_QUEUE_END)
+            break;
+        kbd_mods_t mods{};
+        kbd_leds_t leds{};
+        mods.raw = static_cast<std::uint8_t>(event >> 8);
+        leds.raw = static_cast<std::uint8_t>(event >> 16);
+        handle(static_cast<kbd_key_t>(event & 0xff), mods, leds);
+    }
+}
+
+void poll_keyboard(gex::Keyboard &keyboard) {
+    auto *device = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
+    const auto *state = kbd_get_state(device);
+    if (!state) {
+        keyboard.focus(false);
+        return;
+    }
+    keyboard.focus(true);
+    drain_keyboard_queue(device, [&](kbd_key_t key, kbd_mods_t mods, kbd_leds_t leds) {
+        if (const unsigned arrow = arrow_key(key)) {
+            keyboard.key(arrow, true);
+            return;
+        }
+        unsigned char ch;
+        switch (key) {
+        case KBD_KEY_ENTER:
+        case KBD_KEY_PAD_ENTER:
+            ch = '\r';
+            break;
+        case KBD_KEY_ESCAPE:
+            ch = 0x1b;
+            break;
+        case KBD_KEY_BACKSPACE:
+            ch = '\b';
+            break;
+        default:
+            ch = kbd_key_to_ascii(key, state->region, mods, leds);
+            break;
+        }
+        if (ch)
+            keyboard.character(ch);
+    });
+    for (unsigned key = KBD_KEY_RIGHT; key <= KBD_KEY_UP; ++key)
+        keyboard.key(arrow_key(static_cast<kbd_key_t>(key)), state->key_states[key].is_down);
+    for (unsigned key = KBD_KEY_A; key <= KBD_KEY_Z; ++key) {
+        const auto letter = kbd_key_to_ascii(static_cast<kbd_key_t>(key), state->region, {}, {});
+        if (letter >= 'a' && letter <= 'z')
+            keyboard.key('A' + letter - 'a', state->key_states[key].is_down);
+    }
+}
+
 } // namespace
 
 namespace gex::dc {
 
+unsigned poll_keyboard_movie_keys() {
+    auto *device = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
+    const auto *state = kbd_get_state(device);
+    if (!state)
+        return 0;
+    // Don't replay text typed during a movie in the next menu.
+    drain_keyboard_queue(device, [](auto, auto, auto) {});
+    constexpr kbd_key_t skip_keys[]{KBD_KEY_ESCAPE, KBD_KEY_ENTER, KBD_KEY_PAD_ENTER, KBD_KEY_SPACE};
+    unsigned held = 0;
+    for (unsigned i = 0; i < sizeof(skip_keys) / sizeof(*skip_keys); ++i)
+        if (state->key_states[skip_keys[i]].is_down)
+            held |= 1u << i;
+    return held;
+}
+
 InputFrame DreamcastInputBackend::poll(bool sample_primary) {
     update_vmu_lcd();
 
-    InputFrame frame{};
-    frame.focused = true;
-
-    const auto *state = read_controller_state(0);
-    const std::uint32_t btn = state ? state->buttons : 0u;
-    const std::uint32_t pressed = btn & ~prev_buttons_;
-    prev_buttons_ = btn;
-
-    const bool up = (btn & CONT_DPAD_UP) != 0 || (state && state->joyy < -kAnalogDeadzone);
-    const bool down = (btn & CONT_DPAD_DOWN) != 0 || (state && state->joyy > kAnalogDeadzone);
-    const bool left = (btn & CONT_DPAD_LEFT) != 0 || (state && state->joyx < -kAnalogDeadzone);
-    const bool right = (btn & CONT_DPAD_RIGHT) != 0 || (state && state->joyx > kAnalogDeadzone);
-
-    std::uint32_t bits = 0;
-    if (up)
-        bits |= action(Action::Up);
-    if (down)
-        bits |= action(Action::Down);
-    if (left)
-        bits |= action(Action::Left);
-    if (right)
-        bits |= action(Action::Right);
-    if (btn & CONT_A)
-        bits |= action(Action::Jump);
-    if (btn & CONT_X)
-        bits |= action(Action::Whip);
-    if (btn & CONT_B)
-        bits |= action(Action::Lash);
-    if ((btn & CONT_Y) || (state && state->rtrig > 64))
-        bits |= action(Action::Run);
-    if (state && state->ltrig > 64)
-        bits |= action(Action::AlternateLash);
-
-    if (sample_primary)
-        frame.primary = bits;
-    frame.secondary = 0;
-
-    if (pressed & CONT_DPAD_UP)
-        frame.direction = MenuDirection::Up;
-    else if (pressed & CONT_DPAD_DOWN)
-        frame.direction = MenuDirection::Down;
-    else if (pressed & CONT_DPAD_LEFT)
-        frame.direction = MenuDirection::Left;
-    else if (pressed & CONT_DPAD_RIGHT)
-        frame.direction = MenuDirection::Right;
-
-    if (pressed & CONT_START) {
-        // In active gameplay levels (gGameLevelFlowState == 1, excluding demos, the overworld map,
-        // and menu/UI levels 63..69), Start toggles the vanilla PC pause loop
-        // (gGraphicsRedrawRequested + gMusicPlaybackPaused) rather than the leftover 3DO/PS1
-        // Action::LegacyConsolePause black-screen handler. Everywhere else, Start sends ESC (0x1b).
-        const bool in_gameplay_level = gGameLevelFlowState == 1 && !gDemoShowing && !gLevelM1EnterLevelStateFlag &&
-                                       (gCurrentLevelIndex < 63 || gCurrentLevelIndex > 69);
-        if (gGraphicsRedrawRequested != 0 && gMusicPlaybackPaused != 0) {
-            gGraphicsRedrawRequested = 0;
-            gMusicPlaybackPaused = 0;
-        } else if (in_gameplay_level && gGraphicsRedrawRequested == 0) {
-            gGraphicsRedrawRequested = 1;
-            gMusicPlaybackPaused = 1;
-        } else {
-            frame.character = 0x1b;
-        }
-    } else if (pressed & CONT_A) {
-        frame.character = '\r';
+    poll_keyboard(keyboard_);
+    auto frame = keyboard_.read_actions(sample_primary);
+    frame.focused = true; // A disconnected keyboard does not affect controller input.
+    GamepadState pad{};
+    if (const auto *state = read_controller_state(0)) {
+        constexpr struct {
+            unsigned native;
+            PadButton mapped;
+        } bindings[] = {{CONT_DPAD_UP, PadUp},       {CONT_DPAD_DOWN, PadDown}, {CONT_DPAD_LEFT, PadLeft},
+                        {CONT_DPAD_RIGHT, PadRight}, {CONT_A, PadSouth},        {CONT_X, PadWest},
+                        {CONT_B, PadEast},           {CONT_Y, PadNorth},        {CONT_START, PadStart}};
+        for (const auto &binding : bindings)
+            if (state->buttons & binding.native)
+                pad.buttons |= binding.mapped;
+        pad.x = state->joyx * 256;
+        pad.y = state->joyy * 256;
+        if (state->rtrig > 64)
+            pad.buttons |= PadRun;
+        if (state->ltrig > 64)
+            pad.buttons |= PadAltLash;
     }
-
+    gamepad_.merge(pad, sample_primary, frame);
     return frame;
 }
 

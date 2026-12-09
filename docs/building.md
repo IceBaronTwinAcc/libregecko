@@ -4,24 +4,24 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 
 ## Prerequisites
 
-- **Common:** CMake 3.25+, Ninja (recommended), Python 3 (generates the runtime symbol lookup table from `tools/functions.tsv`).
-- **Linux (SDL2 backend):** Clang or GCC, SDL2, X11, and optionally `zenity`, `kdialog`, or `yad` for the first-launch folder picker. (For `linux-alignment`, 32-bit multilib is also required.)
+- **Common:** Python 3 generates the runtime symbol lookup table. The command-line presets below need CMake 3.25+ and Ninja.
+- **Linux:** The `linux-native` and `linux-null` presets expect `/usr/bin/clang++`. The SDL2 backend requires SDL2 and X11 development files, plus optionally `zenity`, `kdialog`, or `yad` for first launch. The `linux-alignment` preset also requires a 32-bit multilib toolchain and 32-bit SDL2/X11 libraries.
 - **Windows (MinGW):** i686 MinGW cross-compiler (`cmake/mingw-x86.cmake`).
 - **Windows / Xbox (UWP):** LLVM-MinGW x86_64 toolchain targeting UWP (`-DGEX_PLATFORM_BACKEND=UWP`).
-- **macOS:** Xcode Command Line Tools and SDL2.
-- **Android:** Android SDK (API 36), NDK `27.2.12479018`, and Gradle (`android/`).
+- **macOS:** Xcode Command Line Tools and an SDL2 source checkout (see below).
+- **Android:** JDK 17, Android SDK (API 36), NDK `27.2.12479018`, CMake 3.22.1, and an SDL2 source checkout. Use the Gradle wrapper in `android/`.
 - **WebAssembly:** Emscripten SDK (`emcmake cmake`).
 - **Dreamcast:** KallistiOS (KOS) toolchain (`/opt/toolchains/dc/kos`).
 
 ## Backend Configuration
 
 - **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `WIN32`, `UWP`, `DREAMCAST`, or `NULL`:
-  - `AUTO` selects `WIN32` with MinGW and `SDL2` otherwise.
+  - `AUTO` selects `DREAMCAST` with the Dreamcast toolchain, `WIN32` with MinGW, and `SDL2` otherwise.
   - `NULL` discards video frames and PCM output while advancing playback, with no SDL2, X11, or Win32 dependencies.
 - **`GEX_RENDERER_BACKEND`** is independent of `GEX_PLATFORM_BACKEND`:
-  - `SOFTWARE` (default) links the built-in software rasterizer (with optional pixel scalers and `bilateral-2p` debanding).
-  - `CUSTOM` omits the software rasterizer; the platform must bind a custom `gex::RendererBackend` (used by Dreamcast PVR).
-- **`GEX_ENABLE_FFMPEG`** enables static/system FFmpeg for intro and level FMV playback when available (`OFF` on Android, WebAssembly, and Dreamcast).
+  - `SOFTWARE` (default except on Dreamcast) links the built-in software rasterizer.
+  - `CUSTOM` omits the software rasterizer; the platform must bind a `gex::RendererBackend` (Dreamcast uses PVR).
+- **`GEX_ENABLE_FFMPEG`** controls optional static FFmpeg on Linux, Win32, UWP, and macOS; CMake also requires the target's five FFmpeg archives. Android and WebAssembly detect those archives regardless of this option. Dreamcast uses libmpeg2; `NULL` uses neither.
 
 ## Building
 
@@ -50,29 +50,77 @@ cmake --build --preset mingw
 
 ### Other Platforms
 
+Android and macOS build SDL2 from source, not from an installed SDL2 library.
+On a fresh checkout, run this once from the repository root:
+
 ```sh
+git clone --depth 1 --branch release-2.32.8 https://github.com/libsdl-org/SDL.git third_party/SDL2
+```
+
+If that directory already exists, do not overwrite it. An alternate SDL2 source
+tree can be passed with `-DSDL2_SOURCE_DIR=/absolute/path/to/SDL` when configuring
+CMake (through the native CMake arguments in `android/app/build.gradle.kts` for
+Android). The SDL2 tree is ignored by Git, not included in the clone.
+
+Run the commands below from the repository root. Set `ANDROID_HOME` to the
+Android SDK path or configure `sdk.dir` in your local `android/local.properties`.
+The UWP toolchain defaults to `/opt/llvm-mingw/llvm-mingw-ucrt`; override
+`GEX_UWP_TOOLCHAIN_ROOT` if it is installed elsewhere.
+
+```sh
+# macOS (on macOS)
+cmake -S . -B build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build/macos --target gex_desktop
+
+# Windows / Xbox (UWP)
+cmake -S . -B build/uwp-x64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/uwp-x64.cmake -DBUILD_TESTING=OFF
+cmake --build build/uwp-x64 --target gex_uwp
+
 # WebAssembly (Emscripten)
 emcmake cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build build/wasm
 
 # Android APK (arm64-v8a + armeabi-v7a)
-cd android && ./gradlew assembleRelease
+(cd android && ./gradlew assembleRelease)
 
 # Dreamcast (KallistiOS)
+git submodule update --init -- third_party/libmpeg2
+. /opt/toolchains/dc/kos/environ.sh
 cmake --preset dreamcast
 cmake --build --preset dreamcast
 ```
 
 ## Required Retail Game Files
 
-Supply your own legal copy of the Windows 95 retail version of **GEX**. The required files/directories are:
+Supply your own legal copy of the Windows 95 release of **Gex**. The
+known-good retail `GEX.exe` has this SHA-256 fingerprint:
 
-- `GEX.exe` (retail executable — read at runtime for metadata and tables; never executed)
+```text
+e1fd63ecb09fca29d63286e22447752dcb120d7e682f8759d1021776f7698b86
+```
+
+If startup reports `retail data checksum differs`, hash the original
+`GEX.exe` in the selected asset folder, not the port's `Gex.exe`. Use
+`sha256sum GEX.exe` on Linux, `shasum -a 256 GEX.exe` on macOS, or
+`Get-FileHash .\GEX.exe -Algorithm SHA256` in PowerShell. A different hash
+identifies a file other than the known-good revision; it does not by itself
+prove that the port will reject it. The loader checks startup data at runtime,
+not the SHA-256 of the whole file. If the hash matches, confirm you selected the
+right folder and inspect the first startup error for a missing or unreadable file.
+
+The folder must contain:
+
+- `GEX.exe` (read for metadata and tables, never executed)
 - `SFX/GEX.SFX`
 - `IDL/GEX000.IDL`
 - `LEV/`
-- `MUS/` (optional, for music)
-- `MOV/` (optional, for FMV cutscenes)
+
+Keep `MUS/` for music and `VFX/` for voice clips. For movies, keep
+`AVI/GEX000.AVI`, `AVI/GEX001.AVI`, and `AVI/GEX002.AVI`. FFmpeg-enabled builds
+can play the retail AVI files; builds without a movie backend skip playback.
+Dreamcast uses a separate player that looks under `/cd/AVI/` for corresponding
+`.M1V` video and `.PCM` audio files rather than playing the AVI files directly.
 
 ## Running `Gex`
 
@@ -86,6 +134,14 @@ Simply run `gex` on Linux (or `Gex.exe` on Windows / `Gex` on macOS). If game as
 
 On Linux, the native folder picker uses `zenity`, `kdialog`, or `yad`. If none of those are installed, pass `--assets-dir` directly.
 
+Desktop setup normally copies the files to a `Gex/` subfolder of the
+application data directory: `$XDG_DATA_HOME/gex` (or `~/.local/share/gex`)
+on Linux, `%APPDATA%\gex` on Windows, or `~/Library/Application Support/Gex`
+on macOS. The launcher can also use a `Gex/` folder next to the port executable.
+Do not copy or rename the port executable over the retail `GEX.exe`.
+Android, WebAssembly, UWP, and Dreamcast use
+[platform-specific entry points and setup](agents/platforms.md#existing-platform-matrix).
+
 ### Explicit Asset Directory
 
 You can point directly to an existing retail Gex folder without copying:
@@ -96,14 +152,14 @@ You can point directly to an existing retail Gex folder without copying:
 
 ### Headless Retail Boot Test
 
-To verify title-to-hub boot against a local retail `GEX.exe` without audio output:
+Use the [headless boot fixture](testing.md#headless-retail-boot-fixture-gex_boot_test)
+to verify title-to-hub startup with a local retail `GEX.exe` and isolated save
+and settings files.
 
-```sh
-cd /path/to/Gex
-SDL_AUDIODRIVER=dummy /path/to/build/linux-native/gex_boot_test ./GEX.exe --silent
-```
+### Default Keyboard Controls
 
-### Default Desktop Controls
+These controls also work on UWP (Windows/Xbox) and with a Maple keyboard on
+Dreamcast. On Dreamcast, press Enter, Esc, or Space to skip a playing intro.
 
 | Action | Key |
 | ------ | --- |
@@ -112,7 +168,20 @@ SDL_AUDIODRIVER=dummy /path/to/build/linux-native/gex_boot_test ./GEX.exe --sile
 | Whip | `Z` |
 | Lash | `C` |
 | Run | `V` |
-| Pause / Options | `Esc` / `Enter` |
+| Back / Confirm | `Esc` / `Enter` |
 
-Gamepads are also supported via SDL2 GameController / XInput / Dreamcast Maple.
+Gamepads share the same layout: D-pad or left stick to move, bottom face
+button to jump or confirm, left face button to whip, right face button to
+lash, and top face button or right shoulder/trigger to run. The left
+shoulder/trigger uses alternate lash. Start pauses or backs out of menus;
+Back also backs out where the controller has that button.
+
+| Build | Controller support |
+| --- | --- |
+| Windows desktop (Win32) | XInput gamepads; legacy WinMM joystick bindings are still supported |
+| Windows / Xbox (UWP) | XInput |
+| Linux, macOS | SDL2-mapped gamepads |
+| WebAssembly | SDL2-mapped gamepads exposed by the browser; press a controller button after focusing the game |
+| Android | SDL2-mapped gamepads or the on-screen touch controls |
+| Dreamcast | Maple controllers |
 

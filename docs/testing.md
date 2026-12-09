@@ -40,12 +40,30 @@ Additional `gex_cdio_test` modes:
 
 - `--retail-window` — Presents the terrain sample in a native window.
 - `--retail /path/to/levels.bin /path/to/demo-levels.bin` — Exercises the original level directory selector and reads all three retail demo recordings through the recovered async read and completion routines (does not play back recordings or run the demo loop).
-- `--retail-selector` (with `GEX_LEVEL_SELECTOR` and `GEX_MENU_GRAPHICS` configured) — Renders the original selector and confirms a level choice without opening a desktop window.
-- `--retail-strings build/linux/strings.bin` — Checks original menu and demo prompt string catalog initialization on either platform.
-- `--retail-title build/linux/retail-strings.bin` (with `GEX_TITLE_DATA` and `GEX_VOICE_SITUATIONS` configured) — Uses fixture button objects to verify the original title controller binds retail labels and enters the hub when Start is selected.
-- `--retail-sfx build/linux/sound-sizes.bin` — Exercises the recovered sound bank loader, checks all 281 sample offsets, and releases the bank (no sound device needed).
+- `--retail-strings /path/to/strings.bin` — Checks original menu and demo prompt string catalog initialization.
+- `--retail-sfx /path/to/sound-sizes.bin` — Exercises the recovered sound bank loader, checks all 281 sample offsets, and releases the bank (no sound device needed).
 
-These modes do not run the level loop or full retail object dispatcher.
+Only the fixture modes that take `.bin` paths need extracts. Generate them
+locally with `tools/extract_level_data.py` and the
+[reference retail executable](building.md#required-retail-game-files). From
+the repository root, using a new output directory or unused output filenames:
+
+```sh
+mkdir -p build/retail-fixtures
+python3 tools/extract_level_data.py /path/to/GEX.exe build/retail-fixtures/levels.bin
+python3 tools/extract_level_data.py --demo-sequence /path/to/GEX.exe build/retail-fixtures/demo-levels.bin
+python3 tools/extract_level_data.py --strings /path/to/GEX.exe build/retail-fixtures/strings.bin
+python3 tools/extract_level_data.py --sound-sizes /path/to/GEX.exe build/retail-fixtures/sound-sizes.bin
+```
+
+Run the fixtures from the retail asset directory and pass absolute paths to
+the extracts. Never commit or package them.
+
+These modes do not run the level loop or full retail object dispatcher. The legacy
+`--retail-title` and `--retail-selector` modes may still appear in the fixture's
+usage message, but are not built by current project configurations. Use the
+[boot fixture](#headless-retail-boot-fixture-gex_boot_test) for title-to-hub
+coverage and test the level selector manually in `Gex`.
 
 ## Sprite, Rectangle, and Object Fixtures
 
@@ -57,7 +75,8 @@ These modes do not run the level loop or full retail object dispatcher.
 - Default mode checks recovered controller initialization, polling, and held/just-pressed game actions with both retail desktop bindings and a backend emitting actions without keyboard events.
 - `--window` exercises the native event path: hold Left and X together, release both, then close the window.
 - `--posted-close` exercises the game-initiated close path without keyboard input.
-- Linux does not provide a joystick backend yet. This fixture does not load a level or control a player.
+- Desktop SDL2 builds also run `sdl-gamepad` with a virtual controller to check hot-plug, stick deadzone, held actions, menu edges, pause, and focus handling.
+- This fixture does not load a level or control a player. See [controller support by build](building.md#default-desktop-controls) before testing a physical controller.
 
 ## Sound Fixture (`gex_sound_test`)
 
@@ -65,11 +84,15 @@ With a native window and audio device, `gex_sound_test /path/to/sound-sizes.bin`
 
 ## Headless Retail Boot Fixture (`gex_boot_test`)
 
-`gex_boot_test` loads retail metadata and tables from `GEX.exe` (just like `Gex`) and uses a headless frame sink to select Start through the action interface. It requires:
+`gex_boot_test GEX.exe [--silent]` loads retail metadata and tables from
+`GEX.exe` (just like `Gex`) and uses a headless frame sink to reach the hub
+through the title and save menus. Run it from the retail asset directory
+with [isolated save and settings files](agents/debugging-and-testing.md#3-retail-headless-boot-test-gex_boot_test).
+It requires:
 
 - Twelve presented hub frames with an active retail player
 - Nonblack hub pixels
-- Observed voice and music playback
+- Observed voice and music playback unless `--silent` or `GEX_BOOT_SILENT=1` disables the sound worker
 - No open asset handles after shutdown
 
 The boot fixture covers audio in a running level, but does not establish full-game parity (and the retail terrain check covers the sampled terrain view, not general renderer parity or a full game frame with objects and UI).
@@ -78,7 +101,9 @@ The boot fixture covers audio in a running level, but does not establish full-ga
 
 - **`NULL` backend:** Needs no audio configuration.
 - **SDL2:** Set `SDL_AUDIODRIVER=dummy` to discard sound without disabling playback.
-- **MinGW under Wine:** Use `Xvfb` and a disposable `WINEPREFIX`:
+- **MinGW under Wine, no audio coverage needed:** Use `Xvfb` if a window is required and disable Wine's host audio drivers for the test process:
+  `WINEDLLOVERRIDES="winepulse.drv=d;winealsa.drv=d" PULSE_SERVER=/dev/null PIPEWIRE_REMOTE=nonexistent`.
+- **MinGW under Wine, testing DirectSound playback:** Use `Xvfb` and a disposable `WINEPREFIX`. Do not disable Wine's ALSA driver for this run:
   1. Set `ALSA_CONFIG_PATH` to the absolute path of `tests/alsa-null.conf`.
   2. Set `PULSE_SERVER="unix:$WINEPREFIX/no-pulse"`.
   3. Run `wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /t REG_SZ /d alsa /f` in that prefix before launching the tests.

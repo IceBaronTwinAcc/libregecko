@@ -3,6 +3,14 @@
 #include "gex/platform/video.h"
 #include "gex/game/input_api.h"
 
+#ifdef GEX_TEST_SDL_GAMEPAD
+#include "gex/engine/audio_api.h"
+#include "gex/engine/globals.h"
+#include "gex/engine/render_api.h"
+#include "gex/game/globals.h"
+#include <SDL.h>
+#endif
+
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -63,6 +71,15 @@ bool test_input() {
     gInputMovementFrozen = 0;
     keys.key('X', false);
     ok = check(1) && ok;
+    keys.focus(false);
+    keys.focus(true);
+    ok = check(0) && ok;
+    keys.key(0x26, true);
+    keys.key(0x26, false);
+    ok = check(0, 0x26, 1) && ok;
+    ok = check(0, 0, 1) && ok;
+    keys.key('Z', true);
+    keys.character('\r');
     keys.focus(false);
     keys.focus(true);
     ok = check(0) && ok;
@@ -195,6 +212,93 @@ bool test_unavailable_intro_video() {
     return false;
 }
 
+#ifdef GEX_TEST_SDL_GAMEPAD
+int test_gamepad() {
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    SDL_SetMainReady();
+    auto window = gex::VideoWindow::create();
+    if (!window)
+        return 1;
+    for (int i = 0; i < SDL_NumJoysticks(); ++i)
+        if (SDL_IsGameController(i))
+            return 77;
+    window->keyboard().focus(true);
+    const int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX,
+                                                SDL_CONTROLLER_BUTTON_MAX, 0);
+    if (index < 0) {
+        std::fprintf(stderr, "virtual controller attach failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_Joystick *stick = SDL_JoystickOpen(index);
+    if (!stick) {
+        SDL_JoystickDetachVirtual(index);
+        return 1;
+    }
+    const auto poll = [&](bool sample = true) {
+        window->pump();
+        return window->read_actions(sample);
+    };
+    const auto button = [&](SDL_GameControllerButton b, bool down) {
+        return SDL_JoystickSetVirtualButton(stick, b, down) == 0;
+    };
+    using gex::Action;
+    using gex::action;
+    using gex::MenuDirection;
+
+    bool ok = button(SDL_CONTROLLER_BUTTON_A, true);
+    ok &= SDL_JoystickSetVirtualAxis(stick, SDL_CONTROLLER_AXIS_LEFTX, -16000) == 0;
+    auto frame = poll(false);
+    ok &= frame.primary == 0 && frame.direction == MenuDirection::Left && frame.character == '\r';
+    frame = poll();
+    ok &= frame.primary == (action(Action::Left) | action(Action::Jump)) && frame.direction == MenuDirection::None &&
+          !frame.character && window->gamepad_skip_pressed();
+
+    ok &= button(SDL_CONTROLLER_BUTTON_A, false) && button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, true) &&
+          button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, true);
+    ok &= SDL_JoystickSetVirtualAxis(stick, SDL_CONTROLLER_AXIS_LEFTX, 5000) == 0;
+    frame = poll();
+    ok &= frame.primary == (action(Action::AlternateLash) | action(Action::Run));
+    ok &= button(SDL_CONTROLLER_BUTTON_DPAD_UP, true);
+    frame = poll();
+    ok &= (frame.primary & action(Action::Up)) && frame.direction == MenuDirection::Up;
+    ok &= button(SDL_CONTROLLER_BUTTON_DPAD_UP, false);
+
+    gGameLevelFlowState = 1;
+    gCurrentLevelIndex = 1;
+    ok &= button(SDL_CONTROLLER_BUTTON_START, true);
+    poll();
+    ok &= gGraphicsRedrawRequested && gMusicPlaybackPaused;
+    poll();
+    ok &= gGraphicsRedrawRequested && gMusicPlaybackPaused;
+    ok &= button(SDL_CONTROLLER_BUTTON_START, false);
+    poll();
+    ok &= button(SDL_CONTROLLER_BUTTON_START, true);
+    poll();
+    ok &= !gGraphicsRedrawRequested && !gMusicPlaybackPaused;
+
+    window->keyboard().focus(false);
+    ok &= button(SDL_CONTROLLER_BUTTON_BACK, true);
+    frame = poll();
+    ok &= !frame.focused && !frame.primary && !frame.character && !window->gamepad_skip_pressed();
+    window->keyboard().focus(true);
+    ok &= !poll().character;
+    ok &= button(SDL_CONTROLLER_BUTTON_BACK, false);
+    poll(false);
+    ok &= button(SDL_CONTROLLER_BUTTON_BACK, true);
+    ok &= poll(false).character == 0x1b;
+
+    SDL_JoystickClose(stick);
+    ok &= SDL_JoystickDetachVirtual(index) == 0;
+    ok &= !poll().primary && !window->gamepad_skip_pressed();
+    if (!ok)
+        std::fputs("virtual gamepad mapping, pause, focus or disconnect failed\n", stderr);
+    return ok ? 0 : 1;
+#else
+    return 77;
+#endif
+}
+#endif
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -204,6 +308,10 @@ int main(int argc, char **argv) {
         return test_window() ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--posted-close") == 0)
         return test_posted_close() ? 0 : 1;
+#ifdef GEX_TEST_SDL_GAMEPAD
+    if (argc == 2 && std::strcmp(argv[1], "--gamepad") == 0)
+        return test_gamepad();
+#endif
     std::fputs("usage: gex_input_test [--window | --posted-close]\n", stderr);
     return 2;
 }

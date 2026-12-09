@@ -1,9 +1,6 @@
 #include "touch_input.h"
 
-#include "gex/engine/audio_api.h"
-#include "gex/engine/globals.h"
-#include "gex/game/globals.h"
-#include "gex/engine/render_api.h"
+#include "../gamepad.h"
 #include "gex/game/settings.h"
 
 #include <SDL.h>
@@ -13,7 +10,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 
 namespace {
 
@@ -36,23 +32,9 @@ std::uint32_t g_prev_touch_dirs = 0;
 std::uint32_t g_seen_pause_count = 0;
 std::uint32_t g_seen_back_count = 0;
 
-SDL_GameController *g_controller = nullptr;
-std::uint32_t g_prev_pad_buttons = 0;
-std::uint32_t g_prev_pad_dirs = 0;
+} // namespace
 
-void handle_pause_trigger(gex::InputFrame &frame) {
-    const bool in_gameplay_level = gGameLevelFlowState == 1 && !gDemoShowing && !gLevelM1EnterLevelStateFlag &&
-                                   (gCurrentLevelIndex < 63 || gCurrentLevelIndex > 69);
-    if (gGraphicsRedrawRequested != 0 && gMusicPlaybackPaused != 0) {
-        gGraphicsRedrawRequested = 0;
-        gMusicPlaybackPaused = 0;
-    } else if (in_gameplay_level && gGraphicsRedrawRequested == 0) {
-        gGraphicsRedrawRequested = 1;
-        gMusicPlaybackPaused = 1;
-    } else {
-        frame.character = 0x1b;
-    }
-}
+namespace gex::android {
 
 void notify_physical_controller_connected(bool connected) {
     JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
@@ -74,68 +56,15 @@ void notify_physical_controller_connected(bool connected) {
     env->DeleteLocalRef(activity);
 }
 
-void open_first_controller() {
-    if (g_controller && SDL_GameControllerGetAttached(g_controller)) {
-        notify_physical_controller_connected(true);
-        return;
-    }
-    if (g_controller) {
-        SDL_GameControllerClose(g_controller);
-        g_controller = nullptr;
-    }
-    bool found_physical_joystick = false;
-    const int num = SDL_NumJoysticks();
-    for (int i = 0; i < num; ++i) {
-        if (SDL_IsGameController(i)) {
-            g_controller = SDL_GameControllerOpen(i);
-            if (g_controller) {
-                notify_physical_controller_connected(true);
-                return;
-            }
-        }
-#if SDL_VERSION_ATLEAST(2, 0, 14)
-        if (SDL_JoystickIsVirtual(i))
-            continue;
-#endif
-        const char *name = SDL_JoystickNameForIndex(i);
-        if (name && std::strstr(name, "Accelerometer") != nullptr)
-            continue;
-        found_physical_joystick = true;
-    }
-    notify_physical_controller_connected(found_physical_joystick);
-}
-
-} // namespace
-
 extern "C" void gex_android_apply_avoid_notch(int enabled);
 
-namespace gex::android {
-
 void init_input() {
-    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
-    SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
-    open_first_controller();
     const GexSettings *settings = gex_settings_get();
     if (settings) {
         gex_android_apply_avoid_notch(settings->avoid_notch);
         gex_settings_apply_controls();
     }
 }
-
-void shutdown_input() {
-    if (g_controller) {
-        SDL_GameControllerClose(g_controller);
-        g_controller = nullptr;
-    }
-}
-
-void handle_controller_event(const SDL_Event &event) {
-    if (event.type == SDL_CONTROLLERDEVICEADDED || event.type == SDL_CONTROLLERDEVICEREMOVED ||
-        event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED) {
-        open_first_controller();
-    }
-}
-
 bool is_skip_pressed() {
     if (g_touch_button_mask.load(std::memory_order_acquire) != 0)
         return true;
@@ -149,25 +78,10 @@ bool is_skip_pressed() {
         g_seen_back_count = back_now;
         return true;
     }
-    if (g_controller && SDL_GameControllerGetAttached(g_controller)) {
-        static constexpr SDL_GameControllerButton skip_btns[] = {
-            SDL_CONTROLLER_BUTTON_A,
-            SDL_CONTROLLER_BUTTON_B,
-            SDL_CONTROLLER_BUTTON_X,
-            SDL_CONTROLLER_BUTTON_Y,
-            SDL_CONTROLLER_BUTTON_START,
-            SDL_CONTROLLER_BUTTON_BACK,
-        };
-        for (SDL_GameControllerButton btn : skip_btns) {
-            if (SDL_GameControllerGetButton(g_controller, btn) != 0)
-                return true;
-        }
-    }
     return false;
 }
 
 void merge_input(bool sample_primary, InputFrame &frame) {
-    // 1. Touch controls from RadialGamePad.
     const std::uint32_t t_btn = g_touch_button_mask.load(std::memory_order_acquire);
     const std::uint32_t t_dir = g_touch_dir_mask.load(std::memory_order_acquire);
     const std::uint32_t t_btn_pressed = t_btn & ~g_prev_touch_buttons;
@@ -194,77 +108,24 @@ void merge_input(bool sample_primary, InputFrame &frame) {
     if (t_btn & (1u << kBtnRun))
         bits |= action(Action::Run);
 
-    // 2. Physical SDL_GameController (Bluetooth / USB / Android TV / handheld).
-    std::uint32_t p_btn = 0;
-    std::uint32_t p_dir = 0;
-    if (g_controller && SDL_GameControllerGetAttached(g_controller)) {
-        const Sint16 lx = SDL_GameControllerGetAxis(g_controller, SDL_CONTROLLER_AXIS_LEFTX);
-        const Sint16 ly = SDL_GameControllerGetAxis(g_controller, SDL_CONTROLLER_AXIS_LEFTY);
-        constexpr Sint16 kDeadzone = 10000;
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_DPAD_UP) || ly < -kDeadzone)
-            p_dir |= 1u << 0;
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN) || ly > kDeadzone)
-            p_dir |= 1u << 1;
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT) || lx < -kDeadzone)
-            p_dir |= 1u << 2;
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || lx > kDeadzone)
-            p_dir |= 1u << 3;
-
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_A))
-            p_btn |= 1u << kBtnJump;
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_X))
-            p_btn |= 1u << kBtnWhip;
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_B))
-            p_btn |= 1u << kBtnLash;
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_Y) ||
-            SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) ||
-            SDL_GameControllerGetAxis(g_controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000)
-            p_btn |= 1u << kBtnRun;
-        if (SDL_GameControllerGetButton(g_controller, SDL_CONTROLLER_BUTTON_START))
-            p_btn |= 1u << kBtnPause;
-    }
-
-    const std::uint32_t p_btn_pressed = p_btn & ~g_prev_pad_buttons;
-    const std::uint32_t p_dir_pressed = p_dir & ~g_prev_pad_dirs;
-    g_prev_pad_buttons = p_btn;
-    g_prev_pad_dirs = p_dir;
-
-    if (p_dir & (1u << 0))
-        bits |= action(Action::Up);
-    if (p_dir & (1u << 1))
-        bits |= action(Action::Down);
-    if (p_dir & (1u << 2))
-        bits |= action(Action::Left);
-    if (p_dir & (1u << 3))
-        bits |= action(Action::Right);
-    if (p_btn & (1u << kBtnJump))
-        bits |= action(Action::Jump);
-    if (p_btn & (1u << kBtnWhip))
-        bits |= action(Action::Whip);
-    if (p_btn & (1u << kBtnLash))
-        bits |= action(Action::Lash);
-    if (p_btn & (1u << kBtnRun))
-        bits |= action(Action::Run);
-
     if (sample_primary)
         frame.primary |= bits;
 
     // Menu navigation directions (edge-triggered).
-    const std::uint32_t dir_pressed = t_dir_pressed | p_dir_pressed;
     if (frame.direction == MenuDirection::None) {
-        if (dir_pressed & (1u << 0))
+        if (t_dir_pressed & (1u << 0))
             frame.direction = MenuDirection::Up;
-        else if (dir_pressed & (1u << 1))
+        else if (t_dir_pressed & (1u << 1))
             frame.direction = MenuDirection::Down;
-        else if (dir_pressed & (1u << 2))
+        else if (t_dir_pressed & (1u << 2))
             frame.direction = MenuDirection::Left;
-        else if (dir_pressed & (1u << 3))
+        else if (t_dir_pressed & (1u << 3))
             frame.direction = MenuDirection::Right;
     }
 
     // Pause / Back / Confirm edge triggers.
     const std::uint32_t pause_now = g_touch_pause_count.load(std::memory_order_acquire);
-    const bool pause_triggered = (pause_now != g_seen_pause_count) || ((p_btn_pressed & (1u << kBtnPause)) != 0);
+    const bool pause_triggered = pause_now != g_seen_pause_count;
     g_seen_pause_count = pause_now;
 
     const std::uint32_t back_now = g_touch_back_count.load(std::memory_order_acquire);
@@ -272,10 +133,10 @@ void merge_input(bool sample_primary, InputFrame &frame) {
     g_seen_back_count = back_now;
 
     if (pause_triggered) {
-        handle_pause_trigger(frame);
+        apply_pause_input(frame);
     } else if (back_triggered) {
         frame.character = 0x1b;
-    } else if (((t_btn_pressed | p_btn_pressed) & (1u << kBtnJump)) != 0 && frame.character == 0) {
+    } else if ((t_btn_pressed & (1u << kBtnJump)) != 0 && frame.character == 0) {
         frame.character = '\r';
     }
 }

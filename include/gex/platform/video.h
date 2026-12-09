@@ -41,6 +41,7 @@ class Keyboard {
     }
     unsigned char take_character();
     short async_state(unsigned code);
+    InputFrame read_actions(bool sample_primary);
 
   private:
     bool has_focus{true};
@@ -55,6 +56,9 @@ class VideoWindow {
 
     virtual ~VideoWindow() = default;
     virtual bool pump() = 0;
+    virtual bool gamepad_skip_pressed() {
+        return false;
+    }
     virtual bool present(FrameView frame) = 0;
     virtual bool present_rgb(RgbFrameView frame) {
         (void)frame;

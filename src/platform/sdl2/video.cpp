@@ -2,6 +2,7 @@
 #include "gex/engine/render_api.h"
 #include "gex/game/settings.h"
 #include "gex/platform/pixel_scaler.h"
+#include "gamepad.h"
 #ifdef __ANDROID__
 #include "../android/touch_input.h"
 #endif
@@ -67,9 +68,6 @@ unsigned virtual_key(SDL_Keycode symbol) {
 class SdlWindow final : public gex::VideoWindow {
   public:
     ~SdlWindow() override {
-#ifdef __ANDROID__
-        gex::android::shutdown_input();
-#endif
         if (sharp_target)
             SDL_DestroyTexture(sharp_target);
         if (rgb_texture)
@@ -165,8 +163,10 @@ class SdlWindow final : public gex::VideoWindow {
         if (!sync_viewport())
             return false;
 
+        gamepad.init();
 #ifdef __ANDROID__
         gex::android::init_input();
+        gex::android::notify_physical_controller_connected(gamepad.connected());
 #else
         SDL_StartTextInput();
 #endif
@@ -178,7 +178,12 @@ class SdlWindow final : public gex::VideoWindow {
 #ifdef __ANDROID__
         gex::android::merge_input(sample_primary, frame);
 #endif
+        gamepad.merge(sample_primary, frame);
         return frame;
+    }
+
+    bool gamepad_skip_pressed() override {
+        return keyboard().focused() && gamepad.skip_pressed();
     }
 
     bool pump() override {
@@ -189,6 +194,12 @@ class SdlWindow final : public gex::VideoWindow {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT)
                 return false;
+            if (gamepad.handle_event(event)) {
+#ifdef __ANDROID__
+                gex::android::notify_physical_controller_connected(gamepad.connected());
+#endif
+                continue;
+            }
 #ifdef __ANDROID__
             if (event.type == SDL_APP_WILLENTERBACKGROUND) {
                 keyboard().focus(false);
@@ -199,11 +210,6 @@ class SdlWindow final : public gex::VideoWindow {
                 sync_viewport();
                 if (has_frame)
                     paint();
-                continue;
-            }
-            if (event.type == SDL_CONTROLLERDEVICEADDED || event.type == SDL_CONTROLLERDEVICEREMOVED ||
-                event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED) {
-                gex::android::handle_controller_event(event);
                 continue;
             }
 #endif
@@ -541,8 +547,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void set_upscale_filter(int filter) override {
-        if (filter < GEX_UPSCALE_NONE || filter > GEX_UPSCALE_2XSAI)
-            filter = GEX_UPSCALE_NONE;
+        filter = gex_normalize_upscale_filter(filter);
         if (upscale_filter == filter)
             return;
         upscale_filter = filter;
@@ -690,6 +695,7 @@ class SdlWindow final : public gex::VideoWindow {
     int windowed_scale = 3;
     bool supports_render_target = false;
     bool video_initialized = false;
+    gex::SdlGamepad gamepad;
     bool fullscreen = false;
     bool has_frame = false;
     bool presenting_rgb = false;

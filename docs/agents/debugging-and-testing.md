@@ -1,0 +1,98 @@
+# Guide: Debugging & Testing
+
+Read this when diagnosing bugs, crashes, sanitizer failures, or verifying changes.
+
+## Isolate the Failure
+
+1. Record the failing command, commit, platform/backend, renderer, and relevant
+   settings. Confirm the symptom on an unchanged baseline when possible.
+2. Choose the smallest reproducer: a CTest case (`asset-setup` for picker
+   logic; see the command below), an odd-address component fixture for
+   packed data, or the retail boot fixture for startup-to-hub behavior. See
+   [Testing & Verification](../testing.md) for fixture coverage.
+3. Compare software-rendered `linux-null` and `linux-native` when both can
+   exercise the symptom. A failure on both points toward shared code; a
+   failure on only one points toward a backend or configuration difference.
+   `NULL` cannot verify window events, real audio output, or custom rendering.
+4. Capture the first failing assertion or symbolized stack before changing
+   code. Fix the root cause, rerun the same reproducer, and then check the
+   affected backend and nearest regression tests.
+
+## Validate on an Emulator or Device
+
+Use the actual target artifact for rendering, timing, input, audio, or storage
+changes. Record emulator/device version, renderer, and relevant settings
+(for example, Flycast's dynarec state for timing comparisons). Use disposable
+save/settings data and mute automated runs. Compare the same scene and input
+against the baseline. If only cross-compilation is available, report that the
+runtime behavior was not verified. See [Packaging & Release](release-and-packaging.md)
+for clean-install checks.
+
+## Test Suites
+
+### 1. Standard CTest Suites (Fast, No Retail Assets Needed)
+
+Run from the repository root. Start with `linux-null` for shared logic;
+add `linux-native` when SDL2 or desktop presentation is affected or when
+checking a shared interface on both backends. See
+[build prerequisites](../building.md#prerequisites) if configure fails.
+
+```sh
+cmake --preset linux-null &&
+  cmake --build --preset linux-null &&
+  SDL_AUDIODRIVER=dummy ctest --preset linux-null --no-tests=error
+
+# Focused example: desktop asset-picker logic without opening a GUI.
+cmake --preset linux-native &&
+  cmake --build --preset linux-native --target gex_asset_setup_test &&
+  SDL_AUDIODRIVER=dummy ctest --preset linux-native --no-tests=error -R '^asset-setup$'
+```
+
+For the full SDL2 suite, build `linux-native` without `--target` and run
+its CTest command without `-R`. Keep `SDL_AUDIODRIVER=dummy` on automated
+native runs. `--no-tests=error` catches a wrong selector or a cache with
+`BUILD_TESTING=OFF`.
+
+### 2. Native-Width Component Tests (ASan + UBSan)
+```sh
+cd tests/native
+cmake --preset native-components
+cmake --build --preset native-components
+SDL_AUDIODRIVER=dummy ctest --preset native-components --no-tests=error
+```
+Tests archives, packed parallax, scripts, VRAM upload queue, palettes, object intro tracker, and music streaming with odd-address buffers.
+
+### 3. Retail Headless Boot Test (`gex_boot_test`)
+Requires a [supported local retail folder](../building.md#required-retail-game-files).
+Build `gex_boot_test` with the `linux-native` preset first. From the repository
+root, isolate save and settings files in a unique scratch directory under `bin/`:
+```sh
+(
+  build_dir="$PWD/build/linux-native"
+  mkdir -p bin || exit 1
+  scratch=$(mktemp -d "$PWD/bin/boot-test.XXXXXX") || exit 1
+  trap 'rm -f "$scratch/save.bin" "$scratch/settings.bin"; rmdir "$scratch"' EXIT
+  cd /path/to/retail/Gex || exit 1
+  GEX_SAVE_PATH="$scratch/save.bin" GEX_SETTINGS_PATH="$scratch/settings.bin" \
+    SDL_AUDIODRIVER=dummy UBSAN_OPTIONS=halt_on_error=1 \
+    "$build_dir/gex_boot_test" ./GEX.exe --silent
+)
+```
+Drop `--silent` and leave `GEX_BOOT_SILENT` unset to also exercise playback
+with the SDL dummy device. The audio-enabled check needs `MUS/` and `VFX/`.
+
+### 4. Retail Resource & Terrain Fixture (`gex_cdio_test`)
+Build `gex_cdio_test` with the `linux-native` preset. Run from the retail folder
+with `SDL_AUDIODRIVER=dummy`; see [fixture coverage and flags](../testing.md#retail-resource--terrain-fixtures-gex_cdio_test).
+
+## Common Failure Modes & Where to Look
+
+| Symptom | Likely Cause & Fix |
+| --- | --- |
+| Undefined reference to legacy Win32 symbol at link time | Read the linker's referring object. If it is `retail_tables_runtime.cpp`, inspect how the generator selected that callback. Do not exclude a callback solely to silence the linker. |
+| `gex::load_retail_data_from_exe()` fails | Check the first startup error and compare the selected retail executable with the [reference fingerprint](../building.md#required-retail-game-files). The loader reads the path supplied by its caller; see `src/game/core/retail_data.cpp`. |
+| `gex_boot_test` stalls on title/save screen | Verify isolated save/settings paths and inspect the title and hub frame counts. If input is implicated, trace held and just-pressed actions in `tests/boot.cpp`. |
+| `runtime error: load of misaligned address` (UBSan) | Direct cast of packed asset pointer instead of bytewise little-endian read. Fix with bytewise helper. |
+| `gex_save_test` fails on remote IDs | `gRemoteObjectId` is zero-initialized until `GEX.exe` loads; unit tests must seed synthetic fixtures. |
+| Audio hangs or errors in CI/headless | Check the selected backend and use the [silent settings for SDL2 or Wine](../testing.md#silent--headless-execution). A run with the sound worker disabled does not validate PCM. |
+| Checking for accidental retail data | A `strings` scan is only a spot check; it cannot detect arbitrary binary tables or compressed files. Audit build inputs and staged files as described in [Packaging & Release](release-and-packaging.md). |

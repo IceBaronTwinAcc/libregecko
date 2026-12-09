@@ -30,6 +30,7 @@ using gex::uwp::HString;
 ABI::Windows::UI::Core::ICoreWindow *g_core_window = nullptr;
 ABI::Windows::UI::Core::ICoreDispatcher *g_core_dispatcher = nullptr;
 gex::VideoWindow *g_active_video = nullptr;
+bool g_window_active = false;
 std::atomic<bool> g_window_closed{false};
 std::atomic<bool> g_window_resized{false};
 std::atomic<int> g_window_width{1920};
@@ -237,6 +238,25 @@ class GexFrameworkView final : public ABI::Windows::ApplicationModel::Core::IFra
         window->add_Closed(closed_cb, &tok);
         closed_cb->Release();
 
+        using ActivatedHandler =
+            ABI::Windows::Foundation::ITypedEventHandler<ABI::Windows::UI::Core::CoreWindow *,
+                                                         ABI::Windows::UI::Core::WindowActivatedEventArgs *>;
+        auto *activated_cb = make_typed_handler<ActivatedHandler, ABI::Windows::UI::Core::ICoreWindow,
+                                                ABI::Windows::UI::Core::IWindowActivatedEventArgs>(
+            [](auto *, ABI::Windows::UI::Core::IWindowActivatedEventArgs *args) {
+                using namespace ABI::Windows::UI::Core;
+                CoreWindowActivationState state{};
+                if (args && SUCCEEDED(args->get_WindowActivationState(&state))) {
+                    g_window_active = state != CoreWindowActivationState_Deactivated;
+                    if (g_active_video)
+                        g_active_video->keyboard().focus(g_window_active);
+                }
+            });
+        const HRESULT activation_result = window->add_Activated(activated_cb, &tok);
+        activated_cb->Release();
+        if (FAILED(activation_result))
+            return activation_result;
+
         using SizeHandler =
             ABI::Windows::Foundation::ITypedEventHandler<ABI::Windows::UI::Core::CoreWindow *,
                                                          ABI::Windows::UI::Core::WindowSizeChangedEventArgs *>;
@@ -273,8 +293,10 @@ class GexFrameworkView final : public ABI::Windows::ApplicationModel::Core::IFra
                     }
                 }
             });
-        window->add_KeyDown(key_down_cb, &tok);
+        const HRESULT key_down_result = window->add_KeyDown(key_down_cb, &tok);
         key_down_cb->Release();
+        if (FAILED(key_down_result))
+            return key_down_result;
 
         auto *key_up_cb = make_typed_handler<KeyHandler, ABI::Windows::UI::Core::ICoreWindow,
                                              ABI::Windows::UI::Core::IKeyEventArgs>(
@@ -293,8 +315,10 @@ class GexFrameworkView final : public ABI::Windows::ApplicationModel::Core::IFra
                     }
                 }
             });
-        window->add_KeyUp(key_up_cb, &tok);
+        const HRESULT key_up_result = window->add_KeyUp(key_up_cb, &tok);
         key_up_cb->Release();
+        if (FAILED(key_up_result))
+            return key_up_result;
 
         using CharHandler =
             ABI::Windows::Foundation::ITypedEventHandler<ABI::Windows::UI::Core::CoreWindow *,
@@ -309,8 +333,10 @@ class GexFrameworkView final : public ABI::Windows::ApplicationModel::Core::IFra
                     gex::uwp::on_core_char_event(static_cast<unsigned>(ch));
                 }
             });
-        window->add_CharacterReceived(char_cb, &tok);
+        const HRESULT char_result = window->add_CharacterReceived(char_cb, &tok);
         char_cb->Release();
+        if (FAILED(char_result))
+            return char_result;
 
         suppress_system_back_navigation();
 
@@ -357,6 +383,7 @@ class GexFrameworkView final : public ABI::Windows::ApplicationModel::Core::IFra
         }
 
         g_active_video = window.get();
+        window->keyboard().focus(g_window_active);
         gex::bind_video_window(window.get());
         gex_settings_apply_all();
 
@@ -466,13 +493,17 @@ void request_window_close() {
 }
 
 void on_core_key_event(unsigned vk, bool down) {
-    if (g_active_video && vk < 256u) {
-        g_active_video->keyboard().key(vk, down);
-    }
+    if (!g_active_video || !g_window_active || vk >= 256u)
+        return;
+    auto &keyboard = g_active_video->keyboard();
+    keyboard.key(vk, down);
+    if (down && (vk == '\b' || vk == '\t' || vk == '\r' || vk == 0x1b))
+        keyboard.character(static_cast<unsigned char>(vk));
 }
 
 void on_core_char_event(unsigned ch) {
-    if (g_active_video && ch < 256u) {
+    // Menu control keys are handled by KeyDown, even if CoreWindow does not emit text.
+    if (g_active_video && g_window_active && ch >= ' ' && ch < 256u) {
         g_active_video->keyboard().character(static_cast<unsigned char>(ch));
     }
 }

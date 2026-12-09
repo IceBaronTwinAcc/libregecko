@@ -1,0 +1,53 @@
+# Guide: Existing Platforms & Adding New Platforms
+
+Read this when modifying platform-specific code or adding a new target platform.
+
+## Existing Platform Matrix
+
+| Platform | `GEX_PLATFORM_BACKEND` | Key Source Files | Output / Packaging |
+| --- | --- | --- | --- |
+| Linux | `SDL2` (auto) | `src/platform/sdl2/*`, `asset_picker_linux.cpp`, `launcher.cpp` | `gex` |
+| Windows (MinGW) | `WIN32` (auto) | `src/platform/win32/*`, `launcher.cpp` | `Gex.exe` |
+| Windows / Xbox (UWP) | `UWP` | `src/platform/uwp/main.cpp`, `src/platform/uwp/asset_picker.cpp`, `uwp/AppxManifest.xml` | `Gex.exe` (`gex_uwp` target) |
+| macOS | `SDL2` | `src/platform/sdl2/*`, `src/platform/macos/asset_picker.mm`, `launcher.cpp` | `Gex` |
+| Android | `SDL2` | `GexSetupActivity.kt` (import), `GexActivity.kt`, `src/platform/android/touch_input.cpp` | `libmain.so` / APK |
+| WebAssembly | `SDL2` (Emscripten) | `web/gex_boot.js` (import and persistence), `src/platform/launcher.cpp` | `gex_web.js` + `.wasm` |
+| Sega Dreamcast | `DREAMCAST` (`CUSTOM` renderer) | `src/platform/dreamcast/*` | `gex_dc.elf` |
+| Headless / CI | `NULL` | `src/platform/null/*`, `asset_picker_stub.cpp`, `launcher.cpp` | `gex` |
+
+## Adjusting an Existing Platform
+
+1. Keep platform-specific `#ifdef`s inside `src/platform/` (avoid sprinkling `#ifdef __ANDROID__` or `#ifdef GEX_UWP` into `src/engine/` or `src/game/` unless strictly required for UI options like `options_menu.cpp`).
+2. Apply the [branding and user-visible text policy](licensing-and-branding.md#3-branding-naming--user-visible-text-rules). Do not rename existing package IDs, save paths, JNI symbols, or loader filenames just to enforce branding; they are compatibility boundaries.
+3. If modifying a shared `sdl2/` file, check impact on Linux, macOS, Android, and WebAssembly (all four use `GEX_PLATFORM_BACKEND=SDL2`).
+4. Cross-compile any affected targets available under `build/` (e.g., `cmake --build build/mingw --target gex_desktop`, `cmake --build build/uwp-x64 --target gex_uwp`, `cmake --build build/wasm`).
+5. For installer, app bundle, or disc image changes, follow [Packaging & Release](release-and-packaging.md). A successful cross-build does not verify installation or runtime behavior.
+
+## Checklist: Adding a New Platform
+
+Follow these steps in order:
+
+1. **Decide backend reuse:**
+   - If the platform has SDL2, extend the `SDL2` branch in `CMakeLists.txt` (like `ANDROID`, `EMSCRIPTEN`, `APPLE`).
+   - Otherwise, add a backend in `CMakeLists.txt`: update the cache choices, validation, source selection, and target branch. Create `src/platform/<name>/`.
+2. **Implement required PAL units (`include/gex/platform/`):**
+   - `timer.cpp` — monotonic clock + sleep (`timer.h`).
+   - `pcm_output.cpp` — audio output backend (`audio.h`, `pcm_output.h`).
+   - `video.cpp` — `VideoWindow` creation, event pump, frame presentation (`video.h`).
+   - `joystick.cpp` / input glue — logical actions (`input.h`).
+   - `memory.cpp` — if not using default `stdio`/malloc allocator.
+   - Asset I/O — reuse `src/platform/stdio/cdio.cpp` if it fits or implement the `gex_cdio_*` contract in `include/gex/platform/fs.h`. Check seek widths, case lookup, and file cleanup.
+   - `save_file.cpp` — reuse `src/platform/stdio/save_file.cpp` if POSIX/stdio paths work, or implement platform save storage (like `dreamcast/save_vmu.cpp`).
+   - Asset picker — implement `asset_picker.cpp` or link `src/platform/asset_picker_stub.cpp` if the platform handles asset selection in its own shell/UI.
+3. **Renderer selection:**
+   - Default to `GEX_RENDERER_BACKEND=SOFTWARE`.
+   - Only use `CUSTOM` if implementing a dedicated `gex::RendererBackend` (hardware GPU/PVR).
+4. **Entrypoint & asset loading:**
+   - Reuse `src/platform/launcher.cpp` if standard `main(argc, argv)` works, or write `src/platform/<name>/main.cpp` calling `gex::load_retail_data_from_exe()` before `GameMain`.
+5. **Toolchain & CMake wiring:**
+   - Add toolchain file in `cmake/<name>.cmake` (if cross-compiling) and optionally a preset in `CMakePresets.json`.
+   - Wire sources, link libraries, and optional static FFmpeg prefix in `CMakeLists.txt`.
+   - Set `OUTPUT_NAME` to `"Gex"` (or `"gex"` on case-sensitive Unix where a sibling `Gex/` folder may exist).
+6. **Documentation & licensing:**
+   - Document build prerequisites and commands in `docs/building.md`.
+   - Report any new SDK/library dependencies and their licenses to the user; do not edit `README.md` unless explicitly requested (see [licensing-and-branding.md](licensing-and-branding.md)).

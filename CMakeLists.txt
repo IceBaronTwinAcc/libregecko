@@ -40,8 +40,9 @@ if(NOT GEX_RENDERER_BACKEND STREQUAL "SOFTWARE" AND NOT GEX_RENDERER_BACKEND STR
 endif()
 
 add_library(gex_platform STATIC src/platform/video.cpp src/platform/pixel_scaler.cpp src/platform/keyboard.cpp src/platform/renderer.cpp
+    src/platform/gamepad.cpp
     src/platform/window_error.cpp src/platform/services.cpp src/platform/sound_worker.cpp)
-# Keep per-pixel CPU scalers (xBRZ, Super-xBR, 2xSaI) fast even in unoptimized/Debug builds.
+# Keep per-pixel CPU scalers fast even in unoptimized/Debug builds.
 set_source_files_properties(src/platform/pixel_scaler.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<AND:$<CXX_COMPILER_ID:Clang,AppleClang,GNU>,$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>>:-O2>")
 target_include_directories(gex_platform PUBLIC include)
@@ -66,6 +67,9 @@ elseif(gex_backend STREQUAL "DREAMCAST")
         src/platform/dreamcast/video.cpp
         src/platform/dreamcast/pvr_renderer.cpp
         src/platform/dreamcast/save_vmu.cpp)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libmpeg2/libmpeg2/decode.c")
+        message(FATAL_ERROR "Dreamcast requires libmpeg2. Run: git submodule update --init -- third_party/libmpeg2")
+    endif()
     add_library(gex_libmpeg2 STATIC
         third_party/libmpeg2/libmpeg2/alloc.c
         third_party/libmpeg2/libmpeg2/cpu_accel.c
@@ -77,7 +81,7 @@ elseif(gex_backend STREQUAL "DREAMCAST")
         third_party/libmpeg2/libmpeg2/slice.c)
     target_include_directories(gex_libmpeg2
         PUBLIC third_party/libmpeg2/include
-        PRIVATE third_party/libmpeg2/config_dc third_party/libmpeg2/libmpeg2)
+        PRIVATE cmake/dreamcast/libmpeg2 third_party/libmpeg2/libmpeg2)
     target_compile_options(gex_libmpeg2 PRIVATE
         -O3 -fno-lto -fomit-frame-pointer -fbuiltin -DNDEBUG -w)
     target_link_libraries(gex_platform PRIVATE gex_libmpeg2)
@@ -91,7 +95,7 @@ if(gex_backend STREQUAL "WIN32")
     target_sources(gex_platform PRIVATE src/platform/win32/video.cpp src/platform/win32/services.cpp
         src/platform/win32/timer.cpp src/platform/win32/sound.cpp src/platform/win32/joystick.cpp
         src/platform/win32/pcm_output.cpp src/platform/asset_setup.cpp src/platform/win32/asset_picker.cpp)
-    target_link_libraries(gex_platform PRIVATE winmm dsound user32 gdi32 ole32 shell32 uuid)
+    target_link_libraries(gex_platform PRIVATE winmm dsound user32 gdi32 ole32 shell32 uuid xinput9_1_0)
     option(GEX_ENABLE_FFMPEG "Enable FFmpeg FMV playback when available" ON)
     set(GEX_FFMPEG_INSTALL_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-install"
         CACHE PATH "Prefix containing static FFmpeg libraries")
@@ -420,6 +424,15 @@ if(BUILD_TESTING)
     add_test(NAME recovered-timer COMMAND gex_timer_test)
     add_test(NAME recovered-cdio COMMAND gex_cdio_test)
     add_test(NAME recovered-input COMMAND gex_input_test)
+    if(gex_backend STREQUAL "SDL2" AND NOT (ANDROID OR EMSCRIPTEN))
+        target_compile_definitions(gex_input_test PRIVATE GEX_TEST_SDL_GAMEPAD=1 SDL_MAIN_HANDLED)
+        if(NOT APPLE)
+            target_include_directories(gex_input_test PRIVATE "${GEX_SDL2_INCLUDE_DIR}")
+        endif()
+        add_test(NAME sdl-gamepad COMMAND gex_input_test --gamepad)
+        set_tests_properties(sdl-gamepad PROPERTIES TIMEOUT 5 SKIP_RETURN_CODE 77
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    endif()
     add_test(NAME native-script-callbacks COMMAND gex_script_native_test)
     add_test(NAME music-stream COMMAND gex_music_test)
     add_test(NAME gex_pal_swap_test COMMAND gex_pal_swap_test)

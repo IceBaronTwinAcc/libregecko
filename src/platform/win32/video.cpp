@@ -1,6 +1,5 @@
 #include "gex/platform/video.h"
-
-#include <windows.h>
+#include "../xinput_gamepad.h"
 
 #include <array>
 #include <cstdio>
@@ -11,6 +10,16 @@ namespace {
 
 class WindowsWindow final : public gex::VideoWindow {
   public:
+    gex::InputFrame read_actions(bool sample_primary) override {
+        auto frame = gex::VideoWindow::read_actions(sample_primary);
+        gamepad.merge(sample_primary, frame);
+        return frame;
+    }
+
+    bool gamepad_skip_pressed() override {
+        return keyboard().focused() && gamepad.skip_pressed();
+    }
+
     ~WindowsWindow() override {
         if (window)
             DestroyWindow(window);
@@ -135,6 +144,7 @@ class WindowsWindow final : public gex::VideoWindow {
     bool paint_failed = false;
     bool presenting_rgb = false;
     HWND window = nullptr;
+    gex::XInputGamepad gamepad;
     BITMAPINFO info{};
     BITMAPINFO rgb_info{};
     int rgb_width = 0;

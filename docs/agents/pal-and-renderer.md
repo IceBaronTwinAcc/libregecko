@@ -1,0 +1,57 @@
+# Guide: Platform Abstraction Layer (PAL) & Renderer Work
+
+Read this when editing `include/gex/platform/` or shared files in `src/platform/`.
+
+## PAL Header Map (`include/gex/platform/`)
+
+| Header | Responsibility |
+| --- | --- |
+| `video.h` | `VideoWindow`, display modes, aspect ratio (4:3 / 16:9), RGB555/RGB888 presentation, vsync, fullscreen. |
+| `renderer.h` | `RendererBackend` interface binding engine draw lists to either software rasterizer or custom GPU renderer (e.g., Dreamcast PVR). |
+| `pixel_scaler.h` | Software upscalers (xBRZ 2x, Scale2x), display-fit helpers, and 2-pass `bilateral-2p` debanding filter. |
+| `audio.h` | PCM output lifecycle, sound worker thread, music streaming hooks. |
+| `input.h` | Logical game actions, keyboard/gamepad polling, text input, close request. |
+| `fs.h` | Read-only asset I/O and the writable `StorageBackend` interface. Path and case handling live in the backend. |
+| `timer.h` | Monotonic clock and frame-pacing sleep. |
+| `memory.h` | Tracked heap allocation wrappers. |
+| `asset_setup.h` | Required-file validation (`has_required_assets`, `missing_required_assets`), interactive folder picker (`AssetPickerHooks`), and asset copy with progress callback. |
+
+## Key Design Invariants
+
+### 1. Renderer Independence (`GEX_RENDERER_BACKEND`)
+- `SOFTWARE` (default except on Dreamcast): builds `gex_renderer_software` (`src/engine/render/software/*.cpp`) and defines `GEX_RENDERER_SOFTWARE=1` for the platform target.
+- `CUSTOM`: omits `gex_renderer_software` and defines `GEX_NO_SOFTWARE_FRAMEBUFFER=1`. The platform must bind a `gex::RendererBackend` before the first frame (see `src/platform/dreamcast/pvr_renderer.cpp`).
+- Any PAL change to `video.h` or `renderer.h` must compile under BOTH `SOFTWARE` and `CUSTOM`.
+
+### 2. Pixel Scaler & Debanding Pipeline (`src/platform/pixel_scaler.cpp`)
+- Debanding (`bilateral-2p`) runs **before** 2× pixel-art upscaling on the native-resolution RGB framebuffer, never after upscaling.
+- When changing image options, trace `src/game/ui/options_menu.cpp` through `src/game/core/settings.cpp` to the affected `VideoWindow` implementations. Do not assume a filter is used by every backend or by FMV presentation.
+- Any new filter or shader algorithm must be license-compatible with `GPL-2.0-or-later`; report its attribution details to the user and do not edit `README.md` unless explicitly requested (see [licensing-and-branding.md](licensing-and-branding.md)).
+
+### 3. Interactive Asset Setup (`asset_setup.h` / `asset_setup.cpp`)
+- Required files: `GEX.exe`, `SFX/GEX.SFX`, `IDL/GEX000.IDL`, `LEV/`. See [retail file layout](../building.md#required-retail-game-files) for optional media and the reference executable fingerprint.
+- The shared desktop setup expects these hooks, supplied by the desktop picker or the stub:
+  - `platform_show_asset_prompt()`
+  - `platform_show_asset_error()`
+  - `platform_pick_asset_folder()`
+  - `platform_pick_asset_folder_ex()` returning `AssetPickStatus` (`Selected`, `Cancelled`, or `Unavailable`).
+- Keep `AssetPickerHooks` backward-compatible with unit tests (`tests/asset_setup.cpp`): when `hooks != nullptr`, do not fall back to real GUI dialogs if `hooks->show_error` is `nullptr`.
+- Android, WebAssembly, and UWP have separate setup flows; see the [platform entry points](platforms.md#existing-platform-matrix).
+- Any new user-visible dialog/error text must come from the user (or use a placeholder and ask the user for final wording when done).
+
+### 4. FMV Playback (`src/platform/ffmpeg_video.cpp`)
+- The shared video connector uses a bound movie player first (Dreamcast), then FFmpeg when `GEX_HAVE_FFMPEG=1` and a display is bound. With no player available, FMV requests must fail cleanly without stalling startup or menus.
+
+### 5. Save & Settings Files (`src/platform/stdio/save_file.cpp`)
+- Non-Dreamcast builds share `stdio/save_file.cpp` with platform-specific paths. For desktop fixture runs, isolate both `GEX_SAVE_PATH` and `GEX_SETTINGS_PATH`.
+- Dreamcast uses `src/platform/dreamcast/save_vmu.cpp` (VMU).
+
+### 6. Gamepad Input
+- `src/platform/gamepad.cpp` owns the shared physical-button mapping, stick deadzone, menu edges, and Start pause behavior. Native adapters translate SDL2 GameController, XInput, or Dreamcast Maple state; keep legacy joystick bindings and Android touch controls separate.
+- Run the `sdl-gamepad` CTest case for automated hot-plug and input coverage. Check actual hardware or the browser for native discovery and button mapping.
+
+## Verification Checklist
+
+1. Start with the affected backend. For shared PAL changes, build and test both `linux-native` (`SDL2`) and `linux-null` (`NULL`).
+2. For a signature change, search for all implementations and callers, including the `stdio/` adapters, platform stubs, and test doubles. Use `CMakeLists.txt` to see which ones each target links.
+3. For changes to `asset_setup.*` or a picker, start with the [focused `asset-setup` test](debugging-and-testing.md#1-standard-ctest-suites-fast-no-retail-assets-needed). It covers shared setup logic, not the actual OS dialog; verify the dialog separately on the affected platform.

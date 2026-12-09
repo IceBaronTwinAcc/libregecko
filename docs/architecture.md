@@ -2,12 +2,12 @@
 
 ## Platform & Engine Boundaries
 
-The desktop backend handles file access, clock/sleep, window events, logical action sampling, RGB555 presentation, and playback of mono unsigned 8-bit PCM. The engine receives held actions, menu direction, text, and focus; desktop key mappings are interpreted by the backend. Only Linux and Windows desktop backends are included alongside the headless `NULL` backend.
+The platform layer handles file access, clocks and sleep, window events, logical action sampling, presentation, and audio output. The engine receives held actions, menu direction, text, and focus. SDL2 is shared by Linux, macOS, Android, and WebAssembly; Win32, UWP, Dreamcast, and headless `NULL` have separate backends.
 
 - **Asset I/O:** The asset API is read-only and uses unsigned 32-bit archive sizes and offsets, with signed 64-bit seek distances for absolute and relative positioning. All backends retain the archive's below-4-GiB file-position limit. SDL2 and NULL share the same regular-file asset reader, with ASCII case fallback on the filename.
 - **Audio & Threads:** DirectSound types and buffer-loss recovery are confined to the Windows backend. The sound worker uses a native procedure through the thread connector rather than a Windows thread-entry signature.
-- **Engine Ownership:** The recovered engine still owns the game loop, scheduler, tracked allocation, renderer, and audio cue and refill order. The in-game close request is delivered on the next input poll on both systems.
-- **AVI Playback:** AVI playback is not implemented on desktop: the connector reports an unavailable request without reporting successful playback, so startup will not wait for it.
+- **Engine Ownership:** The recovered engine owns the game loop, scheduler, tracked allocation, draw lists, and audio cue and refill order. The configured renderer consumes the draw lists; the platform handles presentation.
+- **Movie Playback:** The video connector delegates to a bound platform movie player first, then to FFmpeg if built in and a display is bound. With neither available, it reports playback unavailable. See [retail movie files](building.md#required-retail-game-files) for the AVI paths and the Dreamcast format.
 
 ## Native-Width & Alignment Portability
 
@@ -54,11 +54,11 @@ The desktop backend handles file access, clock/sleep, window events, logical act
 - Entity frame lookup, native object layout, entity construction, packed property-pointer relocation, remaining legacy entity/animation palette builders, and other transformed-sprite/entity frame readers remain separate work.
 - Several downstream sprite packet consumers retain legacy aligned readers and the draw-cache size guard.
 - Remaining staged translations still need auditing for x86 calling-convention attributes.
-- The full game's pointer guard remains in place. A successful compilation audit alone does not prove runtime layout, calling-signature, or endian independence. The latest native compilation inventory contains 223 failures, 1,099 compiled units, and three no-source rows; it is not a linked game.
+- A successful compilation audit alone does not establish runtime layout, calling-signature, or endian independence. Use the [component and retail fixtures](testing.md) to check behavior separately.
 
 ## Scope & Snapshot Substitutions
 
-- The `gex_recovered` archive alone is not executable; launchers link it with the platform backend and require the configured retail tables and assets.
+- The `gex_recovered` archive alone is not executable; launchers link it with a platform backend and load retail tables and assets at runtime.
 - The snapshot declares but does not define the opaque 8-bit sprite routine (`004457b0`); the port builds a restored historical decompilation attempt in its place.
 - The port corrects the recovered blended 4-bit sprite kernel (`00445ca0`) to match original packed-nibble, clipping, and half-blending behavior.
 - The port corrects left clipping and row-state updates in the blended direct-color kernel (`00446430`).

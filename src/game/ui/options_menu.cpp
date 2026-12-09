@@ -355,10 +355,8 @@ const char *upscale_filter_label(int filter) {
     switch (filter) {
     case GEX_UPSCALE_XBRZ:
         return "xBRZ";
-    case GEX_UPSCALE_SUPER_XBR:
-        return "Super-xBR";
-    case GEX_UPSCALE_2XSAI:
-        return "2xSaI";
+    case GEX_UPSCALE_SCALE2X:
+        return "Scale2x";
     case GEX_UPSCALE_NONE:
     default:
         return "None";
@@ -575,10 +573,17 @@ void adjust_video_option(int row, int delta) {
         s->scaling_filter = (s->scaling_filter + delta + 3) % 3;
         gex_settings_apply_video();
         break;
-    case kVidUpscaleFilter:
-        s->upscale_filter = (s->upscale_filter + delta + 4) % 4;
+    case kVidUpscaleFilter: {
+        constexpr GexUpscaleFilter filters[] = {GEX_UPSCALE_NONE, GEX_UPSCALE_XBRZ, GEX_UPSCALE_SCALE2X};
+        constexpr int count = sizeof(filters) / sizeof(filters[0]);
+        int index = 0;
+        for (int i = 1; i < count; ++i)
+            if (s->upscale_filter == filters[i])
+                index = i;
+        s->upscale_filter = filters[(index + delta + count) % count];
         gex_settings_apply_video();
         break;
+    }
     case kVidDeband:
         s->deband = s->deband ? 0 : 1;
         gex_settings_apply_video();

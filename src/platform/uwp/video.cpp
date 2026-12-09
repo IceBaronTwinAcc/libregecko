@@ -1,10 +1,8 @@
 #include "uwp_runtime.h"
 #include "shaders.h"
+#include "../xinput_gamepad.h"
 
-#include "gex/engine/audio_api.h"
-#include "gex/engine/globals.h"
 #include "gex/engine/render_api.h"
-#include "gex/game/globals.h"
 #include "gex/game/settings.h"
 #include "gex/platform/input.h"
 #include "gex/platform/pixel_scaler.h"
@@ -12,7 +10,6 @@
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
-#include <xinput.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -26,7 +23,6 @@ namespace {
 
 using gex::uwp::ComPtr;
 
-constexpr SHORT kThumbDeadzone = 8000;
 constexpr BYTE kTriggerThreshold = 64;
 
 class UwpVideoWindow final : public gex::VideoWindow {
@@ -180,9 +176,7 @@ class UwpVideoWindow final : public gex::VideoWindow {
     }
 
     void set_upscale_filter(int filter) override {
-        if (filter < GEX_UPSCALE_NONE || filter > GEX_UPSCALE_2XSAI)
-            filter = GEX_UPSCALE_NONE;
-        upscale_filter_ = filter;
+        upscale_filter_ = gex_normalize_upscale_filter(filter);
     }
 
     void set_deband(int enabled) override {
@@ -201,86 +195,12 @@ class UwpVideoWindow final : public gex::VideoWindow {
 
     gex::InputFrame read_actions(bool sample_primary) override {
         gex::InputFrame frame = gex::VideoWindow::read_actions(sample_primary);
-
-        XINPUT_STATE xs{};
-        if (XInputGetState(0, &xs) == ERROR_SUCCESS) {
-            const WORD btn = xs.Gamepad.wButtons;
-            const WORD pressed = static_cast<WORD>(btn & ~prev_buttons_);
-            prev_buttons_ = btn;
-
-            const bool up = (btn & XINPUT_GAMEPAD_DPAD_UP) != 0 || xs.Gamepad.sThumbLY > kThumbDeadzone;
-            const bool down = (btn & XINPUT_GAMEPAD_DPAD_DOWN) != 0 || xs.Gamepad.sThumbLY < -kThumbDeadzone;
-            const bool left = (btn & XINPUT_GAMEPAD_DPAD_LEFT) != 0 || xs.Gamepad.sThumbLX < -kThumbDeadzone;
-            const bool right = (btn & XINPUT_GAMEPAD_DPAD_RIGHT) != 0 || xs.Gamepad.sThumbLX > kThumbDeadzone;
-
-            std::uint32_t bits = 0;
-            if (up)
-                bits |= gex::action(gex::Action::Up);
-            if (down)
-                bits |= gex::action(gex::Action::Down);
-            if (left)
-                bits |= gex::action(gex::Action::Left);
-            if (right)
-                bits |= gex::action(gex::Action::Right);
-            if (btn & XINPUT_GAMEPAD_A)
-                bits |= gex::action(gex::Action::Jump);
-            if (btn & XINPUT_GAMEPAD_X)
-                bits |= gex::action(gex::Action::Whip);
-            if (btn & XINPUT_GAMEPAD_B)
-                bits |= gex::action(gex::Action::Lash);
-            if ((btn & XINPUT_GAMEPAD_Y) || xs.Gamepad.bRightTrigger > kTriggerThreshold ||
-                (btn & XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
-                bits |= gex::action(gex::Action::Run);
-            }
-            if (xs.Gamepad.bLeftTrigger > kTriggerThreshold || (btn & XINPUT_GAMEPAD_LEFT_SHOULDER))
-                bits |= gex::action(gex::Action::AlternateLash);
-
-            if (sample_primary)
-                frame.primary |= bits;
-
-            const bool stick_up = xs.Gamepad.sThumbLY > kThumbDeadzone;
-            const bool stick_down = xs.Gamepad.sThumbLY < -kThumbDeadzone;
-            const bool stick_left = xs.Gamepad.sThumbLX < -kThumbDeadzone;
-            const bool stick_right = xs.Gamepad.sThumbLX > kThumbDeadzone;
-
-            if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (stick_up && !prev_stick_up_))
-                frame.direction = gex::MenuDirection::Up;
-            else if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (stick_down && !prev_stick_down_))
-                frame.direction = gex::MenuDirection::Down;
-            else if ((pressed & XINPUT_GAMEPAD_DPAD_LEFT) || (stick_left && !prev_stick_left_))
-                frame.direction = gex::MenuDirection::Left;
-            else if ((pressed & XINPUT_GAMEPAD_DPAD_RIGHT) || (stick_right && !prev_stick_right_))
-                frame.direction = gex::MenuDirection::Right;
-
-            prev_stick_up_ = stick_up;
-            prev_stick_down_ = stick_down;
-            prev_stick_left_ = stick_left;
-            prev_stick_right_ = stick_right;
-
-            if (pressed & XINPUT_GAMEPAD_START) {
-                const bool in_gameplay_level = gGameLevelFlowState == 1 && !gDemoShowing &&
-                                               !gLevelM1EnterLevelStateFlag &&
-                                               (gCurrentLevelIndex < 63 || gCurrentLevelIndex > 69);
-                if (gGraphicsRedrawRequested != 0 && gMusicPlaybackPaused != 0) {
-                    gGraphicsRedrawRequested = 0;
-                    gMusicPlaybackPaused = 0;
-                } else if (in_gameplay_level && gGraphicsRedrawRequested == 0) {
-                    gGraphicsRedrawRequested = 1;
-                    gMusicPlaybackPaused = 1;
-                } else {
-                    frame.character = 0x1b;
-                }
-            } else if (pressed & XINPUT_GAMEPAD_BACK) {
-                frame.character = 0x1b;
-            } else if (pressed & XINPUT_GAMEPAD_A) {
-                frame.character = '\r';
-            }
-        } else {
-            prev_buttons_ = 0;
-            prev_stick_up_ = prev_stick_down_ = prev_stick_left_ = prev_stick_right_ = false;
-        }
-
+        gamepad_.merge(sample_primary, frame);
         return frame;
+    }
+
+    bool gamepad_skip_pressed() override {
+        return keyboard().focused() && gamepad_.skip_pressed();
     }
 
   private:
@@ -544,11 +464,7 @@ class UwpVideoWindow final : public gex::VideoWindow {
     std::vector<std::uint32_t> deband_pixels_;
     std::vector<std::uint32_t> upscaled_pixels_;
 
-    WORD prev_buttons_{0};
-    bool prev_stick_up_{false};
-    bool prev_stick_down_{false};
-    bool prev_stick_left_{false};
-    bool prev_stick_right_{false};
+    gex::XInputGamepad gamepad_;
 };
 
 } // namespace

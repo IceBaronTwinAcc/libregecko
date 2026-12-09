@@ -1,4 +1,88 @@
-#include "gex/platform/input.h"
+#include "gamepad.h"
+
+#include <cstdio>
+
+namespace gex {
+
+SdlGamepad::~SdlGamepad() {
+    if (controller)
+        SDL_GameControllerClose(controller);
+    if (initialized)
+        SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+}
+
+void SdlGamepad::init() {
+    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
+        std::fprintf(stderr, "GEX SDL2 controller initialization failed: %s\n", SDL_GetError());
+        return;
+    }
+    initialized = true;
+    refresh();
+}
+
+bool SdlGamepad::connected() const {
+    return controller && SDL_GameControllerGetAttached(controller);
+}
+
+void SdlGamepad::refresh() {
+    if (!initialized || connected())
+        return;
+    if (controller) {
+        SDL_GameControllerClose(controller);
+        controller = nullptr;
+        actions.reset();
+    }
+    const int count = SDL_NumJoysticks();
+    for (int i = 0; i < count; ++i) {
+        if (!SDL_IsGameController(i))
+            continue;
+        controller = SDL_GameControllerOpen(i);
+        if (controller)
+            return;
+        std::fprintf(stderr, "GEX SDL2 could not open controller %d: %s\n", i, SDL_GetError());
+    }
+}
+
+bool SdlGamepad::handle_event(const SDL_Event &event) {
+    if (event.type != SDL_CONTROLLERDEVICEADDED && event.type != SDL_CONTROLLERDEVICEREMOVED &&
+        event.type != SDL_CONTROLLERDEVICEREMAPPED)
+        return false;
+    refresh();
+    return true;
+}
+
+GamepadState SdlGamepad::read() const {
+    if (!connected())
+        return {};
+    constexpr struct {
+        SDL_GameControllerButton native;
+        PadButton mapped;
+    } bindings[] = {{SDL_CONTROLLER_BUTTON_DPAD_UP, PadUp},
+                    {SDL_CONTROLLER_BUTTON_DPAD_DOWN, PadDown},
+                    {SDL_CONTROLLER_BUTTON_DPAD_LEFT, PadLeft},
+                    {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, PadRight},
+                    {SDL_CONTROLLER_BUTTON_A, PadSouth},
+                    {SDL_CONTROLLER_BUTTON_X, PadWest},
+                    {SDL_CONTROLLER_BUTTON_B, PadEast},
+                    {SDL_CONTROLLER_BUTTON_Y, PadNorth},
+                    {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PadRun},
+                    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PadAltLash},
+                    {SDL_CONTROLLER_BUTTON_START, PadStart},
+                    {SDL_CONTROLLER_BUTTON_BACK, PadBack}};
+    GamepadState state{};
+    for (const auto &binding : bindings)
+        if (SDL_GameControllerGetButton(controller, binding.native))
+            state.buttons |= binding.mapped;
+    state.x = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX);
+    state.y = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY);
+    if (SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8192)
+        state.buttons |= PadRun;
+    if (SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8192)
+        state.buttons |= PadAltLash;
+    return state;
+}
+
+} // namespace gex
 
 extern "C" bool gex_platform_read_joystick(unsigned, GexJoystickState *) {
     return false;

@@ -45,10 +45,6 @@ inline int clamp_coord(int v, int limit) {
     return (v < 0) ? 0 : (v >= limit ? limit - 1 : v);
 }
 
-inline std::uint32_t sample_clamped(const std::uint32_t *src, int w, int h, int x, int y) {
-    return src[clamp_coord(y, h) * w + clamp_coord(x, w)];
-}
-
 inline int pix_r(std::uint32_t c) {
     return static_cast<int>((c >> 16) & 0xFFu);
 }
@@ -57,14 +53,6 @@ inline int pix_g(std::uint32_t c) {
 }
 inline int pix_b(std::uint32_t c) {
     return static_cast<int>(c & 0xFFu);
-}
-
-inline std::uint32_t pack_rgb(int r, int g, int b) {
-    r = (r < 0) ? 0 : (r > 255 ? 255 : r);
-    g = (g < 0) ? 0 : (g > 255 ? 255 : g);
-    b = (b < 0) ? 0 : (b > 255 ? 255 : b);
-    return 0xFF000000u | (static_cast<std::uint32_t>(r) << 16) | (static_cast<std::uint32_t>(g) << 8) |
-           static_cast<std::uint32_t>(b);
 }
 
 // Fast integer alpha blend: weight in [0..256], 0 = a, 256 = b.
@@ -85,165 +73,71 @@ inline std::uint32_t blend_rgb_256(std::uint32_t a, std::uint32_t b, int w) {
     return 0xFF000000u | rb | g;
 }
 
-// -----------------------------------------------------------------------------
-// 2xSaI (GPLv2-or-later, Derek Liauw Kie Fa)
-// -----------------------------------------------------------------------------
-inline std::uint32_t interp2(std::uint32_t a, std::uint32_t b) {
-    if (a == b)
-        return a;
-    return 0xFF000000u | (((a & 0x00FEFEFEu) >> 1) + ((b & 0x00FEFEFEu) >> 1) + (a & b & 0x00010101u));
-}
-
-inline std::uint32_t interp4(std::uint32_t a, std::uint32_t b, std::uint32_t c, std::uint32_t d) {
-    const std::uint32_t x = ((a & 0x00FCFCFCu) >> 2) + ((b & 0x00FCFCFCu) >> 2) + ((c & 0x00FCFCFCu) >> 2) +
-                            ((d & 0x00FCFCFCu) >> 2);
-    const std::uint32_t y = (((a & 0x00030303u) + (b & 0x00030303u) + (c & 0x00030303u) + (d & 0x00030303u)) >> 2) &
-                            0x00030303u;
-    return 0xFF000000u | (x + y);
-}
-
-inline int sai_get_result(std::uint32_t a, std::uint32_t b, std::uint32_t c, std::uint32_t d) {
-    int x = 0;
-    int y = 0;
-    int r = 0;
-    if (a == c)
-        ++x;
-    else if (b == c)
-        ++y;
-    if (a == d)
-        ++x;
-    else if (b == d)
-        ++y;
-    if (x <= 1)
-        ++r;
-    if (y <= 1)
-        --r;
-    return r;
-}
-
-void upscale_2xsai(const std::uint32_t *src, int w, int h, std::uint32_t *dst) {
-    const int dst_stride = w * 2;
-    for (int y = 0; y < h; ++y) {
-        std::uint32_t *row0 = dst + (y * 2) * dst_stride;
-        std::uint32_t *row1 = row0 + dst_stride;
-        for (int x = 0; x < w; ++x) {
-            const std::uint32_t cI = sample_clamped(src, w, h, x - 1, y - 1);
-            const std::uint32_t cE = sample_clamped(src, w, h, x, y - 1);
-            const std::uint32_t cF = sample_clamped(src, w, h, x + 1, y - 1);
-            const std::uint32_t cJ = sample_clamped(src, w, h, x + 2, y - 1);
-
-            const std::uint32_t cG = sample_clamped(src, w, h, x - 1, y);
-            const std::uint32_t cA = sample_clamped(src, w, h, x, y);
-            const std::uint32_t cB = sample_clamped(src, w, h, x + 1, y);
-            const std::uint32_t cK = sample_clamped(src, w, h, x + 2, y);
-
-            const std::uint32_t cH = sample_clamped(src, w, h, x - 1, y + 1);
-            const std::uint32_t cC = sample_clamped(src, w, h, x, y + 1);
-            const std::uint32_t cD = sample_clamped(src, w, h, x + 1, y + 1);
-            const std::uint32_t cL = sample_clamped(src, w, h, x + 2, y + 1);
-
-            const std::uint32_t cM = sample_clamped(src, w, h, x - 1, y + 2);
-            const std::uint32_t cN = sample_clamped(src, w, h, x, y + 2);
-            const std::uint32_t cO = sample_clamped(src, w, h, x + 1, y + 2);
-
-            std::uint32_t p0 = cA;
-            std::uint32_t p1 = cA;
-            std::uint32_t p2 = cA;
-            std::uint32_t p3 = cA;
-
-            if (cA == cD && cB != cC) {
-                if ((cA == cE && cB == cL) || (cA == cC && cA == cF && cB != cE && cB == cJ)) {
-                    p1 = cA;
-                } else {
-                    p1 = interp2(cA, cB);
-                }
-
-                if ((cA == cG && cC == cO) || (cA == cB && cA == cH && cG != cC && cC == cM)) {
-                    p2 = cA;
-                } else {
-                    p2 = interp2(cA, cC);
-                }
-                p3 = cA;
-            } else if (cB == cC && cA != cD) {
-                if ((cB == cF && cA == cH) || (cB == cE && cB == cD && cA != cF && cA == cI)) {
-                    p1 = cB;
-                } else {
-                    p1 = interp2(cA, cB);
-                }
-
-                if ((cC == cH && cA == cF) || (cC == cG && cC == cD && cA != cH && cA == cI)) {
-                    p2 = cC;
-                } else {
-                    p2 = interp2(cA, cC);
-                }
-                p3 = cB;
-            } else if (cA == cD && cB == cC) {
-                if (cA == cB) {
-                    p1 = cA;
-                    p2 = cA;
-                    p3 = cA;
-                } else {
-                    int r = 0;
-                    p1 = interp2(cA, cB);
-                    p2 = interp2(cA, cC);
-                    r += sai_get_result(cA, cB, cG, cE);
-                    r -= sai_get_result(cB, cA, cK, cF);
-                    r -= sai_get_result(cB, cA, cH, cN);
-                    r += sai_get_result(cA, cB, cL, cO);
-                    if (r > 0)
-                        p3 = cA;
-                    else if (r < 0)
-                        p3 = cB;
-                    else
-                        p3 = interp4(cA, cB, cC, cD);
-                }
-            } else {
-                p3 = interp4(cA, cB, cC, cD);
-                if (cA == cC && cA == cF && cB != cE && cB == cJ) {
-                    p1 = cA;
-                } else if (cB == cE && cB == cD && cA != cF && cA == cI) {
-                    p1 = cB;
-                } else {
-                    p1 = interp2(cA, cB);
-                }
-
-                if (cA == cB && cA == cH && cG != cC && cC == cM) {
-                    p2 = cA;
-                } else if (cC == cG && cC == cD && cA != cH && cA == cI) {
-                    p2 = cC;
-                } else {
-                    p2 = interp2(cA, cC);
-                }
-            }
-
-            row0[x * 2 + 0] = p0;
-            row0[x * 2 + 1] = p1;
-            row1[x * 2 + 0] = p2;
-            row1[x * 2 + 1] = p3;
-        }
-    }
-}
-
-// Build a 2-pixel clamped-border copy of src into `padded` with stride (w + 4).
+// Build a clamped-border copy with stride w + 2 * Border.
+template <int Border = 2>
 void build_padded_source(const std::uint32_t *src, int w, int h, std::vector<std::uint32_t> &padded) {
-    const int pw = w + 4;
-    const int ph = h + 4;
+    const int pw = w + 2 * Border;
+    const int ph = h + 2 * Border;
     padded.resize(static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph));
     for (int y = 0; y < h; ++y) {
         const std::uint32_t *srow = src + y * w;
-        std::uint32_t *drow = padded.data() + (y + 2) * pw;
-        drow[0] = srow[0];
-        drow[1] = srow[0];
-        std::copy(srow, srow + w, drow + 2);
-        drow[w + 2] = srow[w - 1];
-        drow[w + 3] = srow[w - 1];
+        std::uint32_t *drow = padded.data() + (y + Border) * pw;
+        std::fill_n(drow, Border, srow[0]);
+        std::copy_n(srow, w, drow + Border);
+        std::fill_n(drow + Border + w, Border, srow[w - 1]);
     }
-    const std::uint32_t *top = padded.data() + 2 * pw;
-    const std::uint32_t *bot = padded.data() + (h + 1) * pw;
-    std::copy(top, top + pw, padded.data() + 0 * pw);
-    std::copy(top, top + pw, padded.data() + 1 * pw);
-    std::copy(bot, bot + pw, padded.data() + (h + 2) * pw);
-    std::copy(bot, bot + pw, padded.data() + (h + 3) * pw);
+    const std::uint32_t *top = padded.data() + Border * pw;
+    const std::uint32_t *bottom = top + (h - 1) * pw;
+    for (int i = 0; i < Border; ++i) {
+        std::copy_n(top, pw, padded.data() + i * pw);
+        std::copy_n(bottom, pw, padded.data() + (h + Border + i) * pw);
+    }
+}
+
+// Scale2x (EPX) rules adapted from the MMPX paper's C++ supplement:
+// https://jcgt.org/published/0010/02/04/
+// EPX/Scale2x algorithm by Eric Johnston and Andrea Mazzoleni.
+//
+// Copyright 2020 Morgan McGuire & Mara Gagiu
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of
+// this software and associated documentation files (the "Software"), to deal in
+// the Software without restriction, including without limitation the rights to use,
+// copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+// Software, and to permit persons to whom the Software is furnished to do so,
+// subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+// WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+// CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+inline void scale2x_block(const std::uint32_t *center, int pitch, std::uint32_t *top, std::uint32_t *bottom) {
+    const auto b = center[-pitch], d = center[-1], e = center[0], f = center[1], h = center[pitch];
+    const bool corner = b != h && d != f;
+    top[0] = corner && d == b ? d : e;
+    top[1] = corner && f == b ? f : e;
+    bottom[0] = corner && d == h ? d : e;
+    bottom[1] = corner && f == h ? f : e;
+}
+
+void upscale_scale2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst) {
+    constexpr int border = 1;
+    static thread_local std::vector<std::uint32_t> padded;
+    build_padded_source<border>(src, w, h, padded);
+    const int pitch = w + 2 * border;
+    const int dst_pitch = 2 * w;
+    for (int y = 0; y < h; ++y) {
+        const auto *center = padded.data() + (y + border) * pitch + border;
+        auto *top = dst + 2 * y * dst_pitch;
+        auto *bottom = top + dst_pitch;
+        for (int x = 0; x < w; ++x)
+            scale2x_block(center + x, pitch, top + 2 * x, bottom + 2 * x);
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -493,274 +387,6 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst)
     }
 }
 
-// -----------------------------------------------------------------------------
-// Super-xBR 2x (MIT License, Hyllian 2015)
-// -----------------------------------------------------------------------------
-inline int lum_rgb_i(std::uint32_t c) {
-    // 8-bit fixed-point Rec.709 luminance in [0..65280] (256 * luma).
-    return 54 * pix_r(c) + 183 * pix_g(c) + 19 * pix_b(c);
-}
-
-inline int idf(int a, int b) {
-    return iabs(a - b);
-}
-
-// Evaluate winning diagonal and HV filters and blend by edge_strength (0..256).
-// Weights are Q8 fixed-point (scaled by 256).
-inline std::uint32_t sxbr_combine_channels(const std::uint32_t c[4][4], int d_edge, int hv_edge, int w1a, int w1b,
-                                           int w2a, int w2b) {
-    // smoothstep(0, 2 * 255 * 256, |d_edge|) in Q8 [0..256].
-    constexpr int kLimits = 2 * 255 * 256;
-    const int ad = iabs(d_edge);
-    int es;
-    if (ad >= kLimits) {
-        es = 256;
-    } else if (ad <= 0) {
-        es = 0;
-    } else {
-        // t in [0..256], smoothstep = t^2 * (3*256 - 2*t) >> 16
-        const int t = static_cast<int>((static_cast<std::int64_t>(ad) << 8) / kLimits);
-        es = (t * t * (768 - 2 * t)) >> 16;
-    }
-    const int inv_es = 256 - es;
-
-    const std::uint32_t c11 = c[1][1], c12 = c[1][2], c21 = c[2][1], c22 = c[2][2];
-    const std::uint32_t d0 = (d_edge >= 0) ? c[0][0] : c[3][0];
-    const std::uint32_t d1 = (d_edge >= 0) ? c11 : c21;
-    const std::uint32_t d2 = (d_edge >= 0) ? c22 : c12;
-    const std::uint32_t d3 = (d_edge >= 0) ? c[3][3] : c[0][3];
-
-    const std::uint32_t h0a = (hv_edge >= 0) ? c[0][1] : c[1][0];
-    const std::uint32_t h0b = (hv_edge >= 0) ? c[0][2] : c[2][0];
-    const std::uint32_t h1a = c11;
-    const std::uint32_t h1b = (hv_edge >= 0) ? c12 : c21;
-    const std::uint32_t h2a = (hv_edge >= 0) ? c21 : c12;
-    const std::uint32_t h2b = c22;
-    const std::uint32_t h3a = (hv_edge >= 0) ? c[3][1] : c[1][3];
-    const std::uint32_t h3b = (hv_edge >= 0) ? c[3][2] : c[2][3];
-
-    auto eval_shift = [&](int shift) -> int {
-        const int v11 = static_cast<int>((c11 >> shift) & 0xFFu);
-        const int v12 = static_cast<int>((c12 >> shift) & 0xFFu);
-        const int v21 = static_cast<int>((c21 >> shift) & 0xFFu);
-        const int v22 = static_cast<int>((c22 >> shift) & 0xFFu);
-
-        const int lo = std::min(std::min(v11, v12), std::min(v21, v22));
-        const int hi = std::max(std::max(v11, v12), std::max(v21, v22));
-        if (lo == hi)
-            return lo;
-
-        const int d_col = w1a * static_cast<int>(((d0 >> shift) & 0xFFu) + ((d3 >> shift) & 0xFFu)) +
-                          w1b * static_cast<int>(((d1 >> shift) & 0xFFu) + ((d2 >> shift) & 0xFFu));
-        const int hv_col = w2a * static_cast<int>(((h0a >> shift) & 0xFFu) + ((h0b >> shift) & 0xFFu) +
-                                                  ((h3a >> shift) & 0xFFu) + ((h3b >> shift) & 0xFFu)) +
-                           w2b * static_cast<int>(((h1a >> shift) & 0xFFu) + ((h1b >> shift) & 0xFFu) +
-                                                  ((h2a >> shift) & 0xFFu) + ((h2b >> shift) & 0xFFu));
-
-        const int blended = (d_col * es + hv_col * inv_es + 32768) >> 16;
-        return (blended < lo) ? lo : (blended > hi ? hi : blended);
-    };
-
-    return pack_rgb(eval_shift(16), eval_shift(8), eval_shift(0));
-}
-
-inline std::uint32_t sxbr_blend_pass1(const std::uint32_t c[4][4], const int y[4][4]) {
-    if (c[1][1] == c[1][2] && c[1][1] == c[2][1] && c[1][1] == c[2][2])
-        return c[1][1];
-
-    // wp = (2, 1, -1, 4, -1, 1)
-    const int d_edge =
-        (2 * (idf(y[2][1], y[0][2]) + idf(y[2][1], y[2][0]) + idf(y[1][2], y[3][1]) + idf(y[1][2], y[1][3])) +
-         (idf(y[1][2], y[0][3]) + idf(y[3][0], y[2][1])) -
-         (idf(y[2][1], y[0][3]) + idf(y[3][0], y[1][2])) + 4 * idf(y[2][1], y[1][2]) -
-         (idf(y[2][0], y[0][2]) + idf(y[3][1], y[1][3])) +
-         (idf(y[1][0], y[0][1]) + idf(y[3][2], y[2][3]))) -
-        (2 * (idf(y[1][2], y[0][1]) + idf(y[1][2], y[2][3]) + idf(y[2][1], y[1][0]) + idf(y[2][1], y[3][2])) +
-         (idf(y[2][2], y[3][3]) + idf(y[0][0], y[1][1])) -
-         (idf(y[1][1], y[3][3]) + idf(y[0][0], y[2][2])) + 4 * idf(y[1][1], y[2][2]) -
-         (idf(y[0][1], y[2][3]) + idf(y[1][0], y[3][2])) +
-         (idf(y[0][2], y[1][3]) + idf(y[2][0], y[3][1])));
-
-    const int hv_edge =
-        (4 * (idf(y[1][2], y[2][2]) + idf(y[1][1], y[2][1])) +
-         2 * (idf(y[1][2], y[0][2]) + idf(y[2][2], y[3][2]) + idf(y[1][1], y[0][1]) + idf(y[2][1], y[3][1]))) -
-        (4 * (idf(y[1][1], y[1][2]) + idf(y[2][1], y[2][2])) +
-         2 * (idf(y[1][1], y[1][0]) + idf(y[1][2], y[1][3]) + idf(y[2][1], y[2][0]) + idf(y[2][2], y[2][3])));
-
-    // w1_base = 0.129633 -> Q8: w1a = -33, w1b = 161; w2_base = 0.087534 -> Q8: w2a = -22, w2b = 86.
-    return sxbr_combine_channels(c, d_edge, hv_edge, -33, 161, -22, 86);
-}
-
-inline std::uint32_t sxbr_blend_pass2(const std::uint32_t c[4][4], const int y[4][4]) {
-    if (c[1][1] == c[1][2] && c[1][1] == c[2][1] && c[1][1] == c[2][2])
-        return c[1][1];
-
-    // Pass 2 has wp1 = 8 and wp2..wp6 = 0.
-    const int d_edge =
-        8 * ((idf(y[2][1], y[0][2]) + idf(y[2][1], y[2][0]) + idf(y[1][2], y[3][1]) + idf(y[1][2], y[1][3])) -
-             (idf(y[1][2], y[0][1]) + idf(y[1][2], y[2][3]) + idf(y[2][1], y[1][0]) + idf(y[2][1], y[3][2])));
-
-    const int hv_edge =
-        (idf(y[1][2], y[0][2]) + idf(y[2][2], y[3][2]) + idf(y[1][1], y[0][1]) + idf(y[2][1], y[3][1])) -
-        (idf(y[1][1], y[1][0]) + idf(y[1][2], y[1][3]) + idf(y[2][1], y[2][0]) + idf(y[2][2], y[2][3]));
-
-    // w1_base = 0.175068 -> Q8: w1a = -45, w1b = 173; w2_base = 0.0648165 -> Q8: w2a = -17, w2b = 81.
-    return sxbr_combine_channels(c, d_edge, hv_edge, -45, 173, -17, 81);
-}
-
-void upscale_super_xbr_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst) {
-    const int dst_w = w * 2;
-    const int dst_h = h * 2;
-
-    static thread_local std::vector<std::uint32_t> padded;
-    static thread_local std::vector<int> pad_y;
-    static thread_local std::vector<int> dst_y;
-
-    build_padded_source(src, w, h, padded);
-    const int pw = w + 4;
-    const int ph = h + 4;
-    pad_y.resize(static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph));
-    for (int i = 0; i < pw * ph; ++i)
-        pad_y[static_cast<std::size_t>(i)] = lum_rgb_i(padded[static_cast<std::size_t>(i)]);
-
-    const std::uint32_t *pbase = padded.data() + 2 * pw + 2;
-    const int *ybase = pad_y.data() + 2 * pw + 2;
-
-    // Pass 1: place original pixels at (2x, 2y) and compute diagonal centers at (2x+1, 2y+1).
-    dst_y.resize(static_cast<std::size_t>(dst_w) * static_cast<std::size_t>(dst_h));
-    int *dy_ptr = dst_y.data();
-
-    for (int y = 0; y < h; ++y) {
-        const std::uint32_t *pr0 = pbase + (y - 1) * pw;
-        const std::uint32_t *pr1 = pr0 + pw;
-        const std::uint32_t *pr2 = pr1 + pw;
-        const std::uint32_t *pr3 = pr2 + pw;
-        const int *yr0 = ybase + (y - 1) * pw;
-        const int *yr1 = yr0 + pw;
-        const int *yr2 = yr1 + pw;
-        const int *yr3 = yr2 + pw;
-
-        std::uint32_t *drow0 = dst + (y * 2) * dst_w;
-        std::uint32_t *drow1 = drow0 + dst_w;
-        int *dyrow0 = dy_ptr + (y * 2) * dst_w;
-        int *dyrow1 = dyrow0 + dst_w;
-
-        for (int x = 0; x < w; ++x) {
-            const std::uint32_t orig = pr1[x];
-            drow0[x * 2] = orig;
-            dyrow0[x * 2] = yr1[x];
-
-            // Fast path before filling 4x4 window when center 2x2 is uniform.
-            if (orig == pr1[x + 1] && orig == pr2[x] && orig == pr2[x + 1]) {
-                drow1[x * 2 + 1] = orig;
-                dyrow1[x * 2 + 1] = yr1[x];
-                continue;
-            }
-
-            std::uint32_t c[4][4] = {
-                {pr0[x - 1], pr0[x], pr0[x + 1], pr0[x + 2]},
-                {pr1[x - 1], orig, pr1[x + 1], pr1[x + 2]},
-                {pr2[x - 1], pr2[x], pr2[x + 1], pr2[x + 2]},
-                {pr3[x - 1], pr3[x], pr3[x + 1], pr3[x + 2]},
-            };
-            int l[4][4] = {
-                {yr0[x - 1], yr0[x], yr0[x + 1], yr0[x + 2]},
-                {yr1[x - 1], yr1[x], yr1[x + 1], yr1[x + 2]},
-                {yr2[x - 1], yr2[x], yr2[x + 1], yr2[x + 2]},
-                {yr3[x - 1], yr3[x], yr3[x + 1], yr3[x + 2]},
-            };
-            const std::uint32_t diag = sxbr_blend_pass1(c, l);
-            drow1[x * 2 + 1] = diag;
-            dyrow1[x * 2 + 1] = lum_rgb_i(diag);
-        }
-    }
-
-    // Pass 2: compute cardinal neighbors (2x+1, 2y) and (2x, 2y+1) on the 45-degree rotated grid.
-    auto clamp_parity = [](int v, int limit) -> int {
-        const int odd = v & 1;
-        if (v < odd)
-            return odd;
-        const int hi = limit - 2 + odd;
-        return (v > hi) ? hi : v;
-    };
-
-    auto eval_cardinal_clamped = [&](int cx, int cy, int mode) -> std::uint32_t {
-        const int sx0 = clamp_parity(cx - (mode == 0 ? 1 : 0), dst_w);
-        const int sy0 = clamp_parity(cy - (mode == 0 ? 0 : 1), dst_h);
-        const int sx1 = clamp_parity(cx + (mode == 0 ? 1 : 0), dst_w);
-        const int sy1 = clamp_parity(cy + (mode == 0 ? 0 : 1), dst_h);
-        const int sx2 = clamp_parity(cx - (mode == 0 ? 0 : 1), dst_w);
-        const int sy2 = clamp_parity(cy - (mode == 0 ? 1 : 0), dst_h);
-        const int sx3 = clamp_parity(cx + (mode == 0 ? 0 : 1), dst_w);
-        const int sy3 = clamp_parity(cy + (mode == 0 ? 1 : 0), dst_h);
-        const std::uint32_t k0 = dst[sy0 * dst_w + sx0];
-        if (k0 == dst[sy1 * dst_w + sx1] && k0 == dst[sy2 * dst_w + sx2] && k0 == dst[sy3 * dst_w + sx3])
-            return k0;
-
-        std::uint32_t c[4][4];
-        int l[4][4];
-        for (int r = 0; r < 4; ++r) {
-            for (int k = 0; k < 4; ++k) {
-                const int u = k + r - 3;
-                const int v = r - k;
-                const int gx = clamp_parity(cx + (mode == 0 ? u : v), dst_w);
-                const int gy = clamp_parity(cy + (mode == 0 ? v : u), dst_h);
-                const int idx = gy * dst_w + gx;
-                c[r][k] = dst[idx];
-                l[r][k] = dy_ptr[idx];
-            }
-        }
-        return sxbr_blend_pass2(c, l);
-    };
-
-    auto eval_cardinal_fast = [&](int cx, int cy, int mode) -> std::uint32_t {
-        const int base = cy * dst_w + cx;
-        // Center diamond: (cx-1, cy), (cx+1, cy), (cx, cy-1), (cx, cy+1).
-        const std::uint32_t k0 = dst[base - 1];
-        if (k0 == dst[base + 1] && k0 == dst[base - dst_w] && k0 == dst[base + dst_w])
-            return k0;
-
-        std::uint32_t c[4][4];
-        int l[4][4];
-        if (mode == 0) {
-            for (int r = 0; r < 4; ++r) {
-                for (int k = 0; k < 4; ++k) {
-                    const int idx = base + (r - k) * dst_w + (k + r - 3);
-                    c[r][k] = dst[idx];
-                    l[r][k] = dy_ptr[idx];
-                }
-            }
-        } else {
-            for (int r = 0; r < 4; ++r) {
-                for (int k = 0; k < 4; ++k) {
-                    const int idx = base + (k + r - 3) * dst_w + (r - k);
-                    c[r][k] = dst[idx];
-                    l[r][k] = dy_ptr[idx];
-                }
-            }
-        }
-        return sxbr_blend_pass2(c, l);
-    };
-
-    for (int y = 0; y < h; ++y) {
-        const bool y_in = (y >= 2 && y < h - 2);
-        for (int x = 0; x < w; ++x) {
-            const bool interior = y_in && (x >= 2 && x < w - 2);
-            const int cx0 = x * 2 + 1;
-            const int cy0 = y * 2;
-            const int cx1 = x * 2;
-            const int cy1 = y * 2 + 1;
-            if (interior) {
-                dst[cy0 * dst_w + cx0] = eval_cardinal_fast(cx0, cy0, 0);
-                dst[cy1 * dst_w + cx1] = eval_cardinal_fast(cx1, cy1, 1);
-            } else {
-                dst[cy0 * dst_w + cx0] = eval_cardinal_clamped(cx0, cy0, 0);
-                dst[cy1 * dst_w + cx1] = eval_cardinal_clamped(cx1, cy1, 1);
-            }
-        }
-    }
-}
-
 // ============================================================================
 // Bilateral - Smart - 2-Pass (Horizontal + Vertical)
 // Ported from libretro/slang-shaders/denoisers/bilateral-2p.slangp
@@ -936,11 +562,8 @@ bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src
     case GEX_UPSCALE_XBRZ:
         upscale_xbrz_2x(src, src_w, src_h, dst);
         return true;
-    case GEX_UPSCALE_SUPER_XBR:
-        upscale_super_xbr_2x(src, src_w, src_h, dst);
-        return true;
-    case GEX_UPSCALE_2XSAI:
-        upscale_2xsai(src, src_w, src_h, dst);
+    case GEX_UPSCALE_SCALE2X:
+        upscale_scale2x(src, src_w, src_h, dst);
         return true;
     case GEX_UPSCALE_NONE:
     default:

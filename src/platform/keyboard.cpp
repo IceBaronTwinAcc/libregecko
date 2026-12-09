@@ -21,28 +21,34 @@ uint32_t JOYSTICK_xRange1, JOYSTICK_yRange1;
 uint32_t JOYSTICK_xRange2, JOYSTICK_yRange2;
 }
 
-gex::InputFrame gex::VideoWindow::read_actions(bool sample_primary) {
+gex::InputFrame gex::Keyboard::read_actions(bool sample_primary) {
     InputFrame frame{};
-    auto &keys = keyboard();
-    frame.focused = keys.focused();
+    frame.focused = focused();
     if (!frame.focused)
         return frame;
-    frame.character = keys.take_character();
+    frame.character = take_character();
     if (!frame.character) {
-        if (keys.async_state(0x25) & 1)
+        if (async_state(0x25) & 1)
             frame.direction = MenuDirection::Left;
-        else if (keys.async_state(0x27) & 1)
+        else if (async_state(0x27) & 1)
             frame.direction = MenuDirection::Right;
-        else if (keys.async_state(0x26) & 1)
+        else if (async_state(0x26) & 1)
             frame.direction = MenuDirection::Up;
-        else if (keys.async_state(0x28) & 1)
+        else if (async_state(0x28) & 1)
             frame.direction = MenuDirection::Down;
     }
     if (sample_primary) {
         for (unsigned i = 0; i < 8; ++i)
-            if (keys.async_state(uint8_t(gKeyBindings[i].key)) < 0)
+            if (async_state(uint8_t(gKeyBindings[i].key)) < 0)
                 frame.primary |= action(static_cast<Action>(i));
     }
+    return frame;
+}
+
+gex::InputFrame gex::VideoWindow::read_actions(bool sample_primary) {
+    auto frame = keyboard().read_actions(sample_primary);
+    if (!frame.focused)
+        return frame;
     GexJoystickState stick;
     if (gInputJoystickEnabled != UINT32_MAX && gex_read_joystick(gInputJoystickEnabled, &stick)) {
         if (stick.buttons & gKeyBindings[8].key)

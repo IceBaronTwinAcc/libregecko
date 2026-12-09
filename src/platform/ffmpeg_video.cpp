@@ -213,6 +213,8 @@ bool is_skip_input_pressed(gex::VideoWindow *window) {
         if ((kb.async_state(key) & 0x8000) != 0)
             return true;
     }
+    if (window->gamepad_skip_pressed())
+        return true;
     GexJoystickState joy{};
     if (gex_read_joystick(0, &joy) && joy.buttons != 0)
         return true;

@@ -433,6 +433,7 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
 
         constexpr std::uint32_t kSkipMask = CONT_START | CONT_A | CONT_B;
         std::uint32_t prev_buttons = read_controller_buttons();
+        unsigned prev_keys = gex::dc::poll_keyboard_movie_keys();
         bool audio_started = false;
         std::uint64_t last_audio_poll_us = 0;
         auto maybe_poll_audio = [&]() {
@@ -515,16 +516,21 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
                 ++frame_idx;
 
                 const std::uint64_t target_us = start_us + frame_idx * kFrameUs;
-                while (timer_us_gettime64() < target_us) {
+                for (;;) {
                     maybe_poll_audio();
                     const std::uint32_t b = read_controller_buttons();
                     const std::uint32_t p = b & ~prev_buttons;
                     prev_buttons = b;
-                    if (p & kSkipMask) {
+                    const unsigned keys = gex::dc::poll_keyboard_movie_keys();
+                    const unsigned pressed_keys = keys & ~prev_keys;
+                    prev_keys = keys;
+                    if ((p & kSkipMask) || pressed_keys) {
                         cancelled_.store(true, std::memory_order_relaxed);
                         break;
                     }
                     const std::uint64_t now = timer_us_gettime64();
+                    if (now >= target_us)
+                        break;
                     if (target_us > now + 3000u)
                         thd_sleep(2);
                     else

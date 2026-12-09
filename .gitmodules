@@ -1,0 +1,3 @@
+[submodule "third_party/libmpeg2"]
+	path = third_party/libmpeg2
+	url = https://code.videolan.org/videolan/libmpeg2.git

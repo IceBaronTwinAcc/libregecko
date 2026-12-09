@@ -117,8 +117,7 @@ void clamp_settings(GexSettings &s) {
         s.touch_haptics = GEX_TOUCH_HAPTICS_PRESS;
     s.avoid_notch = s.avoid_notch ? 1 : 0;
     s.windowed_scale = std::clamp(s.windowed_scale, 1, 16);
-    if (s.upscale_filter < GEX_UPSCALE_NONE || s.upscale_filter > GEX_UPSCALE_2XSAI)
-        s.upscale_filter = GEX_UPSCALE_NONE;
+    s.upscale_filter = gex_normalize_upscale_filter(s.upscale_filter);
     if (s.image_fit < GEX_IMAGE_FIT_FIT || s.image_fit > GEX_IMAGE_FIT_INTEGER)
         s.image_fit = GEX_IMAGE_FIT_FIT;
     s.deband = s.deband ? 1 : 0;

@@ -24,9 +24,20 @@ enum GexScalingFilter : int {
 enum GexUpscaleFilter : int {
     GEX_UPSCALE_NONE = 0,
     GEX_UPSCALE_XBRZ = 1,
-    GEX_UPSCALE_SUPER_XBR = 2,
-    GEX_UPSCALE_2XSAI = 3,
+    // Values 2 through 4 are retired; keep the persisted ID for Scale2x.
+    GEX_UPSCALE_SCALE2X = 5,
 };
+
+constexpr GexUpscaleFilter gex_normalize_upscale_filter(int filter) {
+    switch (filter) {
+    case GEX_UPSCALE_XBRZ:
+        return GEX_UPSCALE_XBRZ;
+    case GEX_UPSCALE_SCALE2X:
+        return GEX_UPSCALE_SCALE2X;
+    default:
+        return GEX_UPSCALE_NONE;
+    }
+}
 
 enum GexImageFit : int {
     GEX_IMAGE_FIT_FIT = 0,

@@ -148,7 +148,7 @@ int main() {
     opt->windowed_scale = 6;
     opt->aspect_ratio = GEX_ASPECT_16_9;
     opt->scaling_filter = GEX_SCALING_SHARP_BILINEAR;
-    opt->upscale_filter = GEX_UPSCALE_SUPER_XBR;
+    opt->upscale_filter = GEX_UPSCALE_XBRZ;
     opt->image_fit = GEX_IMAGE_FIT_INTEGER;
     opt->framerate_60 = 0;
     opt->vsync = 0;
@@ -186,7 +186,7 @@ int main() {
     assert(reloaded->windowed_scale == 6);
     assert(reloaded->aspect_ratio == GEX_ASPECT_16_9);
     assert(reloaded->scaling_filter == GEX_SCALING_SHARP_BILINEAR);
-    assert(reloaded->upscale_filter == GEX_UPSCALE_SUPER_XBR);
+    assert(reloaded->upscale_filter == GEX_UPSCALE_XBRZ);
     assert(reloaded->image_fit == GEX_IMAGE_FIT_INTEGER);
     assert(reloaded->framerate_60 == 0);
     assert(reloaded->vsync == 0);
@@ -198,6 +198,35 @@ int main() {
     assert(reloaded->hints_in_levels == 0);
     assert(reloaded->hints_on_level_map == 0);
     assert(reloaded->avoid_notch == 0);
+
+    // Load checksum-valid settings with retired Super-xBR, 2xSaI, and MMPX IDs.
+    constexpr int kRetiredFilters[] = {2, 3, 4};
+    std::uint8_t raw[100]{};
+    std::size_t bytes = 0;
+    assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
+    constexpr std::size_t kFilterOffset = 8 + 76;
+    assert(raw[kFilterOffset] == 1); // Historical xBRZ ID.
+    constexpr std::size_t kChecksumOffset = sizeof(raw) - 4;
+    for (const auto filter : kRetiredFilters) {
+        raw[kFilterOffset] = static_cast<std::uint8_t>(filter);
+        std::uint32_t checksum = 2166136261u;
+        for (std::size_t i = 0; i < kChecksumOffset; ++i)
+            checksum = (checksum ^ raw[i]) * 16777619u;
+        for (std::size_t i = 0; i < 4; ++i)
+            raw[kChecksumOffset + i] = static_cast<std::uint8_t>(checksum >> (8 * i));
+        assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
+        assert(gex_settings_reload() == 1);
+        assert(reloaded->upscale_filter == GEX_UPSCALE_NONE);
+        assert(reloaded->image_fit == GEX_IMAGE_FIT_INTEGER);
+    }
+
+    opt->upscale_filter = GEX_UPSCALE_SCALE2X;
+    assert(gex_settings_save() == 1);
+    assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
+    assert(raw[kFilterOffset] == 5); // Historical Scale2x ID.
+    opt->upscale_filter = GEX_UPSCALE_NONE;
+    assert(gex_settings_reload() == 1);
+    assert(reloaded->upscale_filter == GEX_UPSCALE_SCALE2X);
 
     std::filesystem::remove(settings_path, ec);
 
@@ -215,30 +244,46 @@ int main() {
         const gex::SharpPrescale pre = gex::compute_sharp_bilinear_scale(320, 224, 1543, 1080);
         assert(pre.sx == 4 && pre.sy == 4);
 
-        /* Verify all 3 CPU 2x upscalers preserve solid color and emit opaque ARGB. */
+        /* Verify the CPU 2x upscalers preserve solid color and emit opaque ARGB. */
         constexpr int kW = 8;
         constexpr int kH = 8;
         std::vector<std::uint32_t> solid(kW * kH, 0xFF336699u);
         std::vector<std::uint32_t> out((kW * 2) * (kH * 2), 0u);
-        for (int filter : {GEX_UPSCALE_XBRZ, GEX_UPSCALE_SUPER_XBR, GEX_UPSCALE_2XSAI}) {
+        for (const auto filter : kRetiredFilters)
+            assert(!gex::upscale_2x(filter, solid.data(), kW, kH, out.data()));
+        for (int filter : {GEX_UPSCALE_XBRZ, GEX_UPSCALE_SCALE2X}) {
             std::fill(out.begin(), out.end(), 0u);
             assert(gex::upscale_2x(filter, solid.data(), kW, kH, out.data()));
             for (std::uint32_t px : out)
                 assert(px == 0xFF336699u);
         }
 
-        /* Verify diagonal step produces valid opaque output across all 3 upscalers. */
+        /* Verify diagonal step produces valid opaque output with either upscaler. */
         std::vector<std::uint32_t> diag(kW * kH, 0xFF102030u);
         for (int y = 0; y < kH; ++y)
             for (int x = 0; x < kW; ++x)
                 if (x >= y)
                     diag[static_cast<std::size_t>(y * kW + x)] = 0xFFE0C0A0u;
-        for (int filter : {GEX_UPSCALE_XBRZ, GEX_UPSCALE_SUPER_XBR, GEX_UPSCALE_2XSAI}) {
+        for (int filter : {GEX_UPSCALE_XBRZ, GEX_UPSCALE_SCALE2X}) {
             std::fill(out.begin(), out.end(), 0u);
             assert(gex::upscale_2x(filter, diag.data(), kW, kH, out.data()));
             for (std::uint32_t px : out)
                 assert((px & 0xFF000000u) == 0xFF000000u);
         }
+
+        constexpr std::uint32_t dark = 0xFF102030u;
+        constexpr std::uint32_t light = 0xFFE0C0A0u;
+        const std::uint32_t corner[] = {light, light, dark, light, dark, dark, dark, dark, dark};
+        std::uint32_t single[4]{};
+        assert(gex::upscale_2x(GEX_UPSCALE_SCALE2X, &dark, 1, 1, single));
+        for (const auto pixel : single)
+            assert(pixel == dark);
+
+        std::uint32_t scaled[36]{};
+        assert(gex::upscale_2x(GEX_UPSCALE_SCALE2X, corner, 3, 3, scaled));
+        for (const auto pixel : scaled)
+            assert(pixel == dark || pixel == light);
+        assert(scaled[14] == light && scaled[15] == dark && scaled[20] == dark && scaled[21] == dark);
     }
 
     std::puts("save_system_test: OK");
