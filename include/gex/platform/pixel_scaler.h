@@ -25,11 +25,13 @@ SharpPrescale compute_sharp_bilinear_scale(int src_w, int src_h, int dst_w, int 
 
 // Applies guest(r)'s 2-pass Smart Bilateral filter (bilateral-2p, GPLv2+) to an ARGB8888 (0xFFRRGGBB)
 // source image of size (w, h), writing the debanded result to dst. Intended to run before upscale_2x.
-void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst);
+// The expensive filters use a worker when available; parallel=false forces serial processing.
+void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst, bool parallel = true);
 
 // Applies the selected 2x CPU upscaling filter (xBRZ or Scale2x)
 // to an ARGB8888 (0xFFRRGGBB) source image of size (src_w, src_h), writing (src_w * 2) x (src_h * 2) pixels to dst.
 // Returns true if upscaling was performed, false if upscale_filter is GEX_UPSCALE_NONE or invalid.
-bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src_h, std::uint32_t *dst);
+bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src_h, std::uint32_t *dst,
+                bool parallel = true);
 
 } // namespace gex

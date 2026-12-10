@@ -44,10 +44,9 @@ unsigned short *inner_graphics_tiles_most_inner(unsigned char pixelRed, unsigned
 }
 
 // --- tiles_rasterize_solid_rectangle ---
-extern "C" {
+namespace {
 
-void draw_text_background_box(int x, int y, volatile unsigned int width, volatile int height, int color,
-                              int transparency) {
+void rasterize_rect(int x, int y, unsigned int width, int height, int color, int transparency, unsigned int opacity) {
 
     int right = *static_cast<volatile int *>(&gGraphicsViewportWidth);
     if (x >= right)
@@ -77,7 +76,24 @@ void draw_text_background_box(int x, int y, volatile unsigned int width, volatil
     }
     if (height != 0 && width != 0) {
         gTilePixelBufferPointer = gFramebufferPtr + y * 0x400 + x;
-        if (transparency == 0) {
+        if (opacity != 255) {
+            const unsigned inverse = 255 - opacity;
+            const unsigned source_r = (color & 31) * opacity;
+            const unsigned source_g = ((color >> 5) & 31) * opacity;
+            const unsigned source_b = ((color >> 10) & 31) * opacity;
+            auto *row = gTilePixelBufferPointer;
+            for (int i = 0; i < height; ++i) {
+                auto *pixels = row + i * 0x400;
+                for (unsigned j = 0; j < width; ++j) {
+                    const unsigned dst = pixels[j];
+                    const auto mix = [inverse](unsigned source, unsigned target) {
+                        return (source + target * inverse + 127) / 255;
+                    };
+                    pixels[j] = mix(source_r, dst & 31) | (mix(source_g, (dst >> 5) & 31) << 5) |
+                                (mix(source_b, (dst >> 10) & 31) << 10);
+                }
+            }
+        } else if (transparency == 0) {
             unsigned int shade = (unsigned int)color << 16;
             shade |= shade >> 16;
             char *row = (char *)gTilePixelBufferPointer;
@@ -142,4 +158,12 @@ void draw_text_background_box(int x, int y, volatile unsigned int width, volatil
         }
     }
 }
+} // namespace
+
+extern "C" void draw_text_background_box(int x, int y, unsigned int width, int height, int color, int transparency) {
+    rasterize_rect(x, y, width, height, color, transparency, 255);
+}
+
+void rasterize_alpha_rect(int x, int y, unsigned int width, int height, int color, unsigned int opacity) {
+    rasterize_rect(x, y, width, height, color, 0, opacity);
 }

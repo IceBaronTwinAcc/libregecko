@@ -2,12 +2,13 @@
 #include "gex/platform/input.h"
 #include "gex/platform/video.h"
 #include "gex/game/input_api.h"
-
-#ifdef GEX_TEST_SDL_GAMEPAD
+#include "../src/platform/gamepad.h"
 #include "gex/engine/audio_api.h"
 #include "gex/engine/globals.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/globals.h"
+
+#ifdef GEX_TEST_SDL_GAMEPAD
 #include <SDL.h>
 #endif
 
@@ -212,6 +213,43 @@ bool test_unavailable_intro_video() {
     return false;
 }
 
+bool test_gamepad_disconnect_pause() {
+    gex::GamepadActions pad;
+    gex::InputFrame frame{};
+    const auto paused = [] { return gGraphicsRedrawRequested && gMusicPlaybackPaused; };
+    const auto playing = [] { return !gGraphicsRedrawRequested && !gMusicPlaybackPaused; };
+
+    gGameLevelFlowState = 1;
+    gCurrentLevelIndex = 63;
+    pad.disconnect();
+    pad.merge(std::nullopt, true, frame);
+    bool ok = playing() && !frame.character;
+
+    gCurrentLevelIndex = 55;
+    pad.merge(std::nullopt, true, frame);
+    ok &= playing();
+    pad.merge(gex::GamepadState{}, true, frame);
+    pad.disconnect();
+    frame.focused = false;
+    pad.merge(std::nullopt, false, frame);
+    ok &= paused() && !frame.character;
+
+    frame.focused = true;
+    pad.merge(gex::GamepadState{gex::PadStart}, true, frame);
+    ok &= paused();
+    pad.merge(gex::GamepadState{}, true, frame);
+    pad.disconnect();
+    pad.merge(gex::GamepadState{}, true, frame);
+    ok &= paused() && !frame.character;
+    pad.merge(gex::GamepadState{gex::PadStart}, true, frame);
+    pad.merge(gex::GamepadState{}, true, frame);
+    ok &= playing();
+
+    if (!ok)
+        std::fputs("controller disconnect did not preserve gameplay pause and resume behavior\n", stderr);
+    return ok;
+}
+
 #ifdef GEX_TEST_SDL_GAMEPAD
 int test_gamepad() {
 #if SDL_VERSION_ATLEAST(2, 0, 14)
@@ -287,9 +325,21 @@ int test_gamepad() {
     ok &= button(SDL_CONTROLLER_BUTTON_BACK, true);
     ok &= poll(false).character == 0x1b;
 
+    const int spare = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX,
+                                                SDL_CONTROLLER_BUTTON_MAX, 0);
+    ok &= spare >= 0;
+    if (spare >= 0) {
+        poll();
+        ok &= SDL_JoystickDetachVirtual(spare) == 0;
+        poll();
+        ok &= !gGraphicsRedrawRequested && !gMusicPlaybackPaused;
+    }
+
     SDL_JoystickClose(stick);
     ok &= SDL_JoystickDetachVirtual(index) == 0;
-    ok &= !poll().primary && !window->gamepad_skip_pressed();
+    frame = poll();
+    ok &= !frame.primary && !frame.character && !window->gamepad_skip_pressed() && gGraphicsRedrawRequested &&
+          gMusicPlaybackPaused;
     if (!ok)
         std::fputs("virtual gamepad mapping, pause, focus or disconnect failed\n", stderr);
     return ok ? 0 : 1;
@@ -303,7 +353,10 @@ int test_gamepad() {
 
 int main(int argc, char **argv) {
     if (argc == 1)
-        return test_menu_bindings() && test_actions() && test_input() && test_unavailable_intro_video() ? 0 : 1;
+        return test_menu_bindings() && test_actions() && test_input() && test_unavailable_intro_video() &&
+                       test_gamepad_disconnect_pause()
+                   ? 0
+                   : 1;
     if (argc == 2 && std::strcmp(argv[1], "--window") == 0)
         return test_window() ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--posted-close") == 0)

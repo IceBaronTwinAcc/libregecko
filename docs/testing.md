@@ -84,7 +84,7 @@ With a native window and audio device, `gex_sound_test /path/to/sound-sizes.bin`
 
 ## Headless Retail Boot Fixture (`gex_boot_test`)
 
-`gex_boot_test GEX.exe [--silent]` loads retail metadata and tables from
+`gex_boot_test GEX.exe [--silent|--save-menu]` loads retail metadata and tables from
 `GEX.exe` (just like `Gex`) and uses a headless frame sink to reach the hub
 through the title and save menus. Run it from the retail asset directory
 with [isolated save and settings files](agents/debugging-and-testing.md#3-retail-headless-boot-test-gex_boot_test).
@@ -97,10 +97,18 @@ It requires:
 
 The boot fixture covers audio in a running level, but does not establish full-game parity (and the retail terrain check covers the sampled terrain view, not general renderer parity or a full game frame with objects and UI).
 
+Use `--save-menu` instead of `--silent` to check the original PC password
+vectors and exercise export, copy, erase, invalid input, and password import.
+This silent mode requires `GEX_SAVE_PATH` to name a nonexistent file so it
+can seed a slot without touching an existing save. Set `GEX_BOOT_CAPTURE_DIR`
+to an existing scratch directory to capture the menu pages as PPM files
+without a display. Set `GEX_ASPECT=4:3` or `GEX_ASPECT=16:9` to select the viewport.
+
 ### Silent / Headless Execution
 
 - **`NULL` backend:** Needs no audio configuration.
-- **SDL2:** Set `SDL_AUDIODRIVER=dummy` to discard sound without disabling playback.
+- **SDL2:** The Linux CTest presets use dummy video and audio. For direct
+  headless launches, set `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`.
 - **MinGW under Wine, no audio coverage needed:** Use `Xvfb` if a window is required and disable Wine's host audio drivers for the test process:
   `WINEDLLOVERRIDES="winepulse.drv=d;winealsa.drv=d" PULSE_SERVER=/dev/null PIPEWIRE_REMOTE=nonexistent`.
 - **MinGW under Wine, testing DirectSound playback:** Use `Xvfb` and a disposable `WINEPREFIX`. Do not disable Wine's ALSA driver for this run:

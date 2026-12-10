@@ -27,6 +27,7 @@ class DreamcastInputBackend final : public InputBackend {
   private:
     Keyboard keyboard_;
     GamepadActions gamepad_;
+    unsigned controller_address_{};
 };
 
 std::unique_ptr<RendererBackend> create_pvr_renderer();

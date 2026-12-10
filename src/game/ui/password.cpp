@@ -6,6 +6,7 @@
 #include "gex/game/globals.h"
 #include "gex/engine/audio_api.h"
 #include "gex/game/input_record.h"
+#include "gex/game/password.h"
 #include "gex/engine/globals.h"
 
 // --- password_decode_char_pairs ---
@@ -132,26 +133,23 @@ void PasswordEnterLevel(void) {
 // --- password_is_valid ---
 extern "C" const char kPasswordCharacterSet[];
 extern "C" {
-int PasswordIsValid(char *password) {
-    int characterIndex;
-    unsigned int alphabetIndex;
-    unsigned int checksumIndex;
-    unsigned int sum;
-    for (characterIndex = 0; characterIndex < 8; characterIndex++) {
-        for (alphabetIndex = 0; alphabetIndex < 16; alphabetIndex++)
-            if (kPasswordCharacterSet[alphabetIndex] == password[characterIndex])
-                break;
-        if (alphabetIndex == 16)
-            return 0;
-    }
-    if (strlen(password) < 8)
+int PasswordIsValid(const char *password) {
+    if (strlen(password) != gex::password_length)
         return 0;
-    sum = 0;
-    for (checksumIndex = 2; checksumIndex < strlen(password); checksumIndex++)
-        sum += (unsigned char)password[checksumIndex];
-    if (kPasswordCharacterSet[sum & 0xf] == password[0] && kPasswordCharacterSet[(sum & 0xf0) >> 4] == password[1])
-        return 1;
-    return 0;
+    unsigned sum = 0;
+    for (int i = 0; i < gex::password_length; ++i) {
+        if (!memchr(kPasswordCharacterSet, password[i], 16))
+            return 0;
+        if (i >= 2)
+            sum += static_cast<unsigned char>(password[i]);
+    }
+    if (kPasswordCharacterSet[sum & 0xf] != password[0] || kPasswordCharacterSet[(sum >> 4) & 0xf] != password[1])
+        return 0;
+    unsigned char bits[3]{};
+    unsigned char payload[gex::password_length - 1]{};
+    std::memcpy(payload, password + 2, gex::password_length - 2);
+    password_decode_char_pairs(bits, payload);
+    return (bits[0] >> 5) < 7 && (bits[0] & 31) <= 19 && (bits[1] >> 4) <= 8;
 }
 }
 

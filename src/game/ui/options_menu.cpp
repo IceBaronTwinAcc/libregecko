@@ -6,6 +6,7 @@
 #include "gex/game/object.h"
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
+#include "menu_text.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -233,9 +234,7 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const 
 }
 
 void draw_centered_text(GXObject *gob, int y_fp, int scale10, bool wavy, const char *text) {
-    const int w = measure_text_fp(text, scale10);
-    const int x = (kScreenWidthFp - w) / 2;
-    draw_text(gob, x, y_fp, scale10, wavy, text);
+    draw_text(gob, (kScreenWidthFp - measure_text_fp(text, scale10)) / 2, y_fp, scale10, wavy, text);
 }
 
 void draw_left_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text,
@@ -935,6 +934,11 @@ void render_page(GXObject *gob) {
 }
 
 } // namespace
+
+void gex::menu::centered_text(GXObject *font, int center, int y, int scale, bool selected, const char *label) {
+    const int width = measure_text_fp(label, scale) - (scaled_advance_fp(scale) + kExtraGapFp);
+    draw_text(font, center - width / 2, y, scale, selected, label);
+}
 
 extern "C" {
 

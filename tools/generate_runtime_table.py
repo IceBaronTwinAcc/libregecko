@@ -1135,6 +1135,8 @@ def generate_runtime_loader(inventory, source_root):
     for i, (addr, raw_name) in enumerate(pass_labels):
         end = next((next_addr for next_addr, _ in pass_labels[i + 1:] if next_addr > addr), PASSWORD_END)
         rname = sym(raw_name)
+        if rname == "kPasswordLevelNumberList":
+            end = addr + 7  # Overlaps gMenuPasswordDecodedBytes in the retail image.
         out.append(f'char {rname}[{end - addr}] = {{}};')
         pass_specs.append((rname, addr, end - addr))
 

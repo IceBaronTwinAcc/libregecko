@@ -1,5 +1,5 @@
 #include "dc_platform.h"
-#include "../pcm_output_state.h"
+#include "spu_transfer.h"
 
 #include "gex/game/settings.h"
 #include "gex/platform/video.h"

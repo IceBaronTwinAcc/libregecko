@@ -25,6 +25,7 @@ Read this when editing `include/gex/platform/` or shared files in `src/platform/
 
 ### 2. Pixel Scaler & Debanding Pipeline (`src/platform/pixel_scaler.cpp`)
 - Debanding (`bilateral-2p`) runs **before** 2× pixel-art upscaling on the native-resolution RGB framebuffer, never after upscaling.
+- Debanding and xBRZ can split a frame's rows between the caller and one persistent worker when multiple CPUs are available. Both stripes finish before the caller can upload the frame. On threaded WebAssembly, keep SDL on the browser thread and yield via Asyncify while waiting for the filter worker. Single-core devices, small frames, Dreamcast, and the WebAssembly fallback use the serial path; Scale2x stays serial.
 - When changing image options, trace `src/game/ui/options_menu.cpp` through `src/game/core/settings.cpp` to the affected `VideoWindow` implementations. Do not assume a filter is used by every backend or by FMV presentation.
 - Any new filter or shader algorithm must be license-compatible with `GPL-2.0-or-later`; report its attribution details to the user and do not edit `README.md` unless explicitly requested (see [licensing-and-branding.md](licensing-and-branding.md)).
 
@@ -49,6 +50,11 @@ Read this when editing `include/gex/platform/` or shared files in `src/platform/
 ### 6. Gamepad Input
 - `src/platform/gamepad.cpp` owns the shared physical-button mapping, stick deadzone, menu edges, and Start pause behavior. Native adapters translate SDL2 GameController, XInput, or Dreamcast Maple state; keep legacy joystick bindings and Android touch controls separate.
 - Run the `sdl-gamepad` CTest case for automated hot-plug and input coverage. Check actual hardware or the browser for native discovery and button mapping.
+
+### 7. Dreamcast Audio
+- `src/platform/dreamcast/audio.cpp` implements the buffer API directly with AICA voices. The Dreamcast target does not link `src/platform/pcm.cpp` or run its SH-4 PCM mixer. Music updates the hardware loop in place; long voice clips refill a two-half AICA buffer.
+- The movie player uses a separate KallistiOS PCM stream; both paths serialize their SPU RAM uploads through `spu_transfer.cpp`. Keep volume and pan on the hardware channels, and use the AICA playhead for music half-buffer refills.
+- For timing comparisons, measure SH-4 mixing separately from sample uploads and disc I/O. Flycast guest timings are useful for comparing builds; confirm real-hardware timing and listening quality separately.
 
 ## Verification Checklist
 

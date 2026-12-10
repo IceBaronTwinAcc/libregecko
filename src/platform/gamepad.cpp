@@ -7,22 +7,43 @@
 
 namespace gex {
 
+namespace {
+
+bool pause_gameplay() {
+    if (gGameLevelFlowState != 1 || gDemoShowing || gLevelM1EnterLevelStateFlag ||
+        (gCurrentLevelIndex >= 63 && gCurrentLevelIndex <= 69) || gGraphicsRedrawRequested)
+        return false;
+    gGraphicsRedrawRequested = 1;
+    gMusicPlaybackPaused = 1;
+    return true;
+}
+
+} // namespace
+
 void apply_pause_input(InputFrame &frame) {
     // Use the PC gameplay pause, not the legacy console black-screen pause action.
-    const bool gameplay = gGameLevelFlowState == 1 && !gDemoShowing && !gLevelM1EnterLevelStateFlag &&
-                          (gCurrentLevelIndex < 63 || gCurrentLevelIndex > 69);
     if (gGraphicsRedrawRequested && gMusicPlaybackPaused) {
         gGraphicsRedrawRequested = 0;
         gMusicPlaybackPaused = 0;
-    } else if (gameplay && !gGraphicsRedrawRequested) {
-        gGraphicsRedrawRequested = 1;
-        gMusicPlaybackPaused = 1;
-    } else if (!frame.character) {
+    } else if (!pause_gameplay() && !frame.character) {
         frame.character = 0x1b;
     }
 }
 
-void GamepadActions::merge(GamepadState pad, bool sample_primary, InputFrame &frame) {
+void GamepadActions::disconnect() {
+    previous = 0;
+    disconnect_pending = true;
+    awaiting_replacement = true;
+}
+
+void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primary, InputFrame &frame) {
+    if (disconnect_pending) {
+        pause_gameplay();
+        disconnect_pending = false;
+    }
+    if (!state)
+        return;
+    auto pad = *state;
     constexpr int deadzone = 10000;
     if (pad.y < -deadzone)
         pad.buttons |= PadUp;
@@ -32,7 +53,9 @@ void GamepadActions::merge(GamepadState pad, bool sample_primary, InputFrame &fr
         pad.buttons |= PadLeft;
     if (pad.x > deadzone)
         pad.buttons |= PadRight;
-    const auto pressed = pad.buttons & ~previous;
+    // Buttons already held when a replacement connects are not new presses.
+    const auto pressed = awaiting_replacement ? 0u : (pad.buttons & ~previous);
+    awaiting_replacement = false;
     previous = pad.buttons;
     if (!frame.focused)
         return;

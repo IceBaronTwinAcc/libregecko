@@ -152,3 +152,7 @@ void graphics_swap_frame_buffers(void);
 unsigned short graphics_pack_texture_page(unsigned int, unsigned int, unsigned int, unsigned int);
 void tiles_queue_draw_mode_and_sprite(void *unused, int x, int y, int w, int h, unsigned int colour, unsigned int mode);
 }
+
+namespace gex {
+void draw_alpha_rect(int x, int y, int width, int height, unsigned color, std::uint8_t opacity);
+}

@@ -1,4 +1,6 @@
 #include "gex/engine/vram_uploads.h"
+#include "gex/engine/render_api.h"
+#include "gex/platform/video.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +21,8 @@ int gGraphicsRenderMode = 0;
 int gGraphicsViewportWidth = 320;
 int gGraphicsFramebufferWidth = 320;
 int gGraphicsRedrawRequested;
+unsigned char gGraphicsFrameRedrawPending;
+unsigned char gPaletteFadeInitialRed, gPaletteFadeInitialGreen, gPaletteFadeInitialBlue;
 int gVideoCooperativeModeState, gGameIsPaused;
 void *gVideoAviWindowHandle;
 void GamePause();
@@ -49,6 +53,9 @@ int gex_present_frame(const uint16_t *) {
     std::abort();
 }
 int gex_present_frame_sized(const uint16_t *, int) {
+    std::abort();
+}
+bool gex_present_rgb32_frame(const uint32_t *, int, int) {
     std::abort();
 }
 }

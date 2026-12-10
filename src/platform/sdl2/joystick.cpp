@@ -30,7 +30,7 @@ void SdlGamepad::refresh() {
     if (controller) {
         SDL_GameControllerClose(controller);
         controller = nullptr;
-        actions.reset();
+        actions.disconnect();
     }
     const int count = SDL_NumJoysticks();
     for (int i = 0; i < count; ++i) {
@@ -51,7 +51,7 @@ bool SdlGamepad::handle_event(const SDL_Event &event) {
     return true;
 }
 
-GamepadState SdlGamepad::read() const {
+std::optional<GamepadState> SdlGamepad::read() const {
     if (!connected())
         return {};
     constexpr struct {

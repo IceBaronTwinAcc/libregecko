@@ -2,16 +2,15 @@
 #include "gex/engine/render_commands.h"
 #include "gex/engine/tile_packet_links.h"
 #include "gex/platform/renderer.h"
-extern "C" {
 
-extern unsigned char gPaletteFadeInitialRed;
-extern unsigned char gPaletteFadeInitialGreen;
-extern unsigned char gPaletteFadeInitialBlue;
+#include <cstring>
 
-void tiles_set_packet_vram_offset(gex::DrawModeCommand *p, int tileRow, int baseOffset, unsigned int tileColumn);
-void tiles_queue_draw_mode_and_sprite(void *unused, int x, int y, int w, int h, unsigned int colour,
-                                      unsigned int flags) {
-    if (gPaletteFadeInitialRed == 0 && gPaletteFadeInitialGreen == 0 && gPaletteFadeInitialBlue == 0)
+extern "C" void tiles_set_packet_vram_offset(gex::DrawModeCommand *p, int tileRow, int baseOffset,
+                                             unsigned int tileColumn);
+
+namespace {
+void queue_rect(int x, int y, int w, int h, unsigned colour, bool semi_transparent, std::uint8_t opacity) {
+    if (opacity == 0 || (gPaletteFadeInitialRed == 0 && gPaletteFadeInitialGreen == 0 && gPaletteFadeInitialBlue == 0))
         return;
     const unsigned fr = gPaletteFadeInitialBlue >= 0x80 ? 256u : static_cast<unsigned>(gPaletteFadeInitialBlue) * 2u;
     const unsigned fg = gPaletteFadeInitialGreen >= 0x80 ? 256u : static_cast<unsigned>(gPaletteFadeInitialGreen) * 2u;
@@ -39,15 +38,20 @@ void tiles_queue_draw_mode_and_sprite(void *unused, int x, int y, int w, int h, 
                                       fadedGreen,
                                       fadedBlue,
                                       0,
-                                      (flags & 0x8080) != 0};
+                                      semi_transparent,
+                                      opacity};
         gex_renderer_draw_solid_rect(&draw);
         return;
     }
-    auto *tile = reinterpret_cast<gex::SolidRectCommand *>(reserve_draw_bytes(sizeof(gex::SolidRectCommand) * 2));
+    const bool alpha = opacity != 255;
+    const unsigned bytes = alpha ? sizeof(gex::AlphaRectCommand) : sizeof(gex::SolidRectCommand);
+    auto *storage = reserve_draw_bytes(bytes * 2);
+    auto *tile = reinterpret_cast<gex::SolidRectCommand *>(storage);
     auto *mode = reinterpret_cast<gex::DrawModeCommand *>(reserve_draw_bytes(sizeof(gex::DrawModeCommand) * 2));
     tiles_set_packet_vram_offset(mode, 1, 1, 0);
     gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag = 0;
-    tile->opcode = gex::kOpcodeSolidRect;
+    tile->next_link = 0xffffff;
+    tile->opcode = alpha ? gex::kOpcodeAlphaRect : gex::kOpcodeSolidRect;
     tile->x = static_cast<std::int16_t>(drawX);
     tile->y = static_cast<std::int16_t>(y >> 16);
     tile->width = static_cast<std::int16_t>(drawW);
@@ -55,12 +59,23 @@ void tiles_queue_draw_mode_and_sprite(void *unused, int x, int y, int w, int h, 
     tile->red = fadedRed;
     tile->green = fadedGreen;
     tile->blue = fadedBlue;
-    if (flags & 0x8080)
+    if (alpha)
+        reinterpret_cast<gex::AlphaRectCommand *>(storage)->opacity = opacity;
+    if (semi_transparent)
         tile->opcode |= gex::kFlagSemiTransparent;
     mode[1] = mode[0];
-    tile[1] = tile[0];
-    mode[1].next_link = tile_packet_link(&tile[1]);
+    auto *linked_tile = storage + bytes;
+    std::memcpy(linked_tile, storage, bytes);
+    mode[1].next_link = tile_packet_link(linked_tile);
     *gGraphicsGraphicsQueueSpriteDrawPacketsTable = tile_packet_link(&mode[1]);
-    gGraphicsGraphicsQueueSpriteDrawPacketsTable = reinterpret_cast<int *>(&tile[1]);
+    gGraphicsGraphicsQueueSpriteDrawPacketsTable = reinterpret_cast<int *>(linked_tile);
 }
+} // namespace
+
+extern "C" void tiles_queue_draw_mode_and_sprite(void *, int x, int y, int w, int h, unsigned colour, unsigned flags) {
+    queue_rect(x, y, w, h, colour, (flags & 0x8080) != 0, 255);
+}
+
+void gex::draw_alpha_rect(int x, int y, int width, int height, unsigned color, std::uint8_t opacity) {
+    queue_rect(x, y, width, height, color, false, opacity);
 }

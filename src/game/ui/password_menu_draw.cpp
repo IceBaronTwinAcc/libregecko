@@ -4,11 +4,11 @@
 #include "gex/game/level_api.h"
 #include "gex/game/globals.h"
 #include "gex/game/object.h"
+#include "gex/game/password.h"
 extern "C" {
 
 void MainMenuButtonDraw(GXObject *);
 GXObject *GOB_FindWithWork0(int, int);
-int PasswordIsValid(unsigned char *);
 void PasswordEnterLevel(void);
 void music_stop_unless_level_reuses_track(int);
 void input_restore_saved_bindings(void);
@@ -22,7 +22,7 @@ void PasswordMenuDraw(GXObject *gob) {
     if (gGameFrameCounter > gLevelMapPasswordExpiryFrame) {
         gLevelMapPasswordEntryMode = 0;
         if (reinterpret_cast<unsigned char *>(&gInputControllers)[0x14] || gInputCharacterCode == 0xd) {
-            if (PasswordIsValid(reinterpret_cast<unsigned char *>(gPasswordEnter))) {
+            if (PasswordIsValid(gPasswordEnter)) {
                 PasswordEnterLevel();
                 gAudioSoundEffectsPlaybackEnabled = gMenuMainStateFlag;
                 gAudioVoiceEffectsPlaybackEnabled = gLevelObjectListEnd;

@@ -19,6 +19,7 @@ SDKs before changing application code.
 - `GEX_PLATFORM_BACKEND`: `AUTO` | `SDL2` | `WIN32` | `UWP` | `DREAMCAST` | `NULL`.
 - `GEX_RENDERER_BACKEND`: `SOFTWARE` by default, `CUSTOM` by default on Dreamcast.
 - `GEX_ENABLE_FFMPEG`: controls FFmpeg on Linux/SDL2, Win32, UWP, and macOS. Android and Emscripten detect it regardless of that option. In either case, all five static archives (`libavformat.a`, `libavcodec.a`, `libswscale.a`, `libswresample.a`, `libavutil.a`) must exist under the target-specific prefix. Check the configure log and the relevant branch of `CMakeLists.txt`. Dreamcast uses libmpeg2; `NULL` uses neither.
+- `GEX_WASM_THREADS`: on by default for Emscripten. Build `OFF` in a separate directory for the browser fallback. Each variant needs matching FFmpeg archives when FMV playback is included.
 - `BUILD_TESTING`: enabled by the Linux and MinGW presets; disabled by the Dreamcast preset and Android Gradle config. Pass `-DBUILD_TESTING=OFF` for UWP and WebAssembly artifact builds.
 
 ## Presets (`CMakePresets.json`)
@@ -38,7 +39,7 @@ testing final artifacts, see [Packaging & Release](release-and-packaging.md).
 
 - CMake target `gex_desktop` → outputs `gex` on Linux, `Gex.exe` on Windows, `Gex` on macOS.
 - CMake target `gex_uwp` → outputs `Gex.exe` (referenced by `uwp/AppxManifest.xml`).
-- CMake target `gex_web` → outputs `gex_web.js` + `gex_web.wasm`.
+- CMake target `gex_web` → outputs `gex_web_threaded.js` + `.wasm` by default, or `gex_web.js` + `.wasm` with `GEX_WASM_THREADS=OFF`.
 - CMake target `gex_dc` → outputs `gex_dc.elf`.
 - CMake target `main` (Android) → outputs `libmain.so`.
 

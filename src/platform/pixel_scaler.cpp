@@ -6,6 +6,29 @@
 #include <cstdint>
 #include <vector>
 
+#if defined(__EMSCRIPTEN_PTHREADS__)
+#include <atomic>
+#include <cstdio>
+#include <emscripten.h>
+#include <emscripten/threading.h>
+#include <optional>
+#include <pthread.h>
+#elif !defined(__DREAMCAST__) && !defined(__EMSCRIPTEN__)
+#include <condition_variable>
+#include <cstdio>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#ifdef __linux__
+#include <sched.h>
+#elif defined(_WIN32) && !defined(GEX_UWP)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+#endif
+
 namespace gex {
 
 FitRect compute_image_fit_rect(int src_w, int src_h, int out_w, int out_h, int image_fit) {
@@ -40,6 +63,177 @@ SharpPrescale compute_sharp_bilinear_scale(int src_w, int src_h, int dst_w, int 
 }
 
 namespace {
+
+#if defined(__EMSCRIPTEN_PTHREADS__)
+EM_ASYNC_JS(void, await_filter, (void *address), {
+    const result = Atomics.waitAsync(HEAP32, address / 4, 1);
+    if (result.async)
+        await result.value;
+});
+
+class FilterWorker {
+  public:
+    FilterWorker() {
+        pthread_t thread;
+        const int error = pthread_create(&thread, nullptr, work, this);
+        if (error != 0) {
+            std::fprintf(stderr, "GEX postprocessing worker unavailable: pthread_create returned %d\n", error);
+            return;
+        }
+        pthread_detach(thread);
+        started_ = true;
+    }
+
+    template <typename Rows> void run(int height, const Rows &rows) {
+        if (!started_) {
+            rows(0, height);
+            return;
+        }
+        const int split = height / 2;
+        // The helper may still be reading the job when Asyncify unwinds the caller.
+        static std::optional<Rows> job;
+        context_ = &job.emplace(rows);
+        first_ = split;
+        last_ = height;
+        task_ = [](const void *context, int first, int last) { (*static_cast<const Rows *>(context))(first, last); };
+        pending_.store(1, std::memory_order_release);
+        emscripten_futex_wake(&pending_, 1);
+        rows(0, split);
+
+        // Yield through Asyncify instead of blocking the browser's main thread.
+        while (pending_.load(std::memory_order_acquire) != 0)
+            await_filter(&pending_);
+    }
+
+  private:
+    static void *work(void *context) {
+        auto &worker = *static_cast<FilterWorker *>(context);
+        for (;;) {
+            while (worker.pending_.load(std::memory_order_acquire) == 0)
+                emscripten_futex_wait(&worker.pending_, 0, INFINITY);
+            worker.task_(worker.context_, worker.first_, worker.last_);
+            worker.pending_.store(0, std::memory_order_release);
+            emscripten_futex_wake(&worker.pending_, 1);
+        }
+    }
+
+    std::atomic<int> pending_{0};
+    void (*task_)(const void *, int, int){};
+    const void *context_{};
+    int first_{}, last_{};
+    bool started_{};
+};
+
+FilterWorker *filter_worker() {
+    if (!emscripten_is_main_browser_thread() || emscripten_num_logical_cores() < 2)
+        return nullptr;
+    // The browser tears down this detached worker with the page.
+    static FilterWorker worker;
+    return &worker;
+}
+#elif !defined(__DREAMCAST__) && !defined(__EMSCRIPTEN__)
+bool can_parallelize() {
+#ifdef __linux__
+    cpu_set_t allowed;
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0)
+        return CPU_COUNT(&allowed) > 1;
+#elif defined(_WIN32) && !defined(GEX_UWP)
+    DWORD_PTR allowed = 0, system = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) && allowed != 0)
+        return (allowed & (allowed - 1)) != 0;
+#endif
+    return std::thread::hardware_concurrency() > 1;
+}
+
+class FilterWorker {
+  public:
+    FilterWorker() {
+        try {
+            thread_ = std::thread([this] { work(); });
+        } catch (const std::system_error &error) {
+            std::fprintf(stderr, "GEX postprocessing worker unavailable: %s\n", error.what());
+        }
+    }
+
+    ~FilterWorker() {
+        if (!thread_.joinable())
+            return;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        changed_.notify_one();
+        thread_.join();
+    }
+
+    template <typename Rows> void run(int height, const Rows &rows) {
+        if (!thread_.joinable()) {
+            rows(0, height);
+            return;
+        }
+        const int split = height / 2;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            context_ = &rows;
+            first_ = split;
+            last_ = height;
+            task_ = [](const void *context, int first, int last) {
+                (*static_cast<const Rows *>(context))(first, last);
+            };
+        }
+        changed_.notify_all();
+        rows(0, split);
+        std::unique_lock<std::mutex> lock(mutex_);
+        changed_.wait(lock, [this] { return task_ == nullptr; });
+    }
+
+  private:
+    void work() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            changed_.wait(lock, [this] { return task_ || stop_; });
+            if (stop_)
+                return;
+            lock.unlock();
+            task_(context_, first_, last_);
+            lock.lock();
+            task_ = nullptr;
+            changed_.notify_all();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    void (*task_)(const void *, int, int){};
+    const void *context_{};
+    int first_{}, last_{};
+    bool stop_{};
+    std::thread thread_;
+};
+
+FilterWorker *filter_worker() {
+    static thread_local const bool multiple_cpus = can_parallelize();
+    if (!multiple_cpus)
+        return nullptr;
+    static thread_local FilterWorker worker;
+    return &worker;
+}
+#endif
+
+template <typename Rows> void filter_rows(int w, int h, bool parallel, const Rows &rows) {
+#if defined(__EMSCRIPTEN_PTHREADS__) || (!defined(__DREAMCAST__) && !defined(__EMSCRIPTEN__))
+    if (parallel && h >= 4 && static_cast<std::size_t>(w) * h >= 16384) {
+        if (auto *worker = filter_worker()) {
+            worker->run(h, rows);
+            return;
+        }
+    }
+#else
+    (void)w;
+    (void)parallel;
+#endif
+    rows(0, h);
+}
 
 inline int clamp_coord(int v, int limit) {
     return (v < 0) ? 0 : (v >= limit ? limit - 1 : v);
@@ -176,55 +370,33 @@ inline void apply_xbrz_corner(std::uint32_t out[4], std::uint32_t blend_pix, con
         out[3] = blend_rgb_256(out[3], blend_pix, weights[3]);
 }
 
-void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst) {
+void upscale_xbrz_rows(const std::uint32_t *pbase, int w, std::uint8_t *bm, std::uint32_t *dst, int first, int last) {
     constexpr std::uint8_t kBlendNone = 0;
     constexpr std::uint8_t kBlendNormal = 1;
     constexpr std::uint8_t kBlendDominant = 2;
 
     // Precomputed 2x subpixel blend weights [0..256] for [noline, normal, shallow, steep, both].
     static constexpr int kWeights_z[5][4] = {
-        {0, 0, 0, 53},
-        {0, 0, 0, 128},
-        {0, 0, 69, 187},
-        {0, 69, 0, 187},
-        {0, 40, 40, 216},
+        {0, 0, 0, 53}, {0, 0, 0, 128}, {0, 0, 69, 187}, {0, 69, 0, 187}, {0, 40, 40, 216},
     };
     static constexpr int kWeights_w[5][4] = {
-        {0, 0, 53, 0},
-        {0, 0, 128, 0},
-        {69, 0, 187, 0},
-        {0, 0, 187, 69},
-        {40, 0, 216, 40},
+        {0, 0, 53, 0}, {0, 0, 128, 0}, {69, 0, 187, 0}, {0, 0, 187, 69}, {40, 0, 216, 40},
     };
     static constexpr int kWeights_y[5][4] = {
-        {0, 53, 0, 0},
-        {0, 128, 0, 0},
-        {0, 187, 0, 69},
-        {69, 187, 0, 0},
-        {40, 216, 0, 40},
+        {0, 53, 0, 0}, {0, 128, 0, 0}, {0, 187, 0, 69}, {69, 187, 0, 0}, {40, 216, 0, 40},
     };
     static constexpr int kWeights_x[5][4] = {
-        {53, 0, 0, 0},
-        {128, 0, 0, 0},
-        {187, 69, 0, 0},
-        {187, 0, 69, 0},
-        {216, 40, 40, 0},
+        {53, 0, 0, 0}, {128, 0, 0, 0}, {187, 69, 0, 0}, {187, 0, 69, 0}, {216, 40, 40, 0},
     };
 
-    static thread_local std::vector<std::uint32_t> padded;
-    static thread_local std::vector<std::uint8_t> blend_mask;
-    build_padded_source(src, w, h, padded);
     const int pw = w + 4;
-    const std::uint32_t *pbase = padded.data() + 2 * pw + 2;
 
-    blend_mask.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
-    std::uint8_t *bm = blend_mask.data();
-
-    // Pass 1: evaluate each 2x2 corner {E, F, H, I} ONCE instead of 4 times per pixel.
+    // Pass 1: evaluate each 2x2 corner {E, F, H, I} once per stripe.
     // Bit packing in blend_mask[y * w + x]:
     //   bits 0..1 = z (bottom-right), bits 2..3 = w (bottom-left),
     //   bits 4..5 = y (top-right),    bits 6..7 = x (top-left).
-    for (int y = -1; y < h; ++y) {
+    // Include the corner row above this stripe, but update only its own mask rows.
+    for (int y = first - 1; y < last; ++y) {
         const std::uint32_t *r_m1 = pbase + (y - 1) * pw;
         const std::uint32_t *r_0 = pbase + y * pw;
         const std::uint32_t *r_p1 = pbase + (y + 1) * pw;
@@ -247,24 +419,22 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst)
             const std::uint32_t p02 = r_p2[x];
             const std::uint32_t p12 = r_p2[x + 1];
 
-            const int dist_H_F =
-                dist_ycbcr_i(G, E) + dist_ycbcr_i(E, C) + dist_ycbcr_i(p02, I) + dist_ycbcr_i(I, p20) +
-                4 * dist_ycbcr_i(H, F);
-            const int dist_E_I =
-                dist_ycbcr_i(D, H) + dist_ycbcr_i(H, p12) + dist_ycbcr_i(B, F) + dist_ycbcr_i(F, p21) +
-                4 * dist_ycbcr_i(E, I);
+            const int dist_H_F = dist_ycbcr_i(G, E) + dist_ycbcr_i(E, C) + dist_ycbcr_i(p02, I) + dist_ycbcr_i(I, p20) +
+                                 4 * dist_ycbcr_i(H, F);
+            const int dist_E_I = dist_ycbcr_i(D, H) + dist_ycbcr_i(H, p12) + dist_ycbcr_i(B, F) + dist_ycbcr_i(F, p21) +
+                                 4 * dist_ycbcr_i(E, I);
 
             if (dist_H_F < dist_E_I) {
                 const std::uint8_t mode = (18 * dist_H_F < 5 * dist_E_I) ? kBlendDominant : kBlendNormal;
-                if (x >= 0 && y >= 0 && E != F && E != H)
+                if (x >= 0 && y >= first && E != F && E != H)
                     bm[y * w + x] |= mode; // z
-                if (x + 1 < w && y + 1 < h && I != F && I != H)
+                if (x + 1 < w && y + 1 < last && I != F && I != H)
                     bm[(y + 1) * w + (x + 1)] |= static_cast<std::uint8_t>(mode << 6); // x
             } else if (dist_H_F > dist_E_I) {
                 const std::uint8_t mode = (18 * dist_E_I < 5 * dist_H_F) ? kBlendDominant : kBlendNormal;
-                if (x + 1 < w && y >= 0 && F != E && F != I)
+                if (x + 1 < w && y >= first && F != E && F != I)
                     bm[y * w + (x + 1)] |= static_cast<std::uint8_t>(mode << 2); // w
-                if (x >= 0 && y + 1 < h && H != E && H != I)
+                if (x >= 0 && y + 1 < last && H != E && H != I)
                     bm[(y + 1) * w + x] |= static_cast<std::uint8_t>(mode << 4); // y
             }
         }
@@ -272,7 +442,7 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst)
 
     // Pass 2: emit 2x2 subpixels, skipping pixels with zero active corners.
     const int dst_stride = w * 2;
-    for (int y = 0; y < h; ++y) {
+    for (int y = first; y < last; ++y) {
         const std::uint32_t *r_m1 = pbase + (y - 1) * pw;
         const std::uint32_t *r_0 = pbase + y * pw;
         const std::uint32_t *r_p1 = pbase + (y + 1) * pw;
@@ -309,10 +479,10 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst)
 
             if (blend_z != kBlendNone) {
                 const bool do_line =
-                    (blend_z == kBlendDominant) ||
-                    !((blend_y != kBlendNone && !is_pix_equal(E, G)) || (blend_w != kBlendNone && !is_pix_equal(E, C)) ||
-                      (is_pix_equal(G, H) && is_pix_equal(H, I) && is_pix_equal(I, F) && is_pix_equal(F, C) &&
-                       !is_pix_equal(E, I)));
+                    (blend_z == kBlendDominant) || !((blend_y != kBlendNone && !is_pix_equal(E, G)) ||
+                                                     (blend_w != kBlendNone && !is_pix_equal(E, C)) ||
+                                                     (is_pix_equal(G, H) && is_pix_equal(H, I) && is_pix_equal(I, F) &&
+                                                      is_pix_equal(F, C) && !is_pix_equal(E, I)));
                 int shape = 0;
                 if (do_line) {
                     const int dist_F_G = dist_ycbcr_i(F, G);
@@ -327,10 +497,10 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst)
 
             if (blend_w != kBlendNone) {
                 const bool do_line =
-                    (blend_w == kBlendDominant) ||
-                    !((blend_z != kBlendNone && !is_pix_equal(E, A)) || (blend_x != kBlendNone && !is_pix_equal(E, I)) ||
-                      (is_pix_equal(A, D) && is_pix_equal(D, G) && is_pix_equal(G, H) && is_pix_equal(H, I) &&
-                       !is_pix_equal(E, G)));
+                    (blend_w == kBlendDominant) || !((blend_z != kBlendNone && !is_pix_equal(E, A)) ||
+                                                     (blend_x != kBlendNone && !is_pix_equal(E, I)) ||
+                                                     (is_pix_equal(A, D) && is_pix_equal(D, G) && is_pix_equal(G, H) &&
+                                                      is_pix_equal(H, I) && !is_pix_equal(E, G)));
                 int shape = 0;
                 if (do_line) {
                     const int dist_H_A = dist_ycbcr_i(H, A);
@@ -345,10 +515,10 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst)
 
             if (blend_y != kBlendNone) {
                 const bool do_line =
-                    (blend_y == kBlendDominant) ||
-                    !((blend_x != kBlendNone && !is_pix_equal(E, I)) || (blend_z != kBlendNone && !is_pix_equal(E, A)) ||
-                      (is_pix_equal(I, F) && is_pix_equal(F, C) && is_pix_equal(C, B) && is_pix_equal(B, A) &&
-                       !is_pix_equal(E, C)));
+                    (blend_y == kBlendDominant) || !((blend_x != kBlendNone && !is_pix_equal(E, I)) ||
+                                                     (blend_z != kBlendNone && !is_pix_equal(E, A)) ||
+                                                     (is_pix_equal(I, F) && is_pix_equal(F, C) && is_pix_equal(C, B) &&
+                                                      is_pix_equal(B, A) && !is_pix_equal(E, C)));
                 int shape = 0;
                 if (do_line) {
                     const int dist_B_I = dist_ycbcr_i(B, I);
@@ -363,10 +533,10 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst)
 
             if (blend_x != kBlendNone) {
                 const bool do_line =
-                    (blend_x == kBlendDominant) ||
-                    !((blend_w != kBlendNone && !is_pix_equal(E, C)) || (blend_y != kBlendNone && !is_pix_equal(E, G)) ||
-                      (is_pix_equal(C, B) && is_pix_equal(B, A) && is_pix_equal(A, D) && is_pix_equal(D, G) &&
-                       !is_pix_equal(E, A)));
+                    (blend_x == kBlendDominant) || !((blend_w != kBlendNone && !is_pix_equal(E, C)) ||
+                                                     (blend_y != kBlendNone && !is_pix_equal(E, G)) ||
+                                                     (is_pix_equal(C, B) && is_pix_equal(B, A) && is_pix_equal(A, D) &&
+                                                      is_pix_equal(D, G) && !is_pix_equal(E, A)));
                 int shape = 0;
                 if (do_line) {
                     const int dist_D_C = dist_ycbcr_i(D, C);
@@ -385,6 +555,16 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst)
             row1[x * 2 + 1] = out[3];
         }
     }
+}
+
+void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst, bool parallel) {
+    static thread_local std::vector<std::uint32_t> padded;
+    static thread_local std::vector<std::uint8_t> blend_mask;
+    build_padded_source(src, w, h, padded);
+    blend_mask.assign(static_cast<std::size_t>(w) * h, 0);
+    const std::uint32_t *pbase = padded.data() + 2 * (w + 4) + 2;
+    std::uint8_t *bm = blend_mask.data();
+    filter_rows(w, h, parallel, [=](int first, int last) { upscale_xbrz_rows(pbase, w, bm, dst, first, last); });
 }
 
 // ============================================================================
@@ -407,25 +587,11 @@ inline float bilateral2p_wt(int ar, int ag, int ab, int br, int bg, int bb) {
     return (w < 0.25f) ? w : 0.25f;
 }
 
-} // namespace
+// Spatial weights: pow(1 - |d| / FRANGE, 1 / FSIGMA) for FRANGE = 3.0, FSIGMA = 0.65.
+constexpr float kSpatial[5] = {0.18448740f, 0.53590624f, 1.0f, 0.53590624f, 0.18448740f};
 
-void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst) {
-    if (!src || !dst || w <= 0 || h <= 0)
-        return;
-
-    // Spatial weights: pow(1 - |d| / FRANGE, 1 / FSIGMA) for FRANGE = 3.0, FSIGMA = 0.65.
-    // d = 0 -> 1.0, |d| = 1 -> (2/3)^(1/0.65), |d| = 2 -> (1/3)^(1/0.65), |d| = 3 -> 0.0.
-    constexpr float kW0 = 1.0f;
-    constexpr float kW1 = 0.53590624f;
-    constexpr float kW2 = 0.18448740f;
-    constexpr float kSpatial[5] = {kW2, kW1, kW0, kW1, kW2};
-
-    static thread_local std::vector<std::uint32_t> tmp;
-    tmp.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
-    std::uint32_t *mid = tmp.data();
-
-    // Pass 1: Horizontal (src -> mid).
-    for (int y = 0; y < h; ++y) {
+void deband_horizontal(const std::uint32_t *src, int w, std::uint32_t *mid, int first, int last) {
+    for (int y = first; y < last; ++y) {
         const std::uint32_t *srow = src + y * w;
         std::uint32_t *mrow = mid + y * w;
 
@@ -497,15 +663,13 @@ void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst) {
             }
         }
     }
+}
 
-    // Pass 2: Vertical (mid -> dst).
-    for (int y = 0; y < h; ++y) {
+void deband_vertical(const std::uint32_t *mid, int w, int h, std::uint32_t *dst, int first, int last) {
+    for (int y = first; y < last; ++y) {
         const std::uint32_t *rows[5] = {
-            mid + clamp_coord(y - 2, h) * w,
-            mid + clamp_coord(y - 1, h) * w,
-            mid + y * w,
-            mid + clamp_coord(y + 1, h) * w,
-            mid + clamp_coord(y + 2, h) * w,
+            mid + clamp_coord(y - 2, h) * w, mid + clamp_coord(y - 1, h) * w, mid + y * w,
+            mid + clamp_coord(y + 1, h) * w, mid + clamp_coord(y + 2, h) * w,
         };
         std::uint32_t *drow = dst + y * w;
 
@@ -555,12 +719,27 @@ void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst) {
     }
 }
 
-bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src_h, std::uint32_t *dst) {
+} // namespace
+
+void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst, bool parallel) {
+    if (!src || !dst || w <= 0 || h <= 0)
+        return;
+
+    static thread_local std::vector<std::uint32_t> tmp;
+    tmp.resize(static_cast<std::size_t>(w) * h);
+    std::uint32_t *mid = tmp.data();
+
+    filter_rows(w, h, parallel, [=](int first, int last) { deband_horizontal(src, w, mid, first, last); });
+    // Vertical sampling crosses the split, so it starts only after both horizontal stripes finish.
+    filter_rows(w, h, parallel, [=](int first, int last) { deband_vertical(mid, w, h, dst, first, last); });
+}
+
+bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src_h, std::uint32_t *dst, bool parallel) {
     if (!src || !dst || src_w <= 0 || src_h <= 0)
         return false;
     switch (upscale_filter) {
     case GEX_UPSCALE_XBRZ:
-        upscale_xbrz_2x(src, src_w, src_h, dst);
+        upscale_xbrz_2x(src, src_w, src_h, dst, parallel);
         return true;
     case GEX_UPSCALE_SCALE2X:
         upscale_scale2x(src, src_w, src_h, dst);

@@ -1,4 +1,5 @@
 #include "gex/game/save.h"
+#include "gex/game/password.h"
 
 #include <cstring>
 
@@ -324,6 +325,16 @@ extern "C" int gex_save_commit_slot(int slot) {
     gSaveData.last_slot = slot;
     gActiveSlot = slot;
     return gex_save_flush();
+}
+
+extern "C" int gex_save_export_password(int slot, char *password) {
+    gex_save_init();
+    if (!password || slot < 0 || slot >= GEX_SAVE_SLOT_COUNT || !gSaveData.slots[slot].occupied)
+        return 0;
+    const auto &saved = gSaveData.slots[slot];
+    gex::encode_password(password, saved.current_level_index, saved.remote_collection_flags,
+                         saved.remote_discovery_flags, saved.bonus_remote_mask);
+    return 1;
 }
 
 extern "C" int gex_save_commit_active(void) {

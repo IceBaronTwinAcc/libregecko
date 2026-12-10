@@ -92,7 +92,16 @@
   ],
   "testPresets": [
     {
+      "name": "headless",
+      "hidden": true,
+      "environment": {
+        "SDL_VIDEODRIVER": "dummy",
+        "SDL_AUDIODRIVER": "dummy"
+      }
+    },
+    {
       "name": "linux-native",
+      "inherits": "headless",
       "configurePreset": "linux-native",
       "output": {
         "outputOnFailure": true
@@ -100,6 +109,7 @@
     },
     {
       "name": "linux-null",
+      "inherits": "headless",
       "configurePreset": "linux-null",
       "output": {
         "outputOnFailure": true
@@ -107,6 +117,7 @@
     },
     {
       "name": "linux-alignment",
+      "inherits": "headless",
       "configurePreset": "linux-alignment",
       "output": {
         "outputOnFailure": true
@@ -114,6 +125,7 @@
     },
     {
       "name": "mingw",
+      "inherits": "headless",
       "configurePreset": "mingw",
       "output": {
         "outputOnFailure": true

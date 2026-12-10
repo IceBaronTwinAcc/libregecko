@@ -1,14 +1,13 @@
 #include "gex/game/globals.h"
 #include "gex/game/level_api.h"
 #include "gex/game/player_api.h"
-#include "gex/game/globals.h"
+#include "gex/game/password.h"
 #include "gex/engine/debug.h"
 typedef unsigned char byte;
 typedef unsigned int uint;
 extern "C" {
-int PasswordIsValid(char *);
 int password_decode_char_pairs(unsigned char *, unsigned char *);
-int PasswordDecodeGetBits(byte *, uint, uint);
+int PasswordDecodeGetBits(byte *, int, int);
 
 extern const char gMenuPasswordRestoreCompletionText[24];
 extern const char gMenuPasswordRestoreLevelText[24];
@@ -23,18 +22,21 @@ extern "C" int password_restore_level_progress(char *password) {
     byte t;
     if (PasswordIsValid(password)) {
         password_decode_char_pairs(gLevelMapPasswordText, reinterpret_cast<unsigned char *>(password + 2));
+        const int level = PasswordDecodeGetBits(gLevelMapPasswordText, 0, 3);
+        const int remotes = PasswordDecodeGetBits(gLevelMapPasswordText, 3, 5);
+        const int bonus = PasswordDecodeGetBits(gLevelMapPasswordText, 8, 4);
         TracePrintf_Debug(gMenuPasswordRestoreCompletionText, 7);
         // The password stores an index into the allowed start levels, not a raw level ID.
-        gCurrentLevelIndex = kPasswordLevelNumberList[PasswordDecodeGetBits(gLevelMapPasswordText, 0, 3)];
+        gCurrentLevelIndex = kPasswordLevelNumberList[level];
         TracePrintf_Debug(gMenuPasswordRestoreLevelText, gCurrentLevelIndex);
-        c = PasswordDecodeGetBits(gLevelMapPasswordText, 3, 5);
+        c = remotes;
         TracePrintf_Debug(gMenuPasswordRestoreErrorText, c);
         for (k = 0; k < c; k++)
             gLevelRemoteCollectionFlags[static_cast<unsigned char>(gRemoteObjectId[k])] |= 3;
         if (c < 0x13)
             gLevelRemoteCollectionFlags[static_cast<unsigned char>(gRemoteObjectId[c])] |= 1;
         bit = 8;
-        c = PasswordDecodeGetBits(gLevelMapPasswordText, bit, 4);
+        c = bonus;
         bit += 4;
         for (i = 0; i < c; i++)
             gLevelRemoteCollectionFlags[static_cast<unsigned char>(gRemoteLevelObjectId[i])] |= 3;

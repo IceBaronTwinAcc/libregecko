@@ -37,6 +37,8 @@ void gex_save_set_active_slot(int slot); /* -1 = password / unsaved mode, 0..2 =
 
 int gex_save_get_last_slot(void);
 int gex_save_get_slot_summary(int slot, GexSaveSlotSummary *out_summary);
+/* Writes the legacy eight-letter password and terminator for an occupied slot. */
+int gex_save_export_password(int slot, char *password);
 
 /* Captures current global game state into slot (0..2) and flushes to storage. Returns 1 on success. */
 int gex_save_commit_slot(int slot);
@@ -59,11 +61,13 @@ int gex_save_count_current_cleared_levels(void);
 void gex_save_set_last_vhs_result(int saved);
 int gex_save_get_last_vhs_result(void);
 
-/* 3DO-style Video Deck Save Menu. Returns chosen slot (0..2) to start playing, or -1 if cancelled/exit. */
-int gex_save_menu_run(void);
+enum { GEX_SAVE_MENU_CANCEL = -1, GEX_SAVE_MENU_PASSWORD = -2 };
 
 #ifdef __cplusplus
 }
+
+struct GXObject;
+int gex_save_menu_run(GXObject *font);
 #endif
 
 #endif

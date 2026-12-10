@@ -80,7 +80,7 @@ extern const std::uint32_t gTileAttributeTable[1008];
 extern int gTurtleBossAttackPhase;
 extern int gTurtleBossHeadExtensionProgress;
 extern int gWindowErrorType;
-extern const char kPasswordLevelNumberList[1];
+extern const char kPasswordLevelNumberList[7];
 extern CornerOffset kPlayerCornerOffsetsByFacing[];
 extern unsigned int kPlayerMotionStateFlags[];
 extern const TitleEntry kTitleScreenEntries[21];

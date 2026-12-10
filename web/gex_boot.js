@@ -9,29 +9,45 @@
   const FILE_STORE = "files";
   const META_STORE = "meta";
 
-  let runtimeReady = false;
+  let gameModule;
   let launched = false;
 
-  window.Module = {
-    canvas: canvas,
-    noInitialRun: true,
-    print: function (text) {
-      console.log("[GEX]", text);
-    },
-    printErr: function (text) {
-      console.warn("[GEX]", text);
-    },
-    onRuntimeInitialized: function () {
-      runtimeReady = true;
-      initSaveFs()
-        .catch(function (err) {
-          console.warn("[GEX] IDBFS init warning:", err);
-        })
-        .finally(function () {
-          tryAutoLaunchFromCache();
-        });
-    },
-  };
+  function loadRuntime(file) {
+    return new Promise(function (resolve, reject) {
+      const script = document.createElement("script");
+      script.src = file;
+      script.onload = function () {
+        if (typeof window.createGexWeb === "function") {
+          resolve(window.createGexWeb);
+        } else {
+          reject(new Error("Missing WebAssembly module factory in " + file));
+        }
+      };
+      script.onerror = function () {
+        reject(new Error("Could not load " + file));
+      };
+      document.head.appendChild(script);
+    }).then(function (createGexWeb) {
+      return createGexWeb({
+        canvas: canvas,
+        noInitialRun: true,
+        print: function (text) { console.log("[GEX]", text); },
+        printErr: function (text) { console.warn("[GEX]", text); },
+      });
+    });
+  }
+
+  async function selectRuntime() {
+    if (window.crossOriginIsolated && navigator.hardwareConcurrency > 1 &&
+        typeof window.SharedArrayBuffer === "function" && typeof window.Atomics?.waitAsync === "function") {
+      try {
+        return await loadRuntime("gex_web_threaded.js");
+      } catch (err) {
+        console.warn("[GEX] Threaded WebAssembly unavailable; falling back to serial:", err);
+      }
+    }
+    return loadRuntime("gex_web.js");
+  }
 
   function showSetup() {
     if (launched) return;
@@ -134,8 +150,8 @@
 
   function initSaveFs() {
     return new Promise(function (resolve) {
-      const FS = window.Module.FS;
-      const IDBFS = window.Module.IDBFS;
+      const FS = gameModule.FS;
+      const IDBFS = gameModule.IDBFS;
       if (!FS || !IDBFS) {
         resolve();
         return;
@@ -150,18 +166,6 @@
         if (err) console.warn("[GEX] Failed to sync saves from IndexedDB:", err);
         resolve();
       });
-    });
-  }
-
-  function waitForRuntime() {
-    if (runtimeReady) return Promise.resolve();
-    return new Promise(function (resolve) {
-      const timer = setInterval(function () {
-        if (runtimeReady) {
-          clearInterval(timer);
-          resolve();
-        }
-      }, 25);
     });
   }
 
@@ -194,7 +198,7 @@
     setupPanel.classList.add("hidden");
     canvas.classList.remove("hidden");
     canvas.focus();
-    window.Module.callMain(["--assets-dir", "/gex_assets"]);
+    gameModule.callMain(["--assets-dir", "/gex_assets"]);
   }
 
   async function tryAutoLaunchFromCache() {
@@ -209,8 +213,7 @@
         return;
       }
 
-      await waitForRuntime();
-      const FS = window.Module.FS;
+      const FS = gameModule.FS;
       ensureDir(FS, "/gex_assets");
 
       let restored = 0;
@@ -283,10 +286,7 @@
     }
 
     try {
-      await waitForRuntime();
-      await initSaveFs();
-
-      const FS = window.Module.FS;
+      const FS = gameModule.FS;
       ensureDir(FS, "/gex_assets");
 
       const BATCH_SIZE = 20;
@@ -392,5 +392,17 @@
 
   canvas.addEventListener("click", function () {
     canvas.focus();
+  });
+
+  selectRuntime().then(async function (module) {
+    gameModule = module;
+    try {
+      await initSaveFs();
+    } catch (err) {
+      console.warn("[GEX] IDBFS init warning:", err);
+    }
+    await tryAutoLaunchFromCache();
+  }).catch(function (err) {
+    console.error("[GEX] WebAssembly initialization failed:", err);
   });
 })();

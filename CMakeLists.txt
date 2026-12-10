@@ -1,13 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
 project(LibreGecko LANGUAGES C CXX)
 
+if(EMSCRIPTEN)
+    option(GEX_WASM_THREADS "Enable a WebAssembly postprocessing worker" ON)
+    if(GEX_WASM_THREADS)
+        add_compile_options(-pthread)
+        add_link_options(-pthread)
+    endif()
+endif()
+
 set(GEX_PLATFORM_BACKEND "AUTO" CACHE STRING "Platform backend: AUTO, SDL2, WIN32, UWP, DREAMCAST, or NULL")
 set_property(CACHE GEX_PLATFORM_BACKEND PROPERTY STRINGS AUTO SDL2 WIN32 UWP DREAMCAST NULL)
 if(GEX_PLATFORM_BACKEND STREQUAL "AUTO")
     if(CMAKE_SYSTEM_NAME STREQUAL "dreamcast")
         set(gex_backend "DREAMCAST")
-    elseif(MINGW)
-        set(gex_backend "WIN32")
     else()
         set(gex_backend "SDL2")
     endif()
@@ -22,8 +28,8 @@ endif()
 
 if((gex_backend STREQUAL "WIN32" OR gex_backend STREQUAL "UWP") AND NOT MINGW)
     message(FATAL_ERROR "The ${gex_backend} backend requires a MinGW toolchain.")
-elseif(gex_backend STREQUAL "SDL2" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN)
-    message(FATAL_ERROR "The SDL2 backend requires Linux, macOS, Android, or Emscripten.")
+elseif(gex_backend STREQUAL "SDL2" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MINGW AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN)
+    message(FATAL_ERROR "The SDL2 backend requires Linux, MinGW, macOS, Android, or Emscripten.")
 elseif(gex_backend STREQUAL "DREAMCAST" AND NOT CMAKE_SYSTEM_NAME STREQUAL "dreamcast")
     message(FATAL_ERROR "The DREAMCAST backend requires the KallistiOS Dreamcast toolchain.")
 endif()
@@ -59,11 +65,11 @@ if(NOT gex_backend STREQUAL "WIN32" AND NOT gex_backend STREQUAL "DREAMCAST")
     endif()
 elseif(gex_backend STREQUAL "DREAMCAST")
     target_sources(gex_platform PRIVATE
-        src/platform/pcm.cpp
+        src/platform/dreamcast/audio.cpp
         src/platform/dreamcast/cdio.cpp
         src/platform/dreamcast/timer.cpp
         src/platform/dreamcast/input.cpp
-        src/platform/dreamcast/pcm_output.cpp
+        src/platform/dreamcast/spu_transfer.cpp
         src/platform/dreamcast/video.cpp
         src/platform/dreamcast/pvr_renderer.cpp
         src/platform/dreamcast/save_vmu.cpp)
@@ -145,21 +151,31 @@ elseif(gex_backend STREQUAL "SDL2")
             CACHE PATH "Prefix containing static FFmpeg built for Emscripten")
         set(_gex_ffmpeg_prefix "${GEX_EMSCRIPTEN_FFMPEG_PREFIX}")
         set(_gex_ffmpeg_label "Emscripten")
-    elseif(APPLE)
+    elseif(APPLE OR MINGW)
         set(SDL_TEST OFF CACHE BOOL "" FORCE)
         set(SDL_SHARED OFF CACHE BOOL "" FORCE)
         set(SDL_STATIC ON CACHE BOOL "" FORCE)
-        set(SDL2_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL2" CACHE PATH "Path to SDL2 source tree for macOS")
+        set(SDL2_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL2" CACHE PATH "Path to the SDL2 source tree")
+        if(NOT EXISTS "${SDL2_SOURCE_DIR}/CMakeLists.txt")
+            message(FATAL_ERROR "SDL2 sources not found at ${SDL2_SOURCE_DIR}; see docs/building.md or set SDL2_SOURCE_DIR.")
+        endif()
         add_subdirectory("${SDL2_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/SDL2" EXCLUDE_FROM_ALL)
-        set_source_files_properties(src/platform/macos/asset_picker.mm PROPERTIES
-            LANGUAGE CXX
-            COMPILE_OPTIONS "-x;objective-c++")
-        target_sources(gex_platform PRIVATE src/platform/macos/asset_picker.mm)
-        target_link_libraries(gex_platform PUBLIC SDL2::SDL2-static PRIVATE "-framework AppKit")
+        target_link_libraries(gex_platform PUBLIC SDL2::SDL2-static)
+        if(MINGW)
+            target_sources(gex_platform PRIVATE src/platform/win32/asset_picker.cpp)
+            target_link_libraries(gex_platform PRIVATE ole32 shell32 user32 uuid)
+            set(_gex_ffmpeg_label "Windows")
+        else()
+            set_source_files_properties(src/platform/macos/asset_picker.mm PROPERTIES
+                LANGUAGE CXX
+                COMPILE_OPTIONS "-x;objective-c++")
+            target_sources(gex_platform PRIVATE src/platform/macos/asset_picker.mm)
+            target_link_libraries(gex_platform PRIVATE "-framework AppKit")
+            set(_gex_ffmpeg_label "macOS")
+        endif()
         set(GEX_FFMPEG_INSTALL_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-install"
             CACHE PATH "Prefix containing static FFmpeg libraries")
         set(_gex_ffmpeg_prefix "${GEX_FFMPEG_INSTALL_PREFIX}")
-        set(_gex_ffmpeg_label "macOS")
     else()
         find_path(GEX_SDL2_INCLUDE_DIR SDL.h PATH_SUFFIXES SDL2 REQUIRED)
         find_path(GEX_X11_INCLUDE_DIR X11/Xlib.h REQUIRED)
@@ -187,7 +203,9 @@ elseif(gex_backend STREQUAL "SDL2")
             "${_gex_ffmpeg_prefix}/lib/libswscale.a"
             "${_gex_ffmpeg_prefix}/lib/libswresample.a"
             "${_gex_ffmpeg_prefix}/lib/libavutil.a")
-        if(NOT ANDROID AND NOT EMSCRIPTEN)
+        if(MINGW)
+            target_link_libraries(gex_platform PRIVATE bcrypt ole32)
+        elseif(NOT ANDROID AND NOT EMSCRIPTEN)
             target_link_libraries(gex_platform PRIVATE m)
         endif()
         set(gex_ffmpeg_enabled TRUE)
@@ -310,8 +328,17 @@ elseif(EMSCRIPTEN)
         -sINITIAL_MEMORY=134217728
         -sINVOKE_RUN=0
         -sEXIT_RUNTIME=0
+        -sMODULARIZE=1
+        -sEXPORT_NAME=createGexWeb
         "-sEXPORTED_RUNTIME_METHODS=['callMain','FS','IDBFS']"
         -lidbfs.js)
+    if(GEX_WASM_THREADS)
+        set_target_properties(gex_web PROPERTIES OUTPUT_NAME gex_web_threaded)
+        target_link_options(gex_web PRIVATE
+            -sPTHREAD_POOL_SIZE=1
+            -sPTHREAD_POOL_SIZE_STRICT=2
+            -sALLOW_BLOCKING_ON_MAIN_THREAD=0)
+    endif()
 elseif(gex_backend STREQUAL "UWP")
     add_executable(gex_uwp src/platform/uwp/main.cpp)
     set_target_properties(gex_uwp PROPERTIES OUTPUT_NAME "Gex")
@@ -408,6 +435,9 @@ if(BUILD_TESTING)
     target_compile_options(gex_save_test PRIVATE -Wall -Wextra)
     target_include_directories(gex_save_test PRIVATE include)
     target_link_libraries(gex_save_test PRIVATE gex_recovered gex_platform)
+    if(MINGW)
+        target_link_options(gex_save_test PRIVATE -static)
+    endif()
     add_test(NAME save-system COMMAND gex_save_test)
     set_tests_properties(save-system PROPERTIES TIMEOUT 5)
     if(NOT gex_backend STREQUAL "DREAMCAST")
@@ -426,12 +456,23 @@ if(BUILD_TESTING)
     add_test(NAME recovered-input COMMAND gex_input_test)
     if(gex_backend STREQUAL "SDL2" AND NOT (ANDROID OR EMSCRIPTEN))
         target_compile_definitions(gex_input_test PRIVATE GEX_TEST_SDL_GAMEPAD=1 SDL_MAIN_HANDLED)
-        if(NOT APPLE)
+        if(NOT APPLE AND NOT MINGW)
             target_include_directories(gex_input_test PRIVATE "${GEX_SDL2_INCLUDE_DIR}")
         endif()
         add_test(NAME sdl-gamepad COMMAND gex_input_test --gamepad)
         set_tests_properties(sdl-gamepad PROPERTIES TIMEOUT 5 SKIP_RETURN_CODE 77
             ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        if(MINGW)
+            add_executable(gex_windows_sdl_video_test tests/windows_sdl_video.cpp)
+            target_link_libraries(gex_windows_sdl_video_test PRIVATE gex_recovered gex_platform)
+            target_compile_options(gex_windows_sdl_video_test PRIVATE -Wall -Wextra)
+            target_link_options(gex_windows_sdl_video_test PRIVATE -static)
+            add_test(NAME windows-sdl-postprocessing COMMAND gex_windows_sdl_video_test)
+            add_test(NAME windows-sdl-postprocessing-single-cpu COMMAND gex_windows_sdl_video_test --single-cpu)
+            set_tests_properties(windows-sdl-postprocessing windows-sdl-postprocessing-single-cpu
+                PROPERTIES TIMEOUT 10 SKIP_RETURN_CODE 77
+                ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        endif()
     endif()
     add_test(NAME native-script-callbacks COMMAND gex_script_native_test)
     add_test(NAME music-stream COMMAND gex_music_test)

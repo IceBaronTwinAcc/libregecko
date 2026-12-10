@@ -284,14 +284,23 @@ void MainMenuControllerDraw(GXObject *gob) {
             SND_PlaySoundNoPosition(0x44, 0xff);
             GFX_Fade(10, 0, 0, 0, 0, 0, 0);
             pal_wait_for_fade();
-            const int chosenSlot = gex_save_menu_run();
-            if (chosenSlot < 0) {
+            auto *font = GOB_FindWithWork0(0x7b, 1);
+            if (!font) {
                 GFX_Fade(8, 0, 255, 0, 255, 0, 255);
                 return;
             }
-            gPasswordEnter[0] = 0;
+            const int chosenSlot = gex_save_menu_run(font);
+            if (chosenSlot == GEX_SAVE_MENU_CANCEL) {
+                GFX_Fade(8, 0, 255, 0, 255, 0, 255);
+                return;
+            }
+            if (chosenSlot != GEX_SAVE_MENU_PASSWORD)
+                gPasswordEnter[0] = 0;
             PasswordEnterLevel();
-            gex_save_load_slot(chosenSlot);
+            if (chosenSlot == GEX_SAVE_MENU_PASSWORD)
+                gex_save_set_active_slot(-1);
+            else
+                gex_save_load_slot(chosenSlot);
             gAudioSoundEffectsPlaybackEnabled = gMenuMainStateFlag;
             gAudioVoiceEffectsPlaybackEnabled = gLevelObjectListEnd;
             music_stop_unless_level_reuses_track(1);

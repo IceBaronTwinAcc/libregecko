@@ -3,316 +3,310 @@
 #include "gex/engine/render_api.h"
 #include "gex/game/globals.h"
 #include "gex/game/input_api.h"
-#include "gex/game/input_record.h"
-#include "gex/platform/renderer.h"
-#include "save_menu_art.h"
+#include "gex/game/level_api.h"
+#include "gex/game/object.h"
+#include "gex/game/object_storage.h"
+#include "gex/game/password.h"
+#include "menu_text.h"
 
 #include <cstdio>
 #include <cstring>
 
 extern "C" {
 extern volatile int gGameMainLoopState;
-extern int gMenuHelpBoxTextOriginX;
-extern int gMenuHelpBoxTextOriginY;
+extern const char kPasswordCharacterSet[16];
 
-void graphics_prepare_background_packets(int);
-void graphics_step_color_transition(void);
+void television_static_overlay_draw(GXObject *);
+void graphics_step_color_transition();
 void graphics_request_redraw(int);
-int CEL_PresentInterpolatedHalfStep(void);
+int CEL_PresentInterpolatedHalfStep();
 void CEL_DrawCels(int);
-int UpdateTimer(void);
-void input_pump_while_game_frozen(void);
-void GXINP_ReadPads(void);
+int UpdateTimer();
+void input_pump_while_game_frozen();
+void GXINP_ReadPads();
 void GFX_Fade(int, int, int, int, int, int, int);
-void pal_wait_for_fade(void);
-void GFX_DrawRectHelper(int, int, int, int, unsigned int, unsigned int);
-int TXT_PixelLength(char *);
-void TXT_DrawPrintFP(int, int, const char *, ...);
+void pal_wait_for_fade();
+void GFX_DrawRectHelper(int, int, int, int, unsigned, unsigned);
+void menu_advance_text_wave_phase(int);
 }
 
 namespace {
 
-constexpr int kWidth = gex::save_art::kWidth;
-constexpr int kHeight = gex::save_art::kHeight;
+enum class Action { Play, Copy, Erase, EnterPassword, ExportPassword, Back };
+enum class Page { Slots, Actions, Copy, Erase, EnterPassword, ExportPassword };
 
-constexpr std::uint32_t rgb32(unsigned r, unsigned g, unsigned b) {
-    return ((r & 0xFFu) << 16) | ((g & 0xFFu) << 8) | (b & 0xFFu);
+constexpr const char *labels[]{"Play", "Copy", "Erase", "Enter password", "Export password", "Back"};
+constexpr int scale = 6;
+constexpr unsigned border = 0x1de8;
+constexpr unsigned highlight = 0x3fe0;
+constexpr unsigned fill = 0x0845;
+constexpr int stay = -3;
+
+struct Menu {
+    Page page{Page::Slots};
+    int slot;
+    int target{};
+    Action action{Action::Play};
+    int letter{};
+    char password[gex::password_length + 1]{};
+    char notice[64]{};
+    int notice_frames{};
+};
+
+struct Input {
+    int character;
+    bool up, down, left, right, confirm, cancel;
+};
+
+Input input() {
+    const auto *pad = reinterpret_cast<const unsigned char *>(&gInputControllers);
+    const int ch = gInputCharacterCode;
+    gInputCharacterCode = 0;
+#if defined(__DREAMCAST__) || defined(__ANDROID__)
+    const bool back = pad[0x13] != 0;
+#else
+    const bool back = pad[0x15] != 0;
+#endif
+    return {ch,
+            pad[0x11] || ch == 0x26,
+            pad[0x12] || ch == 0x28,
+            pad[0x0f] || ch == 0x25,
+            pad[0x10] || ch == 0x27,
+            pad[0x14] || ch == '\r' || ch == ' ',
+            back || ch == 0x1b};
 }
 
-void fill_base(std::uint32_t *fb) {
-    const std::uint8_t *src = gex::save_art::kBaseRgb;
-    for (int i = 0; i < kWidth * kHeight; ++i) {
-        fb[i] = rgb32(src[0], src[1], src[2]);
-        src += 3;
+void rect(int x, int y, int w, int h, unsigned color) {
+    GFX_DrawRectHelper(x * 65536, y * 65536, w * 65536, h * 65536, color, 0);
+}
+
+void box(int x, int y, int w, int h, unsigned color) {
+    constexpr std::uint8_t slot_opacity = 77;
+    gex::draw_alpha_rect((x + 2) * 65536, (y + 2) * 65536, (w - 4) * 65536, (h - 4) * 65536, fill, slot_opacity);
+    rect(x, y, w, 2, color);
+    rect(x, y + h - 2, w, 2, color);
+    rect(x, y + 2, 2, h - 4, color);
+    rect(x + w - 2, y + 2, 2, h - 4, color);
+}
+
+void text(GXObject *font, int center, int y, const char *label, bool selected = false, int size = scale) {
+    gex::menu::centered_text(font, center << 16, y << 16, size, selected, label);
+}
+
+void render_title_static() {
+    for (const auto &list : gLevelObjectLists) {
+        for (auto *object = static_cast<GXObject *>(list.head); object && object->next(); object = object->next()) {
+            if (!(object->gob_flags & 0x100000) && object->draw_fn() == television_static_overlay_draw)
+                television_static_overlay_draw(object);
+        }
     }
 }
 
-void blit_patch(std::uint32_t *fb, const gex::save_art::Patch &patch) {
-    const std::uint8_t *src = patch.rgb;
-    for (int row = 0; row < patch.h; ++row) {
-        const int dy = patch.y + row;
-        if (dy < 0 || dy >= kHeight) {
-            src += patch.w * 3;
-            continue;
-        }
-        std::uint32_t *dst = fb + dy * kWidth + patch.x;
-        for (int col = 0; col < patch.w; ++col) {
-            dst[col] = rgb32(src[0], src[1], src[2]);
-            src += 3;
-        }
-    }
-}
-
-void draw_ui_banner(const char *text) {
-    char buf[96]{};
-    std::snprintf(buf, sizeof(buf), "%s", text);
-    const int text_w_fp = TXT_PixelLength(buf);
-    const int pad_x = 12;
-    const int box_w_fp = text_w_fp + (pad_x * 2 << 16);
-    const int box_h_fp = 18 << 16;
-    const int box_x_fp = ((kWidth << 16) - box_w_fp) >> 1;
-    const int box_y_fp = 212 << 16;
-    GFX_DrawRectHelper(box_x_fp, box_y_fp, box_w_fp, box_h_fp, static_cast<unsigned int>(gMenuHelpBoxTextOriginX),
-                       static_cast<unsigned int>(gMenuHelpBoxTextOriginY));
-    const int text_x_fp = ((kWidth << 16) - text_w_fp) >> 1;
-    TXT_DrawPrintFP(text_x_fp, box_y_fp + (5 << 16), "%s", buf);
-}
-
-void draw_deck_level_counts(const GexSaveSlotSummary summaries[GEX_SAVE_SLOT_COUNT]) {
-    /* Coordinates of the blank tape-label digit box on each of the 3 decks (320x240). */
-    static constexpr int kDigitX[GEX_SAVE_SLOT_COUNT] = {134, 133, 133};
-    static constexpr int kDigitY[GEX_SAVE_SLOT_COUNT] = {55, 98, 136};
-
+void render(GXObject *font, const Menu &menu, const GexSaveSlotSummary *slots) {
+    const bool copying = menu.page == Page::Copy;
     for (int i = 0; i < GEX_SAVE_SLOT_COUNT; ++i) {
-        const int count = summaries[i].occupied ? summaries[i].levels_cleared : 0;
-        TXT_DrawPrintFP(kDigitX[i] << 16, kDigitY[i] << 16, "%d", count);
+        const int x = 12 + i * 100;
+        const bool focused = copying ? i == menu.target : i == menu.slot && menu.page == Page::Slots;
+        box(x, 24, 96, 80, focused ? highlight : i == menu.slot ? 0x2ef3 : border);
+        char label[24];
+        std::snprintf(label, sizeof(label), "Slot %d", i + 1);
+        text(font, x + 48, 52, label, focused, 7);
+        if (slots[i].occupied) {
+            std::snprintf(label, sizeof(label), "Levels: %d", slots[i].levels_cleared);
+            text(font, x + 48, 82, label, false, 5);
+        } else {
+            text(font, x + 48, 82, "EMPTY");
+        }
     }
+
+    if (menu.page == Page::EnterPassword || menu.page == Page::ExportPassword) {
+        const bool entering = menu.page == Page::EnterPassword;
+        text(font, 160, 132, labels[static_cast<int>(entering ? Action::EnterPassword : Action::ExportPassword)]);
+        for (int i = 0; i < gex::password_length; ++i) {
+            const int x = 76 + i * 24;
+            const bool selected = entering && menu.letter == i;
+            const char letter[]{menu.password[i], '\0'};
+            text(font, x, 174, letter, selected, 9);
+            if (selected)
+                rect(x - 7, 182, 14, 2, highlight);
+        }
+        if (!entering)
+            text(font, 160, 207, "Back", true);
+    } else if (menu.page == Page::Copy || menu.page == Page::Erase) {
+        char prompt[48];
+        if (copying)
+            std::snprintf(prompt, sizeof(prompt), "COPY DECK %d TO DECK %d?", menu.slot + 1, menu.target + 1);
+        else
+            std::snprintf(prompt, sizeof(prompt), "ERASE DECK %d?", menu.slot + 1);
+        text(font, 160, 154, prompt);
+    } else {
+        for (int i = 0; i < 6; ++i) {
+            const int x = i < 3 ? 63 : 209;
+            const int y = 131 + (i % 3) * 25;
+            text(font, x, y, labels[i], menu.page == Page::Actions && static_cast<int>(menu.action) == i);
+        }
+    }
+    if (menu.notice_frames)
+        text(font, 160, 208, menu.notice, false, 5);
+    else if (!gex_platform_save_available() && (menu.page == Page::Slots || menu.page == Page::Actions))
+        text(font, 160, 208, "NO VMU DETECTED - SAVES DISABLED", false, 4);
 }
 
-enum class MenuMode { Normal, ConfirmErase, SelectCopyTarget };
+void select_sound() {
+    SND_PlaySoundNoPosition(0x45, 0xff);
+}
+
+void notice(Menu &menu, const char *message, int a = 0, int b = 0) {
+    std::snprintf(menu.notice, sizeof(menu.notice), message, a, b);
+    menu.notice_frames = 90;
+}
+
+int update(Menu &menu, const Input &keys, const GexSaveSlotSummary *slots) {
+    // A letter can also be bound to a gameplay action (for example X to Jump).
+    if (menu.page == Page::EnterPassword &&
+        ((keys.character >= 'a' && keys.character <= 'z') || (keys.character >= 'A' && keys.character <= 'Z'))) {
+        menu.notice_frames = 0;
+        menu.password[menu.letter] = static_cast<char>(keys.character & ~0x20);
+        if (menu.letter < gex::password_length - 1)
+            ++menu.letter;
+        select_sound();
+        return stay;
+    }
+    if (keys.cancel) {
+        select_sound();
+        if (menu.page == Page::Slots)
+            return GEX_SAVE_MENU_CANCEL;
+        menu.page = menu.page == Page::Actions ? Page::Slots : Page::Actions;
+        menu.notice_frames = 0;
+        return stay;
+    }
+    if (menu.page == Page::EnterPassword) {
+        if (keys.confirm) {
+            if (PasswordIsValid(menu.password)) {
+                std::memcpy(gPasswordEnter, menu.password, sizeof(menu.password));
+                return GEX_SAVE_MENU_PASSWORD;
+            }
+            std::snprintf(menu.notice, sizeof(menu.notice), "%s", STRING_WRONG);
+            menu.notice_frames = 90;
+            SND_PlaySoundNoPosition(0x76, 0xff);
+        } else if (keys.left || keys.right || keys.character == '\b') {
+            menu.letter = (menu.letter + (keys.right ? 1 : gex::password_length - 1)) % gex::password_length;
+            select_sound();
+        } else if (keys.up || keys.down) {
+            menu.notice_frames = 0;
+            const auto *found =
+                static_cast<const char *>(std::memchr(kPasswordCharacterSet, menu.password[menu.letter], 16));
+            const int index = found ? static_cast<int>(found - kPasswordCharacterSet) : 0;
+            menu.password[menu.letter] = kPasswordCharacterSet[(index + (keys.up ? 1 : 15)) % 16];
+            select_sound();
+        }
+        return stay;
+    }
+    if (menu.page == Page::Slots) {
+        if (keys.left || keys.right) {
+            menu.slot = (menu.slot + (keys.right ? 1 : GEX_SAVE_SLOT_COUNT - 1)) % GEX_SAVE_SLOT_COUNT;
+            select_sound();
+        } else if (keys.down || keys.confirm) {
+            menu.page = Page::Actions;
+            menu.action = Action::Play;
+            select_sound();
+        }
+    } else if (menu.page == Page::Actions) {
+        const int action = static_cast<int>(menu.action);
+        if (keys.left || keys.right) {
+            menu.action = static_cast<Action>((action + 3) % 6);
+            select_sound();
+        } else if (keys.up || keys.down) {
+            const int row = action % 3;
+            if (keys.up && row == 0)
+                menu.page = Page::Slots;
+            else
+                menu.action = static_cast<Action>(action - row + (row + (keys.up ? 2 : 1)) % 3);
+            select_sound();
+        } else if (keys.confirm) {
+            menu.notice_frames = 0;
+            SND_PlaySoundNoPosition(0x44, 0xff);
+            if (menu.action == Action::Play)
+                return menu.slot;
+            if (menu.action == Action::Back)
+                return GEX_SAVE_MENU_CANCEL;
+            if (menu.action == Action::EnterPassword) {
+                std::memset(menu.password, kPasswordCharacterSet[0], gex::password_length);
+                menu.letter = 0;
+                menu.page = Page::EnterPassword;
+            } else if (!slots[menu.slot].occupied) {
+                notice(menu, "DECK %d IS EMPTY", menu.slot + 1);
+            } else if (menu.action == Action::Copy) {
+                menu.target = (menu.slot + 1) % GEX_SAVE_SLOT_COUNT;
+                menu.page = Page::Copy;
+            } else if (menu.action == Action::Erase) {
+                menu.page = Page::Erase;
+            } else if (gex_save_export_password(menu.slot, menu.password)) {
+                menu.page = Page::ExportPassword;
+            }
+        }
+    } else if (menu.page == Page::Copy && (keys.left || keys.right || keys.up || keys.down)) {
+        do {
+            menu.target = (menu.target + (keys.left || keys.up ? GEX_SAVE_SLOT_COUNT - 1 : 1)) % GEX_SAVE_SLOT_COUNT;
+        } while (menu.target == menu.slot);
+        select_sound();
+    } else if (keys.confirm) {
+        SND_PlaySoundNoPosition(0x44, 0xff);
+        if (menu.page == Page::Copy) {
+            if (gex_save_copy_slot(menu.slot, menu.target))
+                notice(menu, "COPIED DECK %d TO DECK %d", menu.slot + 1, menu.target + 1);
+            else
+                notice(menu, "COPY FAILED");
+        } else if (menu.page == Page::Erase) {
+            if (gex_save_erase_slot(menu.slot))
+                notice(menu, "DECK %d ERASED", menu.slot + 1);
+            else
+                notice(menu, "ERASE FAILED");
+        }
+        menu.page = Page::Actions;
+    }
+    return stay;
+}
 
 } // namespace
 
-extern "C" int gex_save_menu_run(void) {
+int gex_save_menu_run(GXObject *font) {
     gex_save_init();
     gex_save_reload();
-
-    static std::uint32_t fb[kWidth * kHeight];
-
-    /* Start focused on PLAY of the last used deck. */
-    int row = gex_save_get_last_slot();
-    if (row < 0 || row >= GEX_SAVE_SLOT_COUNT)
-        row = 0;
-    int col = 0; /* 0=PLAY, 1=ERASE, 2=COPY */
-    MenuMode mode = MenuMode::Normal;
-    int copy_src = 0;
-    int copy_dst = 1;
-    char status_msg[64]{};
-    int status_timer = 0;
-
-    /* Discard any half-built title frame before taking over the UI loop. */
+    Menu menu{Page::Slots, gex_save_get_last_slot()};
     CEL_DrawCels(0);
     gInputCharacterCode = 0;
-
-    /* Fade in from black using Gex's native transition fade (matches title/level fades). */
     GFX_Fade(8, 0, 255, 0, 255, 0, 255);
 
-    unsigned frame_count = 0;
-    int result = -1;
-    bool done = false;
-    int prev_row = -1;
-    int prev_col = -1;
-    MenuMode prev_mode = MenuMode::Normal;
-    int prev_copy_src = -1;
-    int prev_copy_dst = -1;
-    bool prev_blink = false;
-    bool backdrop_initialized = false;
-
-    while (!done) {
-        if (gGameMainLoopState == 2) {
-            gex_renderer_clear_rgb32_backdrop();
-            CEL_DrawCels(0);
-            return -1;
-        }
-
-        GexSaveSlotSummary summaries[GEX_SAVE_SLOT_COUNT]{};
+    for (unsigned frame = 0; gGameMainLoopState != 2; ++frame) {
+        GexSaveSlotSummary slots[GEX_SAVE_SLOT_COUNT]{};
         for (int i = 0; i < GEX_SAVE_SLOT_COUNT; ++i)
-            gex_save_get_slot_summary(i, &summaries[i]);
+            gex_save_get_slot_summary(i, &slots[i]);
 
-        const bool blink_on = ((frame_count / 10u) & 1u) == 0u;
-        const bool dirty = !backdrop_initialized || row != prev_row || col != prev_col || mode != prev_mode ||
-                           copy_src != prev_copy_src || copy_dst != prev_copy_dst ||
-                           ((mode == MenuMode::ConfirmErase || mode == MenuMode::SelectCopyTarget) &&
-                            blink_on != prev_blink);
-
-        if (dirty) {
-            fill_base(fb);
-            if (mode == MenuMode::SelectCopyTarget) {
-                blit_patch(fb, gex::save_art::kLedPatches[copy_src]);
-                blit_patch(fb, gex::save_art::kButtonPatches[copy_src * 3 + 2]);
-                if (blink_on) {
-                    blit_patch(fb, gex::save_art::kLedPatches[copy_dst]);
-                    blit_patch(fb, gex::save_art::kButtonPatches[copy_dst * 3 + 0]);
-                }
-            } else {
-                if (row >= 0 && row < GEX_SAVE_SLOT_COUNT) {
-                    blit_patch(fb, gex::save_art::kLedPatches[row]);
-                    const bool show_btn = (mode != MenuMode::ConfirmErase) || blink_on;
-                    if (show_btn)
-                        blit_patch(fb, gex::save_art::kButtonPatches[row * 3 + col]);
-                } else {
-                    blit_patch(fb, gex::save_art::kButtonPatches[9]); /* POWER / EXIT */
-                }
-            }
-            prev_row = row;
-            prev_col = col;
-            prev_mode = mode;
-            prev_copy_src = copy_src;
-            prev_copy_dst = copy_dst;
-            prev_blink = blink_on;
-            backdrop_initialized = true;
-        }
-
-        /* Render through Gex's standard UI frame pipeline. */
-        graphics_prepare_background_packets(0);
-        gex_renderer_draw_rgb32_backdrop(fb, kWidth, kHeight, dirty);
-        draw_deck_level_counts(summaries);
-
-        if (mode == MenuMode::ConfirmErase) {
-            char prompt[48]{};
-            std::snprintf(prompt, sizeof(prompt), "ERASE DECK %d?", row + 1);
-            draw_ui_banner(prompt);
-        } else if (mode == MenuMode::SelectCopyTarget) {
-            char prompt[64]{};
-            std::snprintf(prompt, sizeof(prompt), "COPY DECK %d TO DECK %d?", copy_src + 1, copy_dst + 1);
-            draw_ui_banner(prompt);
-        } else if (status_timer > 0) {
-            draw_ui_banner(status_msg);
-        } else if (!gex_platform_save_available()) {
-            draw_ui_banner("NO VMU DETECTED - SAVES DISABLED");
-        }
-
+        render_title_static();
+        menu_advance_text_wave_phase(0x10000);
+        render(font, menu, slots);
         graphics_step_color_transition();
         CEL_PresentInterpolatedHalfStep();
         const int running = UpdateTimer() | gGraphicsRedrawRequested;
         CEL_DrawCels(running);
         graphics_request_redraw(running);
 
-        /* Headless / null backends cannot present RGB32 frames: pick last slot immediately. */
-        if (!gex_renderer_last_present_ok()) {
-            gex_renderer_clear_rgb32_backdrop();
-            CEL_DrawCels(0);
-            return row < GEX_SAVE_SLOT_COUNT ? row : 0;
-        }
-
-        if (status_timer > 0)
-            --status_timer;
-
+        if (menu.notice_frames)
+            --menu.notice_frames;
         input_pump_while_game_frozen();
         GXINP_ReadPads();
-
-        /* Ignore input on frame 0 so the title screen's START press doesn't immediately fire. */
-        if (frame_count == 0) {
-            gInputCharacterCode = 0;
-            ++frame_count;
+        const auto keys = input();
+        if (frame == 0 || gGameMainLoopState == 2)
             continue;
+        const int result = update(menu, keys, slots);
+        if (result != stay) {
+            GFX_Fade(10, 0, 0, 0, 0, 0, 0);
+            pal_wait_for_fade();
+            CEL_DrawCels(0);
+            return result;
         }
-
-        const auto &just_on = reinterpret_cast<GXInputRecord *>(&gInputControllers)[0].gxir_padJustOnButtons;
-        const int ch = gInputCharacterCode;
-        gInputCharacterCode = 0;
-
-        const bool up = just_on.buttonUp != 0 || ch == 0x26;
-        const bool down = just_on.buttonDown != 0 || ch == 0x28;
-        const bool left = just_on.buttonLeft != 0 || ch == 0x25;
-        const bool right = just_on.buttonRight != 0 || ch == 0x27;
-        const bool confirm = just_on.buttonB != 0 || just_on.buttonStart != 0 || ch == 0x0d;
-        const bool cancel = just_on.buttonC != 0 || ch == 0x1b;
-
-        if (mode == MenuMode::Normal) {
-            if (up) {
-                row = (row + 3) % 4;
-                SND_PlaySoundNoPosition(0x45, 0xff);
-            } else if (down) {
-                row = (row + 1) % 4;
-                SND_PlaySoundNoPosition(0x45, 0xff);
-            } else if (left && row < GEX_SAVE_SLOT_COUNT) {
-                col = (col + 2) % 3;
-                SND_PlaySoundNoPosition(0x45, 0xff);
-            } else if (right && row < GEX_SAVE_SLOT_COUNT) {
-                col = (col + 1) % 3;
-                SND_PlaySoundNoPosition(0x45, 0xff);
-            } else if (cancel) {
-                SND_PlaySoundNoPosition(0x44, 0xff);
-                result = -1;
-                done = true;
-            } else if (confirm) {
-                SND_PlaySoundNoPosition(0x44, 0xff);
-                if (row == 3) {
-                    result = -1; /* POWER / EXIT */
-                    done = true;
-                } else if (col == 0) {
-                    result = row; /* PLAY Deck 1..3 */
-                    done = true;
-                } else if (col == 1) {
-                    if (summaries[row].occupied) {
-                        mode = MenuMode::ConfirmErase;
-                    } else {
-                        std::snprintf(status_msg, sizeof(status_msg), "DECK %d IS ALREADY EMPTY", row + 1);
-                        status_timer = 90;
-                    }
-                } else if (col == 2) {
-                    if (summaries[row].occupied) {
-                        copy_src = row;
-                        copy_dst = (row + 1) % GEX_SAVE_SLOT_COUNT;
-                        mode = MenuMode::SelectCopyTarget;
-                    } else {
-                        std::snprintf(status_msg, sizeof(status_msg), "DECK %d IS EMPTY", row + 1);
-                        status_timer = 90;
-                    }
-                }
-            }
-        } else if (mode == MenuMode::ConfirmErase) {
-            if (cancel) {
-                SND_PlaySoundNoPosition(0x45, 0xff);
-                mode = MenuMode::Normal;
-            } else if (confirm) {
-                SND_PlaySoundNoPosition(0x44, 0xff);
-                if (gex_save_erase_slot(row))
-                    std::snprintf(status_msg, sizeof(status_msg), "DECK %d ERASED", row + 1);
-                else
-                    std::snprintf(status_msg, sizeof(status_msg), "ERASE FAILED");
-                status_timer = 90;
-                mode = MenuMode::Normal;
-            }
-        } else if (mode == MenuMode::SelectCopyTarget) {
-            if (up || down || left || right) {
-                do {
-                    copy_dst = (copy_dst + (up || left ? 2 : 1)) % GEX_SAVE_SLOT_COUNT;
-                } while (copy_dst == copy_src);
-                SND_PlaySoundNoPosition(0x45, 0xff);
-            } else if (cancel) {
-                SND_PlaySoundNoPosition(0x45, 0xff);
-                mode = MenuMode::Normal;
-            } else if (confirm) {
-                SND_PlaySoundNoPosition(0x44, 0xff);
-                if (gex_save_copy_slot(copy_src, copy_dst))
-                    std::snprintf(status_msg, sizeof(status_msg), "COPIED DECK %d TO DECK %d", copy_src + 1,
-                                  copy_dst + 1);
-                else
-                    std::snprintf(status_msg, sizeof(status_msg), "COPY FAILED");
-                status_timer = 90;
-                mode = MenuMode::Normal;
-            }
-        }
-
-        ++frame_count;
     }
-
-    /* Fade out to black using Gex's native transition fade (matches title/level fades). */
-    GFX_Fade(10, 0, 0, 0, 0, 0, 0);
-    pal_wait_for_fade();
-    gex_renderer_clear_rgb32_backdrop();
     CEL_DrawCels(0);
-    return result;
+    return GEX_SAVE_MENU_CANCEL;
 }

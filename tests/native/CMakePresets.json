@@ -25,6 +25,10 @@
     {
       "name": "native-components",
       "configurePreset": "native-components",
+      "environment": {
+        "SDL_VIDEODRIVER": "dummy",
+        "SDL_AUDIODRIVER": "dummy"
+      },
       "output": {
         "outputOnFailure": true
       }

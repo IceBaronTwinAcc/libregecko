@@ -2,6 +2,7 @@
 #include "gex/game/encounter_scripts.h"
 #include "gex/platform/fs.h"
 #include "gex/platform/memory.h"
+#include "gex/platform/renderer.h"
 #include "gex/engine/parallax.h"
 #include "gex/engine/script_returns.h"
 #include "gex/engine/native_lists.h"
@@ -32,6 +33,7 @@ short gBackgroundPaletteBlendStart, gBackgroundPaletteBlendEnd;
 int gGraphicsRenderMode = 0;
 int gGraphicsViewportWidth = 320;
 int gRenderCameraOffsetX = 0;
+void gex_renderer_reset_vram() {}
 }
 
 bool test_glob_extras();

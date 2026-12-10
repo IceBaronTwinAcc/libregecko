@@ -9,6 +9,7 @@ struct SolidRectDraw {
     uint8_t red, green, blue;
     uint8_t blend_mode;
     bool semi_transparent;
+    uint8_t opacity{255};
 };
 
 struct SpriteDraw {

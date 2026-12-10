@@ -16,15 +16,18 @@ class SdlGamepad {
     bool handle_event(const SDL_Event &event);
     bool connected() const;
     void merge(bool sample_primary, InputFrame &frame) {
+        if (controller && !connected())
+            refresh();
         actions.merge(read(), sample_primary, frame);
     }
     bool skip_pressed() const {
-        return read().skip_pressed();
+        const auto state = read();
+        return state && state->skip_pressed();
     }
 
   private:
     void refresh();
-    GamepadState read() const;
+    std::optional<GamepadState> read() const;
 
     SDL_GameController *controller{};
     bool initialized{};

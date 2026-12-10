@@ -16,18 +16,19 @@ class XInputGamepad {
         actions.merge(read(), sample_primary, frame);
     }
     bool skip_pressed() {
-        return read().skip_pressed();
+        const auto state = read();
+        return state && state->skip_pressed();
     }
 
   private:
-    GamepadState read() {
+    std::optional<GamepadState> read() {
         using namespace std::chrono;
         XINPUT_STATE state{};
         if (slot < XUSER_MAX_COUNT && XInputGetState(slot, &state) == ERROR_SUCCESS)
             return translate(state.Gamepad);
         if (slot < XUSER_MAX_COUNT) {
             slot = XUSER_MAX_COUNT;
-            actions.reset();
+            actions.disconnect();
         } else if (steady_clock::now() < next_scan) {
             return {};
         }

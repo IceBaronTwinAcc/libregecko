@@ -14,6 +14,8 @@ struct TileCommand {
 
 typedef void (*TileDraw)(void *);
 
+void rasterize_alpha_rect(int, int, unsigned int, int, int, unsigned int);
+
 extern "C" {
 
 extern unsigned char gTileDrawMode;
@@ -53,6 +55,13 @@ extern "C" void inner_graphics_tiles(TileCommand *command) {
             // The original executes INT3 here.
             return;
         }
+        return;
+    }
+    case gex::kOpcodeAlphaRect: {
+        const auto *alpha = reinterpret_cast<const gex::AlphaRectCommand *>(command);
+        const auto &rect = alpha->rect;
+        const auto color = gex::rgb888_to_rgb555(rect.red, rect.green, rect.blue);
+        rasterize_alpha_rect(rect.x, rect.y, rect.width, rect.height, color, alpha->opacity);
         return;
     }
     case gex::kOpcodeSolidRect:
@@ -112,6 +121,8 @@ static unsigned tile_packet_word_stride(const int *packet) {
     case gex::kOpcodeSprite:
     case gex::kOpcodeSprite | gex::kFlagSemiTransparent:
         return 5;
+    case gex::kOpcodeAlphaRect:
+        return sizeof(gex::AlphaRectCommand) / sizeof(int);
     case gex::kOpcodeSolidRect:
     case gex::kOpcodeSolidRect | gex::kFlagSemiTransparent:
         return 4;

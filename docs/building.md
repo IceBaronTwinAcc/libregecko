@@ -6,7 +6,7 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 
 - **Common:** Python 3 generates the runtime symbol lookup table. The command-line presets below need CMake 3.25+ and Ninja.
 - **Linux:** The `linux-native` and `linux-null` presets expect `/usr/bin/clang++`. The SDL2 backend requires SDL2 and X11 development files, plus optionally `zenity`, `kdialog`, or `yad` for first launch. The `linux-alignment` preset also requires a 32-bit multilib toolchain and 32-bit SDL2/X11 libraries.
-- **Windows (MinGW):** i686 MinGW cross-compiler (`cmake/mingw-x86.cmake`).
+- **Windows (MinGW):** i686 MinGW cross-compiler (`cmake/mingw-x86.cmake`) and an SDL2 source checkout (see below).
 - **Windows / Xbox (UWP):** LLVM-MinGW x86_64 toolchain targeting UWP (`-DGEX_PLATFORM_BACKEND=UWP`).
 - **macOS:** Xcode Command Line Tools and an SDL2 source checkout (see below).
 - **Android:** JDK 17, Android SDK (API 36), NDK `27.2.12479018`, CMake 3.22.1, and an SDL2 source checkout. Use the Gradle wrapper in `android/`.
@@ -16,7 +16,8 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 ## Backend Configuration
 
 - **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `WIN32`, `UWP`, `DREAMCAST`, or `NULL`:
-  - `AUTO` selects `DREAMCAST` with the Dreamcast toolchain, `WIN32` with MinGW, and `SDL2` otherwise.
+  - `AUTO` selects `DREAMCAST` with the Dreamcast toolchain and `SDL2` otherwise, including desktop Windows.
+  - `WIN32` explicitly selects the legacy GDI fallback on MinGW.
   - `NULL` discards video frames and PCM output while advancing playback, with no SDL2, X11, or Win32 dependencies.
 - **`GEX_RENDERER_BACKEND`** is independent of `GEX_PLATFORM_BACKEND`:
   - `SOFTWARE` (default except on Dreamcast) links the built-in software rasterizer.
@@ -26,6 +27,8 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 ## Building
 
 ### Desktop & Headless (CMake Presets)
+
+For the Windows presets, set up the [SDL2 source checkout](#sdl2-source-checkout) first.
 
 ```sh
 # 64-bit native Linux (SDL2)
@@ -43,14 +46,18 @@ cmake --preset linux-alignment
 cmake --build --preset linux-alignment
 SDL_AUDIODRIVER=dummy ctest --preset linux-alignment
 
-# 32-bit Windows cross-build (i686 MinGW)
+# 32-bit Windows cross-build (i686 MinGW, statically linked SDL2)
 cmake --preset mingw
 cmake --build --preset mingw
+
+# Optional legacy GDI fallback in a separate build directory
+cmake --preset mingw -B build/mingw-gdi -DGEX_PLATFORM_BACKEND=WIN32
+cmake --build build/mingw-gdi --target gex_desktop
 ```
 
-### Other Platforms
+### SDL2 Source Checkout
 
-Android and macOS build SDL2 from source, not from an installed SDL2 library.
+Windows, Android, and macOS build SDL2 from source, not from an installed SDL2 library.
 On a fresh checkout, run this once from the repository root:
 
 ```sh
@@ -61,6 +68,8 @@ If that directory already exists, do not overwrite it. An alternate SDL2 source
 tree can be passed with `-DSDL2_SOURCE_DIR=/absolute/path/to/SDL` when configuring
 CMake (through the native CMake arguments in `android/app/build.gradle.kts` for
 Android). The SDL2 tree is ignored by Git, not included in the clone.
+
+### Other Platforms
 
 Run the commands below from the repository root. Set `ANDROID_HOME` to the
 Android SDK path or configure `sdk.dir` in your local `android/local.properties`.
@@ -77,9 +86,11 @@ cmake -S . -B build/uwp-x64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE=cmake/uwp-x64.cmake -DBUILD_TESTING=OFF
 cmake --build build/uwp-x64 --target gex_uwp
 
-# WebAssembly (Emscripten)
-emcmake cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-cmake --build build/wasm
+# WebAssembly (Emscripten): build both artifacts in separate directories
+emcmake cmake -S . -B build/wasm-threaded -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build/wasm-threaded --target gex_web
+emcmake cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DGEX_WASM_THREADS=OFF
+cmake --build build/wasm --target gex_web
 
 # Android APK (arm64-v8a + armeabi-v7a)
 (cd android && ./gradlew assembleRelease)
@@ -90,6 +101,48 @@ git submodule update --init -- third_party/libmpeg2
 cmake --preset dreamcast
 cmake --build --preset dreamcast
 ```
+
+### Hosting the Web Build
+
+Stage the contents of `web/`, `gex_web_threaded.js` and `gex_web_threaded.wasm` from
+`build/wasm-threaded`, and `gex_web.js` and `gex_web.wasm` from `build/wasm`
+in the same directory. Include any additional worker JavaScript files emitted
+by the Emscripten SDK. Do not copy the user's game files into the web build.
+
+Serve the page and its same-origin assets over HTTPS (or `localhost`) with
+`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`. `web/_headers` supplies these on
+hosts that support that file; configure the headers on other servers. The
+page prefers the threaded build when it is cross-origin isolated, the browser
+supports shared memory and `Atomics.waitAsync`, and it reports more than one
+logical CPU. Otherwise it loads the serial build, including on hosts without
+the isolation headers.
+
+If bundling FMV playback, build static FFmpeg separately for each variant.
+Use `-pthread` in the FFmpeg compile and link flags for the threaded variant
+to enable Wasm atomics; FFmpeg's own decoder threads need not be enabled.
+Point `GEX_EMSCRIPTEN_FFMPEG_PREFIX` at the matching install for each build
+(by default, each build directory's `ffmpeg-install`). Serial FFmpeg archives
+cannot be linked into the threaded artifact.
+
+### Private Dreamcast Disc Image
+
+Rebuild the CDI after rebuilding `gex_dc.elf`; CMake does not update an
+existing disc image. With `mkdcdisc` and a local retail folder:
+
+```sh
+retail=/path/to/retail/Gex
+mkdir -p bin/DC/Release
+TMPDIR="$PWD/bin/DC/Release" mkdcdisc -N -n Gex \
+  -e "$PWD/build/dreamcast/gex_dc.elf" -f "$retail/GEX.exe" \
+  -d "$retail/IDL" -d "$retail/LEV" -d "$retail/SFX" \
+  -d "$retail/MUS" -d "$retail/VFX" -o "$PWD/bin/DC/Release/gex.cdi"
+```
+
+Omit the `MUS` and `VFX` arguments if those optional folders are absent.
+To include converted movies, pass `-d /path/to/converted/AVI`. The original
+`GEX.exe` must be on the disc; old `DATA/*.BIN` extracts do not replace it.
+Keep this disc private because it contains retail assets.
 
 ## Required Retail Game Files
 

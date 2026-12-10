@@ -16,7 +16,7 @@ for each artifact.
 | macOS | Use the `Gex` executable. If shipping an app bundle, verify bundle metadata, architecture, signing/notarization as applicable, and launch from Finder. |
 | Android | Use the Gradle release output; verify ABI coverage, signing, installation, and storage permissions on the target device. |
 | Windows / Xbox (UWP) | Stage `Gex.exe`, `uwp/AppxManifest.xml`, and its referenced assets; verify the package publisher matches the signing certificate and test an install on the target. |
-| WebAssembly | Stage the contents of `web/`, `gex_web.js`, and `gex_web.wasm` in the same directory. Serve it over HTTP and test folder import and persistence in a fresh browser profile. Do not preload retail assets. |
+| WebAssembly | Stage [both WebAssembly variants](../building.md#hosting-the-web-build) alongside `web/`. Test folder import, persistence, filtered rendering on the threaded build, and the serial fallback. Do not preload retail assets. |
 | Dreamcast | `gex_dc.elf` is a build output, not a ready retail-data-free disc image. Verify the intended distribution format separately from any private emulator/hardware test image containing local game files. |
 
 ## Release Gates

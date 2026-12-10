@@ -31,7 +31,7 @@ void GOB_DisplayObjectScaleAndRotate(void *object) {
     drawn_object = object;
 }
 void ClearStartDoor() {}
-extern gex::ScriptNative const gScriptNativeFunctionTable[gex::script_native_count] = {
+gex::ScriptNative gScriptNativeFunctionTable[gex::script_native_count] = {
     SCRIPT_SetFrameGroup,
     SCRIPT_SetFrameIndex,
     SCRIPT_ClearMidPoint,

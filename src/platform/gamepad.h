@@ -2,6 +2,8 @@
 
 #include "gex/platform/input.h"
 
+#include <optional>
+
 namespace gex {
 
 enum PadButton : unsigned {
@@ -31,13 +33,13 @@ struct GamepadState {
 
 class GamepadActions {
   public:
-    void merge(GamepadState pad, bool sample_primary, InputFrame &frame);
-    void reset() {
-        previous = 0;
-    }
+    void merge(std::optional<GamepadState> state, bool sample_primary, InputFrame &frame);
+    void disconnect();
 
   private:
     unsigned previous{};
+    bool disconnect_pending{};
+    bool awaiting_replacement{};
 };
 
 void apply_pause_input(InputFrame &frame);

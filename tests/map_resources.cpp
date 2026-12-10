@@ -385,6 +385,8 @@ bool test_sprite_rasterizers_against_original() {
     return correct;
 }
 
+void rasterize_alpha_rect(int, int, unsigned int, int, int, unsigned int);
+
 bool test_solid_rasterizer() {
     gGraphicsRenderMode = 1;
     gGraphicsViewportWidth = 5;
@@ -394,9 +396,16 @@ bool test_solid_rasterizer() {
         std::fill_n(vram.data() + y * vram_pitch, 6, 0x03e0);
     draw_text_background_box(0, 0, 4, 3, 0x7c00, 2);
     draw_text_background_box(4, 3, 2, 2, 0x4210, 0);
+    rasterize_alpha_rect(-1, 3, 4, 2, 0x7c00, 77);
     for (int y = 0; y < 5; ++y) {
         for (int x = 0; x < 6; ++x) {
-            const auto expected = y == 3 && x == 4 ? 0x4210 : y >= 1 && y <= 2 && x >= 1 && x <= 3 ? 0x3de0 : 0x03e0;
+            int expected = 0x03e0;
+            if (y == 3 && x == 4)
+                expected = 0x4210;
+            else if (y == 3 && x >= 1 && x <= 2)
+                expected = 0x26c0;
+            else if (y >= 1 && y <= 2 && x >= 1 && x <= 3)
+                expected = 0x3de0;
             if (vram[y * vram_pitch + x] != expected) {
                 std::fprintf(stderr, "recovered solid rasterizer pixel (%d, %d) differs\n", x, y);
                 return false;

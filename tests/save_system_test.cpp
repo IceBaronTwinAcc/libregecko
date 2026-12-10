@@ -286,6 +286,28 @@ int main() {
         assert(scaled[14] == light && scaled[15] == dark && scaled[20] == dark && scaled[21] == dark);
     }
 
+    // Odd-height, nonuniform frames exercise the split and its neighboring rows,
+    // including across successive calls with different dimensions.
+    for (const int w : {320, 398, 320}) {
+        constexpr int h = 225;
+        std::vector<std::uint32_t> input(w * h), serial(w * h), automatic(w * h);
+        std::vector<std::uint32_t> serial2x(w * h * 4), automatic2x(w * h * 4);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                input[y * w + x] = 0xff000000u | ((x * 41u + y * 113u) & 0x3f3fu) |
+                                   ((x + y) % 13 < 5 ? 0x903000u : 0x104000u);
+
+        gex::deband_frame(input.data(), w, h, serial.data(), false);
+        gex::deband_frame(input.data(), w, h, automatic.data());
+        if (serial != automatic ||
+            !gex::upscale_2x(GEX_UPSCALE_XBRZ, serial.data(), w, h, serial2x.data(), false) ||
+            !gex::upscale_2x(GEX_UPSCALE_XBRZ, automatic.data(), w, h, automatic2x.data()) ||
+            serial2x != automatic2x) {
+            std::fputs("CPU postprocessing differs between serial and automatic execution\n", stderr);
+            return 1;
+        }
+    }
+
     std::puts("save_system_test: OK");
     return 0;
 }

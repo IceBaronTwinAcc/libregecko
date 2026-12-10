@@ -6,6 +6,7 @@ namespace gex {
 
 constexpr std::uint8_t kOpcodeTexturedQuad = 0x2c;
 constexpr std::uint8_t kOpcodeSolidRect = 0x60;
+constexpr std::uint8_t kOpcodeAlphaRect = 0x61;
 constexpr std::uint8_t kOpcodeSprite = 0x64;
 constexpr std::uint8_t kOpcodeSolidDot = 0x68;
 constexpr std::uint8_t kOpcodeSolidTile8 = 0x70;
@@ -28,6 +29,11 @@ struct SolidRectCommand {
     std::int16_t y;
     std::int16_t width;
     std::int16_t height;
+};
+
+struct AlphaRectCommand {
+    SolidRectCommand rect;
+    std::uint32_t opacity;
 };
 
 struct SpriteCommand {
@@ -67,6 +73,7 @@ struct TexturedQuadCommand {
 
 static_assert(sizeof(DrawModeCommand) == 12, "DrawModeCommand must be 3 words");
 static_assert(sizeof(SolidRectCommand) == 16, "SolidRectCommand must be 4 words");
+static_assert(sizeof(AlphaRectCommand) == 20, "AlphaRectCommand must be 5 words");
 static_assert(sizeof(SpriteCommand) == 20, "SpriteCommand must be 5 words");
 static_assert(sizeof(TexturedQuadCommand) == 40, "TexturedQuadCommand must be 10 words");
 

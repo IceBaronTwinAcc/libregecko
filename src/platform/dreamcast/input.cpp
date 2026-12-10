@@ -111,8 +111,14 @@ InputFrame DreamcastInputBackend::poll(bool sample_primary) {
     poll_keyboard(keyboard_);
     auto frame = keyboard_.read_actions(sample_primary);
     frame.focused = true; // A disconnected keyboard does not affect controller input.
-    GamepadState pad{};
-    if (const auto *state = read_controller_state(0)) {
+    auto *device = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
+    const unsigned address = device ? maple_addr(device->port, device->unit) : 0;
+    if (controller_address_ && address != controller_address_)
+        gamepad_.disconnect();
+    controller_address_ = address;
+    std::optional<GamepadState> pad;
+    if (const auto *state = device ? static_cast<const cont_state_t *>(maple_dev_status(device)) : nullptr) {
+        pad.emplace();
         constexpr struct {
             unsigned native;
             PadButton mapped;
@@ -121,13 +127,13 @@ InputFrame DreamcastInputBackend::poll(bool sample_primary) {
                         {CONT_B, PadEast},           {CONT_Y, PadNorth},        {CONT_START, PadStart}};
         for (const auto &binding : bindings)
             if (state->buttons & binding.native)
-                pad.buttons |= binding.mapped;
-        pad.x = state->joyx * 256;
-        pad.y = state->joyy * 256;
+                pad->buttons |= binding.mapped;
+        pad->x = state->joyx * 256;
+        pad->y = state->joyy * 256;
         if (state->rtrig > 64)
-            pad.buttons |= PadRun;
+            pad->buttons |= PadRun;
         if (state->ltrig > 64)
-            pad.buttons |= PadAltLash;
+            pad->buttons |= PadAltLash;
     }
     gamepad_.merge(pad, sample_primary, frame);
     return frame;

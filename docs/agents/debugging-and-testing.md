@@ -30,6 +30,12 @@ for clean-install checks.
 
 ## Test Suites
 
+Run `node --test tests/web_runtime.test.cjs` to check WebAssembly variant
+selection without retail data. A browser smoke test should additionally load
+both staged artifacts: try filtered rendering on an isolated multicore page,
+then verify the serial build loads on a single reported CPU and without
+isolation headers.
+
 ### 1. Standard CTest Suites (Fast, No Retail Assets Needed)
 
 Run from the repository root. Start with `linux-null` for shared logic;
@@ -49,9 +55,10 @@ cmake --preset linux-native &&
 ```
 
 For the full SDL2 suite, build `linux-native` without `--target` and run
-its CTest command without `-R`. Keep `SDL_AUDIODRIVER=dummy` on automated
-native runs. `--no-tests=error` catches a wrong selector or a cache with
-`BUILD_TESTING=OFF`.
+its CTest command without `-R`. The Linux and native-component CTest presets
+set SDL's video and audio drivers to `dummy`; set both explicitly when
+launching a native test outside CTest. `--no-tests=error` catches a wrong
+selector or a cache with `BUILD_TESTING=OFF`.
 
 ### 2. Native-Width Component Tests (ASan + UBSan)
 ```sh
@@ -74,7 +81,7 @@ root, isolate save and settings files in a unique scratch directory under `bin/`
   trap 'rm -f "$scratch/save.bin" "$scratch/settings.bin"; rmdir "$scratch"' EXIT
   cd /path/to/retail/Gex || exit 1
   GEX_SAVE_PATH="$scratch/save.bin" GEX_SETTINGS_PATH="$scratch/settings.bin" \
-    SDL_AUDIODRIVER=dummy UBSAN_OPTIONS=halt_on_error=1 \
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy UBSAN_OPTIONS=halt_on_error=1 \
     "$build_dir/gex_boot_test" ./GEX.exe --silent
 )
 ```

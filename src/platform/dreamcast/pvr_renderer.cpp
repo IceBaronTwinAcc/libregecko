@@ -609,11 +609,12 @@ class DreamcastPvrRenderer final : public RendererBackend {
         cmd.x[2] = x0; cmd.y[2] = y1;
         cmd.x[3] = x1; cmd.y[3] = y1;
         cmd.blend_mode = draw.blend_mode;
-        cmd.flags = draw.semi_transparent ? kFlagSemiTransparent : 0;
+        const std::uint8_t alpha = draw.semi_transparent ? 0x80 : draw.opacity;
+        const bool translucent = alpha != 255;
+        cmd.flags = translucent ? kFlagSemiTransparent : 0;
         cmd.order_index = draw_order_++;
-        const std::uint8_t alpha = draw.semi_transparent ? 0x80 : 0xFF;
         cmd.argb = pack_solid_argb(draw.red, draw.green, draw.blue, alpha);
-        if (draw.semi_transparent)
+        if (translucent)
             tr_cmds_.push_back(cmd);
         else
             op_cmds_.push_back(cmd);
@@ -2394,8 +2395,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
             const AtlasRemap *entry = (tex && i < tr_remap_.size()) ? &tr_remap_[i] : nullptr;
             const AtlasRemap *remap = (entry && entry->active) ? entry : nullptr;
             pvr_poly_hdr_t cur = remap ? atlas_tr_.hdr[remap->buf] : (tex ? hdr_tr_tex_ : hdr_tr_untex_);
-            // Gex's software rasterizer always performs 50/50 alpha blending (SRCALPHA / INVSRCALPHA)
-            // for semi-transparent primitives; per-pixel alpha (0x00/0x80/0xFF) comes from the ARGB8888 CLUT.
+            // Untextured draws use vertex alpha; paletted textures use the ARGB8888 CLUT.
             cur.m2.blend_src = PVR_BLEND_SRCALPHA;
             cur.m2.blend_dst = PVR_BLEND_INVSRCALPHA;
 
