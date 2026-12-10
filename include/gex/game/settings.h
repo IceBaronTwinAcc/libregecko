@@ -78,6 +78,7 @@ struct GexSettings {
     int upscale_filter;     // GexUpscaleFilter (non-DC)
     int image_fit;          // GexImageFit (non-DC)
     int deband;             // 0 = Off, 1 = On (non-DC; edge-stopping deband before upscaling)
+    int pause_on_controller_disconnect; // 0 = Off, 1 = On
 };
 
 extern "C" {

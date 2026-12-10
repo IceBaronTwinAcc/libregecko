@@ -21,6 +21,7 @@ constexpr std::uint32_t kSettingsVersionV5 = 5u;
 constexpr std::uint32_t kSettingsVersionV6 = 6u;
 constexpr std::uint32_t kSettingsVersionV7 = 7u;
 constexpr std::uint32_t kSettingsVersionV8 = 8u;
+constexpr std::uint32_t kSettingsVersionV9 = 9u;
 constexpr std::size_t kSettingsFileSizeV1 = 4 + 4 + 10 * 4 + 4; // 52 bytes
 constexpr std::size_t kSettingsFileSizeV2 = 4 + 4 + 11 * 4 + 4; // 56 bytes
 constexpr std::size_t kSettingsFileSizeV3 = 4 + 4 + 12 * 4 + 4; // 60 bytes
@@ -29,6 +30,7 @@ constexpr std::size_t kSettingsFileSizeV5 = 4 + 4 + 18 * 4 + 4; // 84 bytes
 constexpr std::size_t kSettingsFileSizeV6 = 4 + 4 + 19 * 4 + 4; // 88 bytes
 constexpr std::size_t kSettingsFileSizeV7 = 4 + 4 + 21 * 4 + 4; // 96 bytes
 constexpr std::size_t kSettingsFileSizeV8 = 4 + 4 + 22 * 4 + 4; // 100 bytes
+constexpr std::size_t kSettingsFileSizeV9 = 4 + 4 + 23 * 4 + 4; // 104 bytes
 
 int default_aspect_ratio() {
 #ifdef __DREAMCAST__
@@ -65,6 +67,7 @@ GexSettings g_settings = {
     GEX_UPSCALE_NONE,             // upscale_filter
     GEX_IMAGE_FIT_FIT,            // image_fit
     0,                            // deband
+    1,                            // pause_on_controller_disconnect
 };
 
 void write_u32(std::uint8_t *dst, std::uint32_t v) {
@@ -121,6 +124,7 @@ void clamp_settings(GexSettings &s) {
     if (s.image_fit < GEX_IMAGE_FIT_FIT || s.image_fit > GEX_IMAGE_FIT_INTEGER)
         s.image_fit = GEX_IMAGE_FIT_FIT;
     s.deband = s.deband ? 1 : 0;
+    s.pause_on_controller_disconnect = s.pause_on_controller_disconnect ? 1 : 0;
 }
 
 void set_defaults(GexSettings &s) {
@@ -145,6 +149,7 @@ void set_defaults(GexSettings &s) {
     s.upscale_filter = GEX_UPSCALE_NONE;
     s.image_fit = GEX_IMAGE_FIT_FIT;
     s.deband = 0;
+    s.pause_on_controller_disconnect = 1;
 }
 
 bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings &out) {
@@ -321,9 +326,9 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
         clamp_settings(out);
         return true;
     }
-    if (version == kSettingsVersionV8 && len >= kSettingsFileSizeV8) {
-        const std::uint32_t expected_crc = read_u32(buf + kSettingsFileSizeV8 - 4);
-        if (fnv1a_32(buf, kSettingsFileSizeV8 - 4) != expected_crc)
+    if (version == kSettingsVersionV8 || version == kSettingsVersionV9) {
+        const auto size = version == kSettingsVersionV9 ? kSettingsFileSizeV9 : kSettingsFileSizeV8;
+        if (len < size || fnv1a_32(buf, size - 4) != read_u32(buf + size - 4))
             return false;
         const std::uint8_t *p = buf + 8;
         out.output_mode = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 0)));
@@ -348,6 +353,8 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
         out.upscale_filter = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 76)));
         out.image_fit = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 80)));
         out.deband = static_cast<int>(static_cast<std::int32_t>(read_u32(p + 84)));
+        if (version == kSettingsVersionV9)
+            out.pause_on_controller_disconnect = read_u32(p + 88) != 0;
         clamp_settings(out);
         return true;
     }
@@ -359,7 +366,7 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     buf[1] = 'E';
     buf[2] = 'X';
     buf[3] = 'O';
-    write_u32(buf + 4, kSettingsVersionV8);
+    write_u32(buf + 4, kSettingsVersionV9);
     std::uint8_t *p = buf + 8;
     write_u32(p + 0, static_cast<std::uint32_t>(s.output_mode));
     write_u32(p + 4, static_cast<std::uint32_t>(s.aspect_ratio));
@@ -383,7 +390,8 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     write_u32(p + 76, static_cast<std::uint32_t>(s.upscale_filter));
     write_u32(p + 80, static_cast<std::uint32_t>(s.image_fit));
     write_u32(p + 84, static_cast<std::uint32_t>(s.deband));
-    write_u32(buf + kSettingsFileSizeV8 - 4, fnv1a_32(buf, kSettingsFileSizeV8 - 4));
+    write_u32(p + 88, static_cast<std::uint32_t>(s.pause_on_controller_disconnect));
+    write_u32(buf + kSettingsFileSizeV9 - 4, fnv1a_32(buf, kSettingsFileSizeV9 - 4));
 }
 
 } // namespace
@@ -406,7 +414,7 @@ int gex_settings_reload(void) {
     set_defaults(g_settings);
 
     int loaded_from_storage = 0;
-    std::uint8_t raw[kSettingsFileSizeV8]{};
+    std::uint8_t raw[kSettingsFileSizeV9]{};
     std::size_t got = 0;
     if (gex_platform_settings_read(raw, sizeof(raw), &got)) {
         GexSettings loaded{};
@@ -481,7 +489,7 @@ void gex_settings_apply_all(void) {
 
 int gex_settings_save(void) {
     clamp_settings(g_settings);
-    std::uint8_t raw[kSettingsFileSizeV8]{};
+    std::uint8_t raw[kSettingsFileSizeV9]{};
     serialize_settings(g_settings, raw);
     return gex_platform_settings_write(raw, sizeof(raw));
 }

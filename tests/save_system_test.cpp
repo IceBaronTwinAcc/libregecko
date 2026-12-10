@@ -140,6 +140,7 @@ int main() {
 
     assert(gex_settings_reload() == 0);
     GexSettings *opt = gex_settings_mut();
+    assert(opt->pause_on_controller_disconnect == 1);
     assert(opt->avoid_notch == 1);
     assert(opt->windowed_scale == 3);
     assert(opt->upscale_filter == GEX_UPSCALE_NONE);
@@ -159,6 +160,7 @@ int main() {
     opt->intro = 0;
     opt->hints_in_levels = 0;
     opt->hints_on_level_map = 0;
+    opt->pause_on_controller_disconnect = 0;
     opt->avoid_notch = 0;
     assert(gex_settings_save() == 1);
 
@@ -178,6 +180,7 @@ int main() {
     opt->intro = 1;
     opt->hints_in_levels = 1;
     opt->hints_on_level_map = 1;
+    opt->pause_on_controller_disconnect = 1;
     opt->avoid_notch = 1;
 
     assert(gex_settings_reload() == 1);
@@ -197,23 +200,26 @@ int main() {
     assert(reloaded->intro == 0);
     assert(reloaded->hints_in_levels == 0);
     assert(reloaded->hints_on_level_map == 0);
+    assert(reloaded->pause_on_controller_disconnect == 0);
     assert(reloaded->avoid_notch == 0);
 
     // Load checksum-valid settings with retired Super-xBR, 2xSaI, and MMPX IDs.
     constexpr int kRetiredFilters[] = {2, 3, 4};
-    std::uint8_t raw[100]{};
+    std::uint8_t raw[104]{};
     std::size_t bytes = 0;
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
     constexpr std::size_t kFilterOffset = 8 + 76;
     assert(raw[kFilterOffset] == 1); // Historical xBRZ ID.
-    constexpr std::size_t kChecksumOffset = sizeof(raw) - 4;
-    for (const auto filter : kRetiredFilters) {
-        raw[kFilterOffset] = static_cast<std::uint8_t>(filter);
+    const auto set_checksum = [&](std::size_t offset) {
         std::uint32_t checksum = 2166136261u;
-        for (std::size_t i = 0; i < kChecksumOffset; ++i)
+        for (std::size_t i = 0; i < offset; ++i)
             checksum = (checksum ^ raw[i]) * 16777619u;
         for (std::size_t i = 0; i < 4; ++i)
-            raw[kChecksumOffset + i] = static_cast<std::uint8_t>(checksum >> (8 * i));
+            raw[offset + i] = static_cast<std::uint8_t>(checksum >> (8 * i));
+    };
+    for (const auto filter : kRetiredFilters) {
+        raw[kFilterOffset] = static_cast<std::uint8_t>(filter);
+        set_checksum(sizeof(raw) - 4);
         assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
         assert(gex_settings_reload() == 1);
         assert(reloaded->upscale_filter == GEX_UPSCALE_NONE);
@@ -227,6 +233,15 @@ int main() {
     opt->upscale_filter = GEX_UPSCALE_NONE;
     assert(gex_settings_reload() == 1);
     assert(reloaded->upscale_filter == GEX_UPSCALE_SCALE2X);
+
+    // V8 ends where V9 stores the new option. Its existing settings must still load.
+    constexpr std::size_t kV8Size = 100;
+    raw[4] = 8;
+    set_checksum(kV8Size - 4);
+    assert(gex_platform_settings_write(raw, kV8Size) == 1);
+    assert(gex_settings_reload() == 1);
+    assert(reloaded->pause_on_controller_disconnect == 1);
+    assert(reloaded->upscale_filter == GEX_UPSCALE_SCALE2X && reloaded->image_fit == GEX_IMAGE_FIT_INTEGER);
 
     std::filesystem::remove(settings_path, ec);
 

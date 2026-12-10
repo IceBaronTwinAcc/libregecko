@@ -478,7 +478,11 @@ int item_count_for_page(int page) {
         return 5; // Pad style, Opacity, Scale, Haptics, Back
 #endif
     case kPageGameplay:
+#ifdef __DREAMCAST__
         return 5; // Company logos, Intro, Hints in levels, Hints on level map, Back
+#else
+        return 6; // Company logos, Intro, Hints in levels, Hints on level map, Disconnect pause, Back
+#endif
     default:
         return 1;
     }
@@ -673,6 +677,10 @@ void adjust_gameplay_option(int row) {
         s->hints_in_levels = s->hints_in_levels ? 0 : 1;
     else if (row == 3)
         s->hints_on_level_map = s->hints_on_level_map ? 0 : 1;
+#ifndef __DREAMCAST__
+    else if (row == 4)
+        s->pause_on_controller_disconnect = !s->pause_on_controller_disconnect;
+#endif
     else
         return;
     mark_dirty();
@@ -923,13 +931,23 @@ void render_page(GXObject *gob) {
     if (g_options_page == kPageGameplay) {
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Gameplay");
 
-        draw_option_row(gob, 56 << 16, g_options_cursor == 0, "Company\nlogos", on_off_label(s->company_logos));
-        draw_option_row(gob, 94 << 16, g_options_cursor == 1, "Intro", on_off_label(s->intro));
-        draw_option_row(gob, 118 << 16, g_options_cursor == 2, "Hints in\nlevels", on_off_label(s->hints_in_levels));
-        draw_option_row(gob, 156 << 16, g_options_cursor == 3, "Hints on\nlevel map",
+#ifdef __DREAMCAST__
+        constexpr int row_y[] = {56, 94, 118, 156};
+#else
+        constexpr int row_y[] = {52, 82, 104, 134};
+#endif
+        draw_option_row(gob, row_y[0] << 16, g_options_cursor == 0, "Company\nlogos", on_off_label(s->company_logos));
+        draw_option_row(gob, row_y[1] << 16, g_options_cursor == 1, "Intro", on_off_label(s->intro));
+        draw_option_row(gob, row_y[2] << 16, g_options_cursor == 2, "Hints in\nlevels", on_off_label(s->hints_in_levels));
+        draw_option_row(gob, row_y[3] << 16, g_options_cursor == 3, "Hints on\nlevel map",
                         on_off_label(s->hints_on_level_map));
+#ifndef __DREAMCAST__
+        draw_option_row(gob, 164 << 16, g_options_cursor == 4, "Pause on controller\ndisconnect",
+                        on_off_label(s->pause_on_controller_disconnect));
+#endif
 
-        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 4, "Back");
+        const int back_row = item_count_for_page(kPageGameplay) - 1;
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == back_row, "Back");
     }
 }
 

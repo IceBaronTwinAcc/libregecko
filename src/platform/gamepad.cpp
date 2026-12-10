@@ -4,6 +4,7 @@
 #include "gex/engine/globals.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/globals.h"
+#include "gex/game/settings.h"
 
 namespace gex {
 
@@ -38,7 +39,13 @@ void GamepadActions::disconnect() {
 
 void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primary, InputFrame &frame) {
     if (disconnect_pending) {
-        pause_gameplay();
+#ifdef __DREAMCAST__
+        constexpr bool pause_on_disconnect = true;
+#else
+        const bool pause_on_disconnect = gex_settings_get()->pause_on_controller_disconnect != 0;
+#endif
+        if (pause_on_disconnect)
+            pause_gameplay();
         disconnect_pending = false;
     }
     if (!state)

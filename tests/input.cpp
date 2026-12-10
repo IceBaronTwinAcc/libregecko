@@ -7,6 +7,7 @@
 #include "gex/engine/globals.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/globals.h"
+#include "gex/game/settings.h"
 
 #ifdef GEX_TEST_SDL_GAMEPAD
 #include <SDL.h>
@@ -216,6 +217,9 @@ bool test_unavailable_intro_video() {
 bool test_gamepad_disconnect_pause() {
     gex::GamepadActions pad;
     gex::InputFrame frame{};
+    auto &enabled = gex_settings_mut()->pause_on_controller_disconnect;
+    const int previous_setting = enabled;
+    enabled = 1;
     const auto paused = [] { return gGraphicsRedrawRequested && gMusicPlaybackPaused; };
     const auto playing = [] { return !gGraphicsRedrawRequested && !gMusicPlaybackPaused; };
 
@@ -244,6 +248,22 @@ bool test_gamepad_disconnect_pause() {
     pad.merge(gex::GamepadState{gex::PadStart}, true, frame);
     pad.merge(gex::GamepadState{}, true, frame);
     ok &= playing();
+
+    enabled = 0;
+    pad.disconnect();
+    pad.merge(std::nullopt, true, frame);
+    ok &= playing() && !frame.character;
+    pad.merge(gex::GamepadState{gex::PadStart}, true, frame);
+    ok &= playing() && !frame.character;
+    pad.merge(gex::GamepadState{}, true, frame);
+    pad.merge(gex::GamepadState{gex::PadStart}, true, frame);
+    ok &= paused();
+    gex::apply_pause_input(frame);
+    ok &= playing();
+    enabled = 1;
+    pad.merge(std::nullopt, true, frame);
+    ok &= playing(); // Toggling back on must not replay the ignored disconnect.
+    enabled = previous_setting;
 
     if (!ok)
         std::fputs("controller disconnect did not preserve gameplay pause and resume behavior\n", stderr);
