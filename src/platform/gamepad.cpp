@@ -4,6 +4,7 @@
 #include "gex/engine/globals.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/globals.h"
+#include "gex/game/pause_menu.h"
 #include "gex/game/settings.h"
 
 namespace gex {
@@ -11,8 +12,8 @@ namespace gex {
 namespace {
 
 bool pause_gameplay() {
-    if (gGameLevelFlowState != 1 || gDemoShowing || gLevelM1EnterLevelStateFlag ||
-        (gCurrentLevelIndex >= 63 && gCurrentLevelIndex <= 69) || gGraphicsRedrawRequested)
+    if (gGameLevelFlowState != 1 || gDemoShowing || gLevelM1ExitLevelStateFlag ||
+        (gCurrentLevelIndex >= 63 && gCurrentLevelIndex <= 69) || gGraphicsRedrawRequested || gex_pause_menu_active())
         return false;
     gGraphicsRedrawRequested = 1;
     gMusicPlaybackPaused = 1;
@@ -22,8 +23,9 @@ bool pause_gameplay() {
 } // namespace
 
 void apply_pause_input(InputFrame &frame) {
-    // Use the PC gameplay pause, not the legacy console black-screen pause action.
-    if (gGraphicsRedrawRequested && gMusicPlaybackPaused) {
+    if (gex_pause_menu_active()) {
+        frame.character = 0x1b;
+    } else if (gGraphicsRedrawRequested && gMusicPlaybackPaused) {
         gGraphicsRedrawRequested = 0;
         gMusicPlaybackPaused = 0;
     } else if (!pause_gameplay() && !frame.character) {

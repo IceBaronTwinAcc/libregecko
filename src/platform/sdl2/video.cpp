@@ -323,6 +323,7 @@ class SdlWindow final : public gex::VideoWindow {
                 }
                 src_ptr = rgb_scratch.data();
             }
+            const auto *original = src_ptr;
             if (do_deband) {
                 deband_pixels.resize(static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height));
                 gex::deband_frame(src_ptr, frame.width, frame.height, deband_pixels.data());
@@ -330,7 +331,8 @@ class SdlWindow final : public gex::VideoWindow {
             }
             if (do_upscale) {
                 upscaled_pixels.resize(static_cast<size_t>(tex_w) * static_cast<size_t>(tex_h));
-                gex::upscale_2x(upscale_filter, src_ptr, frame.width, frame.height, upscaled_pixels.data());
+                gex::upscale_2x(upscale_filter, src_ptr, frame.width, frame.height, upscaled_pixels.data(), true,
+                                original);
                 src_ptr = upscaled_pixels.data();
             }
             if (SDL_UpdateTexture(rgb_texture, nullptr, src_ptr,
@@ -357,7 +359,8 @@ class SdlWindow final : public gex::VideoWindow {
         }
         if (upscale_filter != GEX_UPSCALE_NONE) {
             upscaled_pixels.resize(static_cast<size_t>(logical_width * 2) * static_cast<size_t>(height * 2));
-            gex::upscale_2x(upscale_filter, src_ptr, logical_width, height, upscaled_pixels.data());
+            gex::upscale_2x(upscale_filter, src_ptr, logical_width, height, upscaled_pixels.data(), true,
+                            pixels.data());
             return SDL_UpdateTexture(texture, nullptr, upscaled_pixels.data(),
                                      logical_width * 2 * static_cast<int>(sizeof(std::uint32_t))) == 0;
         }

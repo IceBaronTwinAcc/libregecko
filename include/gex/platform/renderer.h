@@ -76,6 +76,10 @@ class RendererBackend {
     // Optional 320x240 24-bit RGB (0x00RRGGBB) backdrop drawn behind normal UI/sprite primitives in present().
     virtual void draw_rgb32_backdrop(const uint32_t * /*pixels*/, int /*width*/, int /*height*/, bool /*upload*/) {}
     virtual void clear_rgb32_backdrop() {}
+    virtual void capture_pause_backdrop() {}
+    // Scale the backdrop brightness and blend the original frame over the UI, both on a 0..256 scale.
+    virtual void restore_pause_backdrop(unsigned /*brightness*/, unsigned /*gameplay_alpha*/) {}
+    virtual void release_pause_backdrop() {}
     // Optional standalone ARGB1555 card (e.g. "Loading...") presented over solid black, bypassing PS1 VRAM and freeze_frame.
     virtual void draw_rgb555_card(const uint16_t * /*argb1555*/, int /*width*/, int /*height*/, int /*dst_x*/,
                                   int /*dst_y*/) {}
@@ -136,6 +140,9 @@ void gex_renderer_draw_rgb32_backdrop(const uint32_t *pixels, int width, int hei
 void gex_renderer_clear_rgb32_backdrop(void);
 void gex_renderer_draw_rgb555_card(const uint16_t *argb1555, int width, int height, int dst_x, int dst_y);
 bool gex_renderer_last_present_ok(void);
+void gex_renderer_capture_pause_backdrop(void);
+void gex_renderer_restore_pause_backdrop(unsigned brightness, unsigned gameplay_alpha);
+void gex_renderer_release_pause_backdrop(void);
 void gex_renderer_clear_framebuffer(void);
 
 inline bool gex_renderer_uses_direct_submission(void) {

@@ -2,6 +2,7 @@
 #include "gex/game/level_api.h"
 #include "gex/game/globals.h"
 #include "gex/game/object.h"
+#include "gex/game/pause_menu.h"
 #include "gex/engine/sound_worker.h"
 #include "gex/engine/font.h"
 
@@ -71,6 +72,7 @@ void GEX_Run() {
     GEX_RunGameLoop();
     gex::stop_sound_worker();
     draw_cache_clear(1);
+    gex::menu::release_pause_font();
     level_release_loaded_data_blocks();
     BLOC_CloseBlockSupport();
     TXT_UnloadFont(&loadedLevel);

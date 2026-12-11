@@ -25,6 +25,8 @@ void graphics_operation_secondary(GXObject *);
 void menu_advance_text_wave_phase(int);
 void GFX_DrawRectHelper(int, int, int, int, unsigned int, unsigned int);
 void GFX_Fade(int duration, int redMin, int redMax, int greenMin, int greenMax, int blueMin, int blueMax);
+void TXT_DrawPrintFP(int, int, const char *, ...);
+int TXT_PixelLength(char *);
 
 } // extern "C"
 
@@ -67,6 +69,7 @@ int g_root_cursor = 0;
 int g_video_scroll = 0;
 int g_video_scroll_y_fp = 0;
 bool g_options_dirty = false;
+bool g_options_from_pause = false;
 FadeState g_fade_state = kFadeIdle;
 int g_pending_page = kPageRoot;
 int g_pending_cursor = 0;
@@ -129,10 +132,20 @@ int clipped_y_scale_fp(int line_y_fp, int base_scale_fp) {
     return base_scale_fp;
 }
 
-void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text,
-               bool clip_scroll = false) {
+int glyph_wave_y(gex::menu::TextWave wave, int x_fp, int y_fp, int glyph) {
+    const auto phase = static_cast<unsigned>(x_fp) + static_cast<unsigned>(y_fp) + wave.phase;
+    const int coord = static_cast<int>((phase * 0x17u) >> 16);
+    return eval_wave_offset(glyph * 0xd + coord) * 3 * wave.scale20 / 20;
+}
+
+void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWave wave, const char *text,
+               bool clip_scroll = false, bool selected = false) {
     if (!text)
         return;
+    if (!gob) {
+        TXT_DrawPrintFP(x_fp, y_fp, selected ? "> %s" : "%s", text);
+        return;
+    }
 
     const int scaleFp = (scale10 > 0 && scale10 != 10) ? ((scale10 * 0x10000) / 10) : 0x10000;
     const int yScaleFp = clip_scroll ? clipped_y_scale_fp(y_fp, scaleFp) : scaleFp;
@@ -148,7 +161,6 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const 
     const int savedFrame = gob->gob_currentFrameIndex;
 
     const int adv = scaled_advance_fp(scale10);
-    const int waveOffset = wavy ? gMenuMainTextWavePhase : -1;
 
     gob->gob_xScale = scaleFp;
     gob->gob_yScale = yScaleFp;
@@ -165,6 +177,14 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const 
             continue;
         }
 
+        if (*p == '?') {
+            // The title font has no visible question mark; use the HUD glyph in its place.
+            TXT_DrawPrintFP(gob->gob_xpos - (3 << 16), y_fp - (6 << 16), "?");
+            gob->gob_xpos += adv + kExtraGapFp;
+            gob->gob_lastDrawX += adv + kExtraGapFp;
+            continue;
+        }
+
         if (*p == ':') {
             const int dotIdx = '.' - 0x20;
             const int colonAdv = (adv * 3) / 5;
@@ -178,11 +198,8 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const 
             gob->gob_lastDrawX = savedCharLastX + centerShift;
 
             int baseY = y_fp;
-            if (waveOffset != -1) {
-                const int waveCoord = ((gob->gob_xpos + y_fp + waveOffset) * 0x17) >> 16;
-                const int waveVal = eval_wave_offset(dotIdx * 0xd + waveCoord);
-                baseY += (waveVal * 3 * scale10) / 10;
-            }
+            if (wave.phase != 0xffffffffu)
+                baseY += glyph_wave_y(wave, gob->gob_xpos, y_fp, dotIdx);
 
             const int lowDy = -(((2 * scale10) / 10) << 16);
             const int highDy = -(((8 * scale10) / 10) << 16);
@@ -206,10 +223,8 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const 
         gob->gob_flags2 |= 0x1000000;
         gex_sanitize_menu_font_glyph_3(gob);
 
-        if (waveOffset != -1) {
-            const int waveCoord = ((gob->gob_xpos + y_fp + waveOffset) * 0x17) >> 16;
-            const int waveVal = eval_wave_offset(glyphIdx * 0xd + waveCoord);
-            const int dy = (waveVal * 3 * scale10) / 10;
+        if (wave.phase != 0xffffffffu) {
+            const int dy = glyph_wave_y(wave, gob->gob_xpos, y_fp, glyphIdx);
             gob->gob_ypos = y_fp + dy;
             gob->gob_lastDrawY = y_fp + dy;
         } else {
@@ -233,8 +248,15 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const 
     gob->gob_currentFrameIndex = savedFrame;
 }
 
+void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool selected, const char *text,
+               bool clip_scroll = false) {
+    const gex::menu::TextWave wave{selected ? gMenuMainTextWavePhase : 0xffffffffu, 2 * scale10};
+    draw_text(gob, x_fp, y_fp, scale10, wave, text, clip_scroll, selected);
+}
+
 void draw_centered_text(GXObject *gob, int y_fp, int scale10, bool wavy, const char *text) {
-    draw_text(gob, (kScreenWidthFp - measure_text_fp(text, scale10)) / 2, y_fp, scale10, wavy, text);
+    const int width = gob ? measure_text_fp(text, scale10) : TXT_PixelLength(const_cast<char *>(text));
+    draw_text(gob, (kScreenWidthFp - width) / 2, y_fp, scale10, wavy, text);
 }
 
 void draw_left_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text,
@@ -687,20 +709,8 @@ void adjust_gameplay_option(int row) {
     SND_PlaySoundNoPosition(0x45, 0xff);
 }
 
-void handle_input(GXObject *gob) {
-    const auto *ctrl = reinterpret_cast<const unsigned char *>(&gInputControllers);
-    const bool press_left = ctrl[0x0f] != 0 || gInputCharacterCode == 0x25;
-    const bool press_right = ctrl[0x10] != 0 || gInputCharacterCode == 0x27;
-    const bool press_up = ctrl[0x11] != 0 || gInputCharacterCode == 0x26;
-    const bool press_down = ctrl[0x12] != 0 || gInputCharacterCode == 0x28;
-    const bool press_confirm = ctrl[0x14] != 0 || gInputCharacterCode == 0x0d || gInputCharacterCode == ' ';
-#if defined(__DREAMCAST__) || defined(__ANDROID__)
-    const bool press_cancel = ctrl[0x13] != 0 || gInputCharacterCode == 0x1b || gInputCharacterCode == 0x08;
-#else
-    const bool press_cancel = ctrl[0x15] != 0 || gInputCharacterCode == 0x1b || gInputCharacterCode == 0x08;
-#endif
-    gInputCharacterCode = 0;
-
+void handle_input(gex::menu::Keys keys) {
+    const auto [press_up, press_down, press_left, press_right, press_confirm, press_cancel] = keys;
     const int count = item_count_for_page(g_options_page);
 
     if (press_up) {
@@ -954,13 +964,39 @@ void render_page(GXObject *gob) {
 } // namespace
 
 void gex::menu::centered_text(GXObject *font, int center, int y, int scale, bool selected, const char *label) {
-    const int width = measure_text_fp(label, scale) - (scaled_advance_fp(scale) + kExtraGapFp);
+    const int width = font ? measure_text_fp(label, scale) : TXT_PixelLength(const_cast<char *>(label));
     draw_text(font, center - width / 2, y, scale, selected, label);
 }
+
+void gex::menu::centered_text(GXObject *font, int center, int y, int scale, TextWave wave, const char *label) {
+    const int width = font ? measure_text_fp(label, scale) - (scaled_advance_fp(scale) + kExtraGapFp)
+                           : TXT_PixelLength(const_cast<char *>(label));
+    draw_text(font, center - width / 2, y, scale, wave, label);
+}
+
+namespace {
+gex::menu::Keys read_keys() {
+    const auto *ctrl = reinterpret_cast<const unsigned char *>(&gInputControllers);
+    const auto ch = gInputCharacterCode;
+    gInputCharacterCode = 0;
+#if defined(__DREAMCAST__) || defined(__ANDROID__)
+    constexpr int back = 0x13;
+#else
+    constexpr int back = 0x15;
+#endif
+    return {ctrl[0x11] || ch == 0x26,
+            ctrl[0x12] || ch == 0x28,
+            ctrl[0x0f] || ch == 0x25,
+            ctrl[0x10] || ch == 0x27,
+            ctrl[0x14] || ch == '\r' || ch == ' ',
+            ctrl[back] || ch == 0x1b || ch == 0x08};
+}
+} // namespace
 
 extern "C" {
 
 void gex_options_menu_enter(void) {
+    g_options_from_pause = false;
     g_options_page = kPageRoot;
     g_options_cursor = 0;
     g_root_cursor = 0;
@@ -972,13 +1008,21 @@ void gex_options_menu_enter(void) {
     g_pending_cursor = 0;
 }
 
-void OptionsMenuDraw(GXObject *gob) {
-    char *oldText = gob->work_ptr_slot<char>(1);
-    const int oldX = gob->gob_xpos;
-    const int oldY = gob->gob_ypos;
-    const int oldFrame = gob->gob_currentFrameIndex;
-    const int oldWork7 = gob->gob_work7;
+} // extern "C"
 
+namespace {
+void show_title_buttons() {
+    if (GXObject *b1 = GOB_FindWithWork0(0x7b, 1))
+        b1->gob_work7 &= ~1;
+    if (GXObject *b2 = GOB_FindWithWork0(0x7b, 2))
+        b2->gob_work7 &= ~1;
+    if (GXObject *b4 = GOB_FindWithWork0(0x7b, 4)) {
+        b4->gob_work7 |= 1;
+        b4->set_draw_fn(MainMenuButtonDraw);
+    }
+}
+
+bool update_options(gex::menu::Keys keys) {
     menu_advance_text_wave_phase(0x10000);
 
     if (g_fade_state == kFadeInPending) {
@@ -1001,21 +1045,10 @@ void OptionsMenuDraw(GXObject *gob) {
                 GFX_Fade(4, 0, 255, 0, 255, 0, 255);
             } else {
                 g_options_dirty = false;
-                if (GXObject *b1 = GOB_FindWithWork0(0x7b, 1))
-                    b1->gob_work7 &= ~1;
-                if (GXObject *b2 = GOB_FindWithWork0(0x7b, 2))
-                    b2->gob_work7 &= ~1;
-                if (GXObject *b4 = GOB_FindWithWork0(0x7b, 4)) {
-                    b4->gob_work7 |= 1;
-                    b4->set_draw_fn(MainMenuButtonDraw);
-                }
+                if (!g_options_from_pause)
+                    show_title_buttons();
                 g_fade_state = kFadeInMainMenu;
-                gob->set_work_ptr_slot(1, oldText);
-                gob->gob_xpos = oldX;
-                gob->gob_ypos = oldY;
-                gob->gob_currentFrameIndex = oldFrame;
-                gob->gob_work7 = oldWork7;
-                return;
+                return false;
             }
         }
     } else if (g_fade_state == kFadeInSaving) {
@@ -1031,48 +1064,66 @@ void OptionsMenuDraw(GXObject *gob) {
     } else if (g_fade_state == kFadeOutAfterSave) {
         gInputCharacterCode = 0;
         if (!gObjectPalWaitFadeStateFlag) {
-            if (GXObject *b1 = GOB_FindWithWork0(0x7b, 1))
-                b1->gob_work7 &= ~1;
-            if (GXObject *b2 = GOB_FindWithWork0(0x7b, 2))
-                b2->gob_work7 &= ~1;
-            if (GXObject *b4 = GOB_FindWithWork0(0x7b, 4)) {
-                b4->gob_work7 |= 1;
-                b4->set_draw_fn(MainMenuButtonDraw);
-            }
+            if (!g_options_from_pause)
+                show_title_buttons();
             g_fade_state = kFadeInMainMenu;
-            gob->set_work_ptr_slot(1, oldText);
-            gob->gob_xpos = oldX;
-            gob->gob_ypos = oldY;
-            gob->gob_currentFrameIndex = oldFrame;
-            gob->gob_work7 = oldWork7;
-            return;
+            return false;
         }
     } else if (g_fade_state == kFadeInMainMenu) {
         gInputCharacterCode = 0;
-        gob->set_work_ptr_slot(1, oldText);
-        gob->gob_xpos = oldX;
-        gob->gob_ypos = oldY;
-        gob->gob_currentFrameIndex = oldFrame;
-        gob->gob_work7 = oldWork7;
-        finish_exit_options_menu(gob);
-        MainMenuButtonDraw(gob);
-        return;
-    } else if (gGameFrameCounter > gLevelMapPasswordExpiryFrame && !gObjectPalWaitFadeStateFlag) {
-        handle_input(gob);
+        return true;
+    } else if ((g_options_from_pause || gGameFrameCounter > gLevelMapPasswordExpiryFrame) &&
+               !gObjectPalWaitFadeStateFlag) {
+        handle_input(keys);
     } else {
         gInputCharacterCode = 0;
     }
 
+    return false;
+}
+
+void render_options(GXObject *gob) {
+    if (g_fade_state == kFadeInMainMenu)
+        return;
     if (g_fade_state == kFadeInSaving || g_fade_state == kSavingCommit || g_fade_state == kFadeOutAfterSave)
         draw_centered_text(gob, 114 << 16, kSubItemScale10, false, "Saving preferences...");
     else
         render_page(gob);
+}
+} // namespace
 
+void gex::menu::enter_pause_options() {
+    gex_options_menu_enter();
+    g_options_from_pause = true;
+}
+
+bool gex::menu::update_pause_options(Keys keys) {
+    if (!update_options(keys))
+        return false;
+    GFX_Fade(8, 0, 255, 0, 255, 0, 255);
+    return true;
+}
+
+void gex::menu::render_pause_options(GXObject *font) {
+    render_options(font);
+}
+
+extern "C" void OptionsMenuDraw(GXObject *gob) {
+    char *oldText = gob->work_ptr_slot<char>(1);
+    const int oldX = gob->gob_xpos;
+    const int oldY = gob->gob_ypos;
+    const int oldFrame = gob->gob_currentFrameIndex;
+    const int oldWork7 = gob->gob_work7;
+    const bool finished = update_options(read_keys());
+    if (!finished)
+        render_options(gob);
     gob->set_work_ptr_slot(1, oldText);
     gob->gob_xpos = oldX;
     gob->gob_ypos = oldY;
     gob->gob_currentFrameIndex = oldFrame;
     gob->gob_work7 = oldWork7;
+    if (finished) {
+        finish_exit_options_menu(gob);
+        MainMenuButtonDraw(gob);
+    }
 }
-
-} // extern "C"

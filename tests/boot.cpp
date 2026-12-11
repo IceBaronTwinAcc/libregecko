@@ -8,16 +8,20 @@
 #include "gex/engine/sound_worker.h"
 #include "gex/game/string_resources.h"
 #include "gex/game/globals.h"
+#include "gex/game/pause_menu.h"
 #include "gex/game/password.h"
 #include "gex/game/player_api.h"
 #include "gex/game/save.h"
+#include "gex/game/settings.h"
 #include "gex/platform/video.h"
+#include "../src/platform/gamepad.h"
 
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <vector>
 
 struct GXObject;
 
@@ -99,11 +103,15 @@ bool capture(const char *dir, const char *name, gex::FrameView frame) {
     return std::fclose(file) == 0 && wrote;
 }
 
+enum class PauseFade { None, Entry, Menu, Resume, Leave };
+
 struct MenuStep {
     unsigned char key;
     const char *snapshot{};
+    PauseFade fade{};
 };
 constexpr unsigned char left = 0x25, up = 0x26, right = 0x27, down = 0x28, cancel = 0x1b, confirm = '\r';
+constexpr unsigned char jump = 'X';
 constexpr MenuStep menu_steps[]{
     {down, "slots.ppm"},
     {right},
@@ -136,12 +144,38 @@ constexpr MenuStep menu_steps[]{
     {hub_password[7]},
     {confirm, "import.ppm"},
 };
+constexpr MenuStep pause_steps[]{
+    {down, "pause.ppm"},
+    {jump, nullptr, PauseFade::Menu},
+    {down, "options.ppm"},
+    {down},
+    {jump, nullptr, PauseFade::Menu},
+    {down},
+    {down},
+    {down},
+    {down},
+    {jump},
+    {cancel, nullptr, PauseFade::Menu},
+    {cancel, nullptr, PauseFade::Menu},
+    {down},
+    {jump, nullptr, PauseFade::Menu},
+    {jump, "exit-title.ppm", PauseFade::Menu}, // Default Cancel returns to the pause menu.
+    {down},
+    {confirm, nullptr, PauseFade::Menu},
+    {cancel, nullptr, PauseFade::Menu}, // Cancel Exit Game.
+    {down},
+    {cancel, nullptr, PauseFade::Resume}, // Escape resumes from the pause menu.
+};
+constexpr MenuStep title_steps[]{
+    {up}, {up}, {confirm, nullptr, PauseFade::Menu}, {right}, {confirm, nullptr, PauseFade::Leave}};
+constexpr MenuStep quit_steps[]{
+    {up}, {confirm, nullptr, PauseFade::Menu}, {right, "exit-game.ppm"}, {jump, nullptr, PauseFade::Leave}};
 
 class BootWindow final : public gex::VideoWindow {
   public:
-    BootWindow(void *handle, bool exercise_menu)
-        : handle(handle), exercise_menu(exercise_menu),
-          capture_dir(exercise_menu ? std::getenv("GEX_BOOT_CAPTURE_DIR") : nullptr) {}
+    BootWindow(void *handle, bool exercise_menu, bool exercise_pause)
+        : handle(handle), exercise_menu(exercise_menu), exercise_pause(exercise_pause),
+          capture_dir(exercise_menu || exercise_pause ? std::getenv("GEX_BOOT_CAPTURE_DIR") : nullptr) {}
     static constexpr int title_level = 63;
     static constexpr int hub_level = 55;
     static constexpr unsigned frame_limit = 600;
@@ -164,8 +198,93 @@ class BootWindow final : public gex::VideoWindow {
             ++title_frames;
         if (exercise_menu && gCurrentLevelIndex == title_level)
             inspect_menu(frame);
+        if (exercise_pause && !gex_pause_menu_active() && gGraphicsRedrawRequested == 1) {
+            pause_background.resize(frame.width * height);
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < frame.width; ++x)
+                    pause_background[y * frame.width + x] = frame.pixels[y * frame.pitch + x] & 0x7fffu;
+        }
+        if (exercise_pause && gex_pause_menu_active()) {
+            constexpr int heading_top = 14, heading_bottom = 54;
+            const bool intermediate = pause_tick == last_presented_pause_tick;
+            last_presented_pause_tick = pause_tick;
+            if (intermediate) {
+                captured_ok &= gex_settings_framerate_60() != 0;
+                if (pause_run == 1 && pause_step <= 1)
+                    pause_root_interpolated = true;
+                if (pause_run == 1 && pause_step == 3)
+                    pause_options_interpolated = true;
+                if (pause_run == 1 && pause_step == 14)
+                    pause_confirm_interpolated = true;
+            }
+            if (pause_run == 1 && pause_fade == PauseFade::Entry && !intermediate && ++entry_frames == 4) {
+                for (int y = heading_top; y < heading_bottom; ++y)
+                    for (int x = 0; x < frame.width; ++x)
+                        mid_fade_heading.push_back(frame.pixels[y * frame.pitch + x] & 0x7fffu);
+            }
+            pause_frozen &= gGameFrameCounter == pause_game_frame;
+            const bool same_size = pause_background.size() == static_cast<std::size_t>(frame.width * height);
+            captured_ok &= same_size;
+            const auto heading_size = static_cast<std::size_t>((heading_bottom - heading_top) * frame.width);
+            if (same_size) {
+                bool dim = true, original = true, black = true;
+                for (int y = height - 12; y < height; ++y)
+                    for (int x = 0; x < frame.width; ++x) {
+                        const auto pixel = frame.pixels[y * frame.pitch + x] & 0x7fffu;
+                        const auto source = pause_background[y * frame.width + x];
+                        dim &= pixel == ((source & 0x7bdeu) >> 1);
+                        original &= pixel == source;
+                        black &= pixel == 0;
+                    }
+                if (pause_fade == PauseFade::None)
+                    captured_ok &= dim;
+                if (pause_run == 1 && pause_step <= 1 && !heading_wobbled && dim &&
+                    settled_heading.size() == heading_size) {
+                    for (int y = heading_top; y < heading_bottom; ++y)
+                        for (int x = 0; x < frame.width; ++x)
+                            heading_wobbled |= (frame.pixels[y * frame.pitch + x] & 0x7fffu) !=
+                                               settled_heading[(y - heading_top) * frame.width + x];
+                }
+                if (black)
+                    for (int y = 0; y < height - 12 && black; ++y)
+                        for (int x = 0; x < frame.width; ++x)
+                            black &= (frame.pixels[y * frame.pitch + x] & 0x7fffu) == 0;
+                fade_black |= black;
+                fade_intermediate |= !black && !dim && !original;
+                fade_last_dim = dim;
+                fade_last_original = original;
+                fade_last_black = black;
+            }
+            if (pause_snapshot) {
+                if (same_size && std::strcmp(pause_snapshot, "pause.ppm") == 0) {
+                    int heading_pixels = 0;
+                    const bool same_heading_size = mid_fade_heading.size() == heading_size;
+                    captured_ok &= same_heading_size;
+                    for (int y = heading_top; y < heading_bottom; ++y)
+                        for (int x = 0; x < frame.width; ++x) {
+                            const auto menu = frame.pixels[y * frame.pitch + x] & 0x7fffu;
+                            const auto gameplay = pause_background[y * frame.width + x];
+                            heading_pixels += menu != ((gameplay & 0x7bdeu) >> 1);
+                            settled_heading.push_back(menu);
+                            if (same_heading_size) {
+                                // The animated heading moves between captures, but its outlines must still blend.
+                                const auto midpoint = mid_fade_heading[(y - heading_top) * frame.width + x];
+                                for (unsigned shift : {0u, 5u, 10u})
+                                    captured_ok &= ((midpoint >> shift) & 31u) >= (((gameplay >> shift) & 31u) / 2);
+                            }
+                        }
+                    captured_ok &= heading_pixels > 100;
+                }
+                captured_ok &= capture(capture_dir, pause_snapshot, frame);
+                pause_snapshot = nullptr;
+            }
+        } else if (exercise_pause && pause_run == 2 && gCurrentLevelIndex == title_level && gBlockAnims) {
+            ++returned_title_frames;
+        }
         if (gCurrentLevelIndex == hub_level && gPlayerObject) {
             ++hub_frames;
+            if (pause_run == 1 && !gex_pause_menu_active())
+                ++resume_frames;
             for (int y = 0; y < height && !painted_hub; ++y)
                 for (int x = 0; x < frame.width; ++x)
                     if (frame.pixels[y * frame.pitch + x] & 0x7fff) {
@@ -177,7 +296,7 @@ class BootWindow final : public gex::VideoWindow {
     }
 
     bool pump() override {
-        return frames < frame_limit && hub_frames < hub_frame_limit;
+        return exercise_pause ? frames < 3000 : frames < frame_limit && hub_frames < hub_frame_limit;
     }
     void *native_handle() const override {
         return handle;
@@ -185,6 +304,70 @@ class BootWindow final : public gex::VideoWindow {
 
     gex::InputFrame read_actions(bool sample_primary) override {
         gex::InputFrame frame{};
+        if (exercise_pause && gex_pause_menu_active()) {
+            ++pause_tick;
+            if (pause_tick + 15 >= next_pause_input)
+                keyboard().key(jump, false);
+            frame = keyboard().read_actions(sample_primary);
+            const auto feed = [&](const auto &steps) {
+                if (pause_step < sizeof(steps) / sizeof(*steps) && pause_tick >= next_pause_input) {
+                    if (steps[pause_step].snapshot && !pause_snapshot && !snapshot_requested) {
+                        pause_snapshot = steps[pause_step].snapshot;
+                        snapshot_requested = true;
+                        return;
+                    }
+                    snapshot_requested = false;
+                    const auto &step = steps[pause_step++];
+                    expect_pause_fade(step.fade);
+                    frame.character = step.key;
+                    if (frame.character == cancel) {
+                        keyboard().key(cancel, true);
+                        keyboard().key(cancel, false);
+                        frame = keyboard().read_actions(sample_primary);
+                    } else if (frame.character == jump) {
+                        keyboard().key(jump, true);
+                        keyboard().character(jump);
+                        frame = keyboard().read_actions(sample_primary);
+                    }
+                    next_pause_input = pause_tick + 30;
+                }
+            };
+            if (pause_run == 1)
+                feed(pause_steps);
+            else if (pause_run == 2)
+                feed(title_steps);
+            else
+                feed(quit_steps);
+            if (pause_run == 1 && !pause_step) {
+                keyboard().character(cancel); // A held Escape must not close the menu by repeating.
+                const auto repeat = keyboard().read_actions(sample_primary);
+                captured_ok &= !repeat.character;
+                if (pause_snapshot)
+                    keyboard().key(cancel, false);
+            }
+            return frame;
+        }
+        if (exercise_pause && gCurrentLevelIndex == hub_level &&
+            ((!pause_run && hub_frames >= 16) || (pause_run == 1 && resume_frames >= 8) ||
+             (pause_run == 2 && returned_title_frames >= 50 && hub_frames >= first_hub_end + 16 &&
+              gPaletteFadeInitialGreen >= 0x80))) {
+            if (!pause_run) {
+                keyboard().key(cancel, true);
+                frame = keyboard().read_actions(sample_primary);
+            } else {
+                gex::apply_pause_input(frame);
+            }
+            if (gGraphicsRedrawRequested) {
+                expect_pause_fade(PauseFade::Entry);
+                ++pause_run;
+                pause_step = 0;
+                next_pause_input = pause_tick + 12;
+                pause_game_frame = gGameFrameCounter;
+                if (pause_run == 2)
+                    first_hub_end = hub_frames;
+            }
+            return frame;
+        }
         if (menu_seen && gCurrentLevelIndex == title_level) {
             if (step < sizeof(menu_steps) / sizeof(*menu_steps) && frames >= next_input) {
                 frame.character = menu_steps[step++].key;
@@ -194,7 +377,8 @@ class BootWindow final : public gex::VideoWindow {
             }
             return frame;
         }
-        if (sample_primary && gCurrentLevelIndex == title_level && title_frames >= 50 && frames % 4 < 2)
+        if (sample_primary && gCurrentLevelIndex == title_level && title_frames >= 50 && frames % 4 < 2 &&
+            (!exercise_pause || !pause_run || returned_title_frames >= 50))
             frame.primary = gex::action(gex::Action::Jump);
         return frame;
     }
@@ -205,6 +389,49 @@ class BootWindow final : public gex::VideoWindow {
     int last_width = 0;
     bool painted_hub = false;
     bool worker_started = false, voice_seen = false, music_seen = false;
+    unsigned pause_run = 0, pause_step = 0, returned_title_frames = 0;
+    bool pause_ok() const {
+        const bool cadence_ok = !gex_settings_framerate_60() ||
+                                (pause_root_interpolated && pause_options_interpolated && pause_confirm_interpolated);
+        return pause_run == 3 && pause_step == sizeof(quit_steps) / sizeof(*quit_steps) &&
+               returned_title_frames >= 50 && pause_frozen && captured_ok && heading_wobbled && cadence_ok &&
+               pause_fade_ok() && !gex_pause_menu_active() && gex_settings_reload() == 1 &&
+               !gex_settings_get()->pause_on_controller_disconnect;
+    }
+
+    bool pause_fade_ok() const {
+        switch (pause_fade) {
+        case PauseFade::None:
+            return true;
+        case PauseFade::Entry:
+            return fade_intermediate && !fade_black && fade_last_dim;
+        case PauseFade::Menu:
+            return fade_intermediate && fade_black && fade_last_dim;
+        case PauseFade::Resume:
+            return fade_intermediate && !fade_black && fade_last_original;
+        case PauseFade::Leave:
+            return fade_intermediate && fade_black && fade_last_black;
+        }
+        return false;
+    }
+
+    void expect_pause_fade(PauseFade fade) {
+        if (!pause_fade_ok()) {
+            std::fprintf(stderr, "Missing pause fade: session %u, step %u, fade %d\n", pause_run, pause_step,
+                         static_cast<int>(pause_fade));
+            captured_ok = false;
+        }
+        pause_fade = fade;
+        fade_intermediate = fade_black = false;
+    }
+
+    PauseFade pause_fade = PauseFade::None;
+    bool fade_intermediate{}, fade_black{}, fade_last_dim{}, fade_last_original{}, fade_last_black{};
+    unsigned entry_frames = 0;
+    std::vector<std::uint16_t> mid_fade_heading, settled_heading;
+    bool heading_wobbled = false;
+    unsigned pause_tick = 0, last_presented_pause_tick = 0, next_pause_input = 0;
+    bool pause_root_interpolated = false, pause_options_interpolated = false, pause_confirm_interpolated = false;
 
     bool menu_ok() const {
         GexSaveSlotSummary source{}, destination{};
@@ -257,6 +484,13 @@ class BootWindow final : public gex::VideoWindow {
 
     void *handle;
     bool exercise_menu;
+    bool exercise_pause;
+    bool pause_frozen = true, snapshot_requested = false;
+    unsigned first_hub_end = 0;
+    unsigned resume_frames = 0;
+    int pause_game_frame = 0;
+    const char *pause_snapshot = nullptr;
+    std::vector<std::uint16_t> pause_background;
     const char *capture_dir;
     unsigned next_input = 0;
     unsigned last_static = 0;
@@ -267,9 +501,10 @@ class BootWindow final : public gex::VideoWindow {
 
 int main(int argc, char **argv) {
     const bool save_menu = argc == 3 && std::strcmp(argv[2], "--save-menu") == 0;
-    const bool exe_mode = argc == 2 || save_menu || (argc == 3 && std::strcmp(argv[2], "--silent") == 0);
+    const bool pause_menu = argc == 3 && std::strcmp(argv[2], "--pause-menu") == 0;
+    const bool exe_mode = argc == 2 || save_menu || pause_menu || (argc == 3 && std::strcmp(argv[2], "--silent") == 0);
     if (!exe_mode) {
-        std::fputs("usage: gex_boot_test GEX.exe [--silent|--save-menu]\n", stderr);
+        std::fputs("usage: gex_boot_test GEX.exe [--silent|--save-menu|--pause-menu]\n", stderr);
         return 2;
     }
     const char *silent_env = std::getenv("GEX_BOOT_SILENT");
@@ -303,12 +538,18 @@ int main(int argc, char **argv) {
 #endif
     const int configured_width = gex_renderer_configured_width(0, 0);
     gex_renderer_set_viewport_width(configured_width);
-    BootWindow window(handle, save_menu);
+    BootWindow window(handle, save_menu, pause_menu);
     gex::bind_video_window(&window);
     gex::set_sound_worker_enabled(!silent);
     const int result = GameMain(1);
     gex::bind_video_window(nullptr);
     SND_Destroy();
+    if (pause_menu && !window.pause_ok()) {
+        std::fprintf(stderr, "Pause menu: session %u, step %u, returned title frames %u, frames %u, hub frames %u\n",
+                     window.pause_run, window.pause_step, window.returned_title_frames, window.frames,
+                     window.hub_frames);
+        return 1;
+    }
     if (save_menu && !window.menu_ok()) {
         std::fprintf(stderr,
                      "Save-menu fixture: menu seen %d, animated static %d, input step %u, active slot %d, bonus mask "

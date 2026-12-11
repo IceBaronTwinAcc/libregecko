@@ -310,27 +310,36 @@ void build_padded_source(const std::uint32_t *src, int w, int h, std::vector<std
 // AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 // WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 // CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-inline void scale2x_block(const std::uint32_t *center, int pitch, std::uint32_t *top, std::uint32_t *bottom) {
-    const auto b = center[-pitch], d = center[-1], e = center[0], f = center[1], h = center[pitch];
+inline void scale2x_block(const std::uint32_t *edges, const std::uint32_t *colors, int pitch, std::uint32_t *top,
+                          std::uint32_t *bottom) {
+    const auto b = edges[-pitch], d = edges[-1], f = edges[1], h = edges[pitch];
     const bool corner = b != h && d != f;
-    top[0] = corner && d == b ? d : e;
-    top[1] = corner && f == b ? f : e;
-    bottom[0] = corner && d == h ? d : e;
-    bottom[1] = corner && f == h ? f : e;
+    top[0] = colors[corner && d == b ? -1 : 0];
+    top[1] = colors[corner && f == b ? 1 : 0];
+    bottom[0] = colors[corner && d == h ? -1 : 0];
+    bottom[1] = colors[corner && f == h ? 1 : 0];
 }
 
-void upscale_scale2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst) {
+void upscale_scale2x(const std::uint32_t *src, const std::uint32_t *edges, int w, int h, std::uint32_t *dst) {
     constexpr int border = 1;
     static thread_local std::vector<std::uint32_t> padded;
-    build_padded_source<border>(src, w, h, padded);
+    static thread_local std::vector<std::uint32_t> padded_colors;
+    build_padded_source<border>(edges ? edges : src, w, h, padded);
+    const auto *color_base = padded.data();
+    if (edges && edges != src) {
+        build_padded_source<border>(src, w, h, padded_colors);
+        color_base = padded_colors.data();
+    }
     const int pitch = w + 2 * border;
     const int dst_pitch = 2 * w;
     for (int y = 0; y < h; ++y) {
-        const auto *center = padded.data() + (y + border) * pitch + border;
+        const int offset = (y + border) * pitch + border;
+        const auto *center = padded.data() + offset;
+        const auto *colors = color_base + offset;
         auto *top = dst + 2 * y * dst_pitch;
         auto *bottom = top + dst_pitch;
         for (int x = 0; x < w; ++x)
-            scale2x_block(center + x, pitch, top + 2 * x, bottom + 2 * x);
+            scale2x_block(center + x, colors + x, pitch, top + 2 * x, bottom + 2 * x);
     }
 }
 
@@ -734,7 +743,8 @@ void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst, bo
     filter_rows(w, h, parallel, [=](int first, int last) { deband_vertical(mid, w, h, dst, first, last); });
 }
 
-bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src_h, std::uint32_t *dst, bool parallel) {
+bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src_h, std::uint32_t *dst, bool parallel,
+                const std::uint32_t *scale2x_edges) {
     if (!src || !dst || src_w <= 0 || src_h <= 0)
         return false;
     switch (upscale_filter) {
@@ -742,7 +752,7 @@ bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src
         upscale_xbrz_2x(src, src_w, src_h, dst, parallel);
         return true;
     case GEX_UPSCALE_SCALE2X:
-        upscale_scale2x(src, src_w, src_h, dst);
+        upscale_scale2x(src, scale2x_edges, src_w, src_h, dst);
         return true;
     case GEX_UPSCALE_NONE:
     default:

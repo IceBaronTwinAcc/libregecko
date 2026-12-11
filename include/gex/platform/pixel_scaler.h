@@ -30,8 +30,9 @@ void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst, bo
 
 // Applies the selected 2x CPU upscaling filter (xBRZ or Scale2x)
 // to an ARGB8888 (0xFFRRGGBB) source image of size (src_w, src_h), writing (src_w * 2) x (src_h * 2) pixels to dst.
+// When provided, Scale2x compares pixels from the same-sized scale2x_edges image but takes output colors from src.
 // Returns true if upscaling was performed, false if upscale_filter is GEX_UPSCALE_NONE or invalid.
 bool upscale_2x(int upscale_filter, const std::uint32_t *src, int src_w, int src_h, std::uint32_t *dst,
-                bool parallel = true);
+                bool parallel = true, const std::uint32_t *scale2x_edges = nullptr);
 
 } // namespace gex

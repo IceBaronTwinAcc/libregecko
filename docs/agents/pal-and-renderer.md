@@ -24,7 +24,7 @@ Read this when editing `include/gex/platform/` or shared files in `src/platform/
 - Any PAL change to `video.h` or `renderer.h` must compile under BOTH `SOFTWARE` and `CUSTOM`.
 
 ### 2. Pixel Scaler & Debanding Pipeline (`src/platform/pixel_scaler.cpp`)
-- Debanding (`bilateral-2p`) runs **before** 2× pixel-art upscaling on the native-resolution RGB framebuffer, never after upscaling.
+- Debanding (`bilateral-2p`) runs **before** 2× pixel-art upscaling on the native-resolution RGB framebuffer, never after upscaling. Scale2x tests color equality on the original pixels and takes output colors from the debanded pixels.
 - Debanding and xBRZ can split a frame's rows between the caller and one persistent worker when multiple CPUs are available. Both stripes finish before the caller can upload the frame. On threaded WebAssembly, keep SDL on the browser thread and yield via Asyncify while waiting for the filter worker. Single-core devices, small frames, Dreamcast, and the WebAssembly fallback use the serial path; Scale2x stays serial.
 - When changing image options, trace `src/game/ui/options_menu.cpp` through `src/game/core/settings.cpp` to the affected `VideoWindow` implementations. Do not assume a filter is used by every backend or by FMV presentation.
 - Any new filter or shader algorithm must be license-compatible with `GPL-2.0-or-later`; report its attribution details to the user and do not edit `README.md` unless explicitly requested (see [licensing-and-branding.md](licensing-and-branding.md)).

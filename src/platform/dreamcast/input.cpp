@@ -65,8 +65,8 @@ void poll_keyboard(gex::Keyboard &keyboard) {
             ch = '\r';
             break;
         case KBD_KEY_ESCAPE:
-            ch = 0x1b;
-            break;
+            keyboard.key(0x1b, true);
+            return;
         case KBD_KEY_BACKSPACE:
             ch = '\b';
             break;
@@ -77,6 +77,7 @@ void poll_keyboard(gex::Keyboard &keyboard) {
         if (ch)
             keyboard.character(ch);
     });
+    keyboard.key(0x1b, state->key_states[KBD_KEY_ESCAPE].is_down);
     for (unsigned key = KBD_KEY_RIGHT; key <= KBD_KEY_UP; ++key)
         keyboard.key(arrow_key(static_cast<kbd_key_t>(key)), state->key_states[key].is_down);
     for (unsigned key = KBD_KEY_A; key <= KBD_KEY_Z; ++key) {

@@ -7,6 +7,7 @@
 #include "gex/game/gob.h"
 #include "gex/game/level_entry.h"
 #include "gex/game/object.h"
+#include "gex/game/pause_menu.h"
 
 #include "gex/engine/audio_api.h"
 #include "gex/engine/globals.h"
@@ -289,6 +290,7 @@ void MainMenuControllerDraw(GXObject *gob) {
                 GFX_Fade(8, 0, 255, 0, 255, 0, 255);
                 return;
             }
+            gex::menu::cache_pause_font(*font);
             const int chosenSlot = gex_save_menu_run(font);
             if (chosenSlot == GEX_SAVE_MENU_CANCEL) {
                 GFX_Fade(8, 0, 255, 0, 255, 0, 255);

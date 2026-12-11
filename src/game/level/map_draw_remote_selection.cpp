@@ -7,6 +7,7 @@
 #include "gex/game/level_api.h"
 #include "gex/game/object_api.h"
 #include "gex/game/save.h"
+#include "gex/engine/render_api.h"
 #include <cstdio>
 extern "C" {
 extern int p0;
@@ -42,7 +43,6 @@ void GOB_DisplayCelToQuad(GXObject *gob, int cel, unsigned int x0, unsigned int 
 int map_advance_to_available_tv(int id, int step);
 void password_encode_game_progress(char *buf);
 int TXT_PixelLength(char *text);
-void tiles_queue_draw_mode_and_sprite(void *directionIndex, int x, int y, int w, int h, int b, int color);
 void TXT_DrawPrintFP(int x, int y, const char *text, ...);
 }
 
@@ -83,8 +83,15 @@ extern "C" void map_draw_remote_selection(GXObject *gob) {
             gob->gob_currentFrameIndex = 0;
             dx = gLevelMapRemoteSelectionOffsets[directionIndex].dx;
             dy = gLevelMapRemoteSelectionOffsets[directionIndex].dy;
-            GOB_DisplayCelToQuad(gob, 0, x + dx, 0x360000 + dy, x - dx, 0x360000 - dy, tx - dx, ty - dy, tx + dx,
-                                 ty + dy);
+            // The quad takes screen coordinates; the remote and spark sprites take world coordinates.
+            const int screen_offset_x = gRenderCameraOffsetX * 0x10000 - gLevelM1PlayLevelStateFlag;
+            const int screen_offset_y = -gLevelM1PlayLevelStateFlagSlot3;
+            const int source_x = x + screen_offset_x;
+            const int source_y = 0x360000 + screen_offset_y;
+            const int target_x = tx + screen_offset_x;
+            const int target_y = ty + screen_offset_y;
+            GOB_DisplayCelToQuad(gob, 0, source_x + dx, source_y + dy, source_x - dx, source_y - dy, target_x - dx,
+                                 target_y - dy, target_x + dx, target_y + dy);
             gob->gob_xpos = tx;
             gob->gob_currentFrameGroup = 0x1e;
             gob->gob_currentFrameIndex = 0;

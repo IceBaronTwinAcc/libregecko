@@ -76,7 +76,7 @@ class UwpVideoWindow final : public gex::VideoWindow {
         }
         if (do_upscale) {
             upscaled_pixels_.resize(static_cast<std::size_t>(upload_w) * static_cast<std::size_t>(upload_h));
-            gex::upscale_2x(upscale_filter_, upload_src, log_w, log_h, upscaled_pixels_.data());
+            gex::upscale_2x(upscale_filter_, upload_src, log_w, log_h, upscaled_pixels_.data(), true, pixels_.data());
             upload_src = upscaled_pixels_.data();
         }
 
@@ -134,7 +134,8 @@ class UwpVideoWindow final : public gex::VideoWindow {
             }
             if (do_upscale) {
                 upscaled_pixels_.resize(static_cast<std::size_t>(upload_w) * static_cast<std::size_t>(upload_h));
-                gex::upscale_2x(upscale_filter_, upload_src, frame.width, frame.height, upscaled_pixels_.data());
+                gex::upscale_2x(upscale_filter_, upload_src, frame.width, frame.height, upscaled_pixels_.data(), true,
+                                pixels_.data());
                 upload_src = upscaled_pixels_.data();
             }
             const std::size_t row_bytes = static_cast<std::size_t>(upload_w) * sizeof(std::uint32_t);

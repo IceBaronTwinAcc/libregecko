@@ -1,4 +1,5 @@
 #include "gex/platform/video.h"
+#include "gamepad.h"
 
 struct GexKeyBinding {
     char saved[16], name[16];
@@ -27,6 +28,12 @@ gex::InputFrame gex::Keyboard::read_actions(bool sample_primary) {
     if (!frame.focused)
         return frame;
     frame.character = take_character();
+    if (frame.character == 0x1b)
+        frame.character = 0;
+    if (async_state(0x1b) & 1) {
+        frame.character = 0;
+        apply_pause_input(frame);
+    }
     if (!frame.character) {
         if (async_state(0x25) & 1)
             frame.direction = MenuDirection::Left;

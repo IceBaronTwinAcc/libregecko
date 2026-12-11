@@ -16,6 +16,7 @@ extern "C" short gMenuPauseControlKeys[];
 #include <arch/timer.h>
 #include <dc/pvr.h>
 #include <dc/sq.h>
+#include <dc/video.h>
 #include <kos/dbgio.h>
 
 #include <algorithm>
@@ -302,6 +303,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
     }
 
     ~DreamcastPvrRenderer() override {
+        release_pause_backdrop();
         reset_vram();
         if (loading_card_vram_) {
             pvr_mem_free(loading_card_vram_);
@@ -319,6 +321,35 @@ class DreamcastPvrRenderer final : public RendererBackend {
 
     bool uses_direct_submission() const override {
         return true;
+    }
+
+    void capture_pause_backdrop() override {
+        pause_backdrop_vram_ = pvr_mem_malloc(512u * 256u * sizeof(std::uint16_t));
+        if (!pause_backdrop_vram_) {
+            std::fputs("Unable to allocate Dreamcast pause backdrop\n", stderr);
+            return;
+        }
+        wait_for_pvr_idle();
+        vid_waitvbl();
+        // Read scanout through the linear framebuffer aperture.
+        const auto *src = static_cast<volatile const std::uint32_t *>(vram_l);
+        auto *dst = static_cast<volatile std::uint32_t *>(pause_backdrop_vram_);
+        for (int y = 0; y < kScreenHeight; ++y)
+            for (int x = 0; x < kScreenWidth / 2; ++x)
+                dst[y * 256 + x] = src[y * (kScreenWidth / 2) + x];
+    }
+
+    void restore_pause_backdrop(unsigned brightness, unsigned gameplay_alpha) override {
+        pause_backdrop_brightness_ = (brightness * 255 + 128) >> 8;
+        pause_gameplay_alpha_ = (gameplay_alpha * 255 + 128) >> 8;
+    }
+
+    void release_pause_backdrop() override {
+        if (pause_backdrop_vram_) {
+            wait_for_pvr_idle();
+            pvr_mem_free(pause_backdrop_vram_);
+            pause_backdrop_vram_ = nullptr;
+        }
     }
 
     void draw_rgb32_backdrop(const uint32_t *pixels, int width, int height, bool upload) override {
@@ -735,31 +766,44 @@ class DreamcastPvrRenderer final : public RendererBackend {
     }
 
   private:
-    void submit_rgb32_backdrop() {
-        if (!rgb565_overlay_vram_ || backdrop_w_ <= 0 || backdrop_h_ <= 0)
+    void submit_backdrop(bool foreground = false) {
+        const bool paused = pause_backdrop_vram_ != nullptr;
+        if (!paused && (!rgb565_overlay_vram_ || backdrop_w_ <= 0 || backdrop_h_ <= 0))
             return;
         pvr_poly_cxt_t cxt;
         pvr_poly_hdr_t hdr;
-        pvr_poly_cxt_txr(&cxt, PVR_LIST_OP_POLY, PVR_TXRFMT_YUV422 | PVR_TXRFMT_NONTWIDDLED, 512, 256,
-                         rgb565_overlay_vram_, PVR_FILTER_NONE);
+        const int format = paused ? PVR_TXRFMT_RGB565 : PVR_TXRFMT_YUV422;
+        pvr_poly_cxt_txr(&cxt, foreground ? PVR_LIST_TR_POLY : PVR_LIST_OP_POLY,
+                         format | PVR_TXRFMT_NONTWIDDLED, 512, 256,
+                         paused ? pause_backdrop_vram_ : rgb565_overlay_vram_, PVR_FILTER_NONE);
         cxt.gen.culling = PVR_CULLING_NONE;
         cxt.depth.comparison = PVR_DEPTHCMP_GEQUAL;
         cxt.txr.env = PVR_TXRENV_MODULATE;
+        if (foreground) {
+            cxt.gen.alpha = PVR_ALPHA_ENABLE;
+            cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+            cxt.txr.alpha = PVR_TXRALPHA_DISABLE;
+            cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
+            cxt.blend.src = PVR_BLEND_SRCALPHA;
+            cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
+        }
         pvr_poly_compile(&hdr, &cxt);
 
         const unsigned fr = gPaletteFadeInitialBlue >= 0x80 ? 255u : static_cast<unsigned>(gPaletteFadeInitialBlue) * 2u;
         const unsigned fg =
             gPaletteFadeInitialGreen >= 0x80 ? 255u : static_cast<unsigned>(gPaletteFadeInitialGreen) * 2u;
         const unsigned fb = gPaletteFadeInitialRed >= 0x80 ? 255u : static_cast<unsigned>(gPaletteFadeInitialRed) * 2u;
-        const std::uint32_t argb = 0xFF000000u | (fr << 16) | (fg << 8) | fb;
+        const std::uint32_t argb =
+            foreground ? (pause_gameplay_alpha_ << 24) | 0x00FFFFFFu
+                       : 0xFF000000u | (paused ? pause_backdrop_brightness_ * 0x010101u : (fr << 16) | (fg << 8) | fb);
 
         const float fb_w = static_cast<float>(viewport_.framebuffer_width > 320 ? viewport_.framebuffer_width : 320);
         const float sx = static_cast<float>(kScreenWidth) / fb_w;
-        const float x0 = (fb_w - 320.0f) * 0.5f * sx;
-        const float x1 = x0 + 320.0f * sx;
+        const float x0 = paused ? 0.0f : (fb_w - 320.0f) * 0.5f * sx;
+        const float x1 = paused ? static_cast<float>(kScreenWidth) : x0 + 320.0f * sx;
 
-        const float u_max = static_cast<float>(backdrop_w_) / 512.0f;
-        const float v_max = static_cast<float>(backdrop_h_) / 256.0f;
+        const float u_max = static_cast<float>(paused ? kScreenWidth : backdrop_w_) / 512.0f;
+        const float v_max = static_cast<float>(paused ? kScreenHeight : backdrop_h_) / 256.0f;
         pvr_dr_state_t dr;
         pvr_dr_init(&dr);
         auto *ph = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
@@ -774,7 +818,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
             v->flags = (i == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
             v->x = xs[i];
             v->y = ys[i];
-            v->z = 0.5f;
+            v->z = foreground ? 999.0f : 0.5f;
             v->u = us[i];
             v->v = vs[i];
             v->argb = argb;
@@ -1019,8 +1063,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
         // Always lay down an opaque black base quad at z=0.25 so punch-through screens (e.g. TV static)
         // never expose the hardware background plane when op_cmds_ is empty.
         submit_black_background_quad();
-        if (has_backdrop)
-            submit_rgb32_backdrop();
+        if (has_backdrop || pause_backdrop_vram_)
+            submit_backdrop();
         if (!op.empty())
             submit_untextured_list(op, hdr_op_untex_, sx, sy, y_off, full_step);
         // Letterbox/pillarbox clip bars when viewport is narrowed (e.g. level map / menus).
@@ -1037,7 +1081,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
             pvr_list_finish();
         }
 
-        if (!tr.empty() || has_pt_overbright || has_pt_bilinear_tr_ || draw_pause_overlay || hud_font_vram_) {
+        const bool crossfade = pause_backdrop_vram_ && pause_gameplay_alpha_;
+        if (!tr.empty() || has_pt_overbright || has_pt_bilinear_tr_ || draw_pause_overlay || crossfade || hud_font_vram_) {
             pvr_list_begin(PVR_LIST_TR_POLY);
             if (has_pt_overbright)
                 submit_overbright_pt_list(pt, sx, sy, y_off, full_step);
@@ -1047,6 +1092,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 submit_translucent_list(tr, sx, sy, y_off, full_step);
             if (draw_pause_overlay)
                 submit_pause_overlay();
+            if (crossfade)
+                submit_backdrop(true);
             if (hud_font_vram_)
                 submit_perf_hud();
             pvr_list_finish();
@@ -2694,6 +2741,9 @@ class DreamcastPvrRenderer final : public RendererBackend {
 
     pvr_ptr_t loading_card_vram_{nullptr};
     pvr_ptr_t pause_banner_vram_{nullptr};
+    pvr_ptr_t pause_backdrop_vram_{nullptr};
+    unsigned pause_backdrop_brightness_{128};
+    unsigned pause_gameplay_alpha_{0};
     bool loading_card_uploaded_{false};
     bool loading_card_active_{false};
     int loading_card_x_{0};

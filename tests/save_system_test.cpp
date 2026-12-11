@@ -301,6 +301,29 @@ int main() {
         assert(scaled[14] == light && scaled[15] == dark && scaled[20] == dark && scaled[21] == dark);
     }
 
+    {
+        constexpr int w = 12, h = 10;
+        std::vector<std::uint32_t> input(w * h, 0xff848484u), debanded(w * h), scaled(w * h * 4);
+        input[3 * w + 4] = input[4 * w + 3] = 0xff9c9c9cu;
+        input[4 * w + 2] = 0xff949494u;
+        gex::deband_frame(input.data(), w, h, debanded.data(), false);
+        const auto left = debanded[4 * w + 3];
+        const auto center = debanded[4 * w + 4];
+        assert(left != debanded[3 * w + 4] && left != input[4 * w + 3] && left != center);
+
+        constexpr int pitch = w * 2, corner = 8 * pitch + 8;
+        assert(gex::upscale_2x(GEX_UPSCALE_SCALE2X, debanded.data(), w, h, scaled.data(), false));
+        assert(scaled[corner] == center);
+        assert(gex::upscale_2x(GEX_UPSCALE_SCALE2X, debanded.data(), w, h, scaled.data(), false, input.data()));
+        assert(scaled[corner] == left && scaled[corner + 1] == center);
+        assert(scaled[corner + pitch] == center && scaled[corner + pitch + 1] == debanded[4 * w + 5]);
+
+        const std::uint32_t edge_shape[]{0xff848484u, 0xff9c9c9cu, 0xff949494u, 0xff9c9c9cu};
+        const std::uint32_t edge_colors[]{center, left, left, left};
+        assert(gex::upscale_2x(GEX_UPSCALE_SCALE2X, edge_colors, 2, 2, scaled.data(), false, edge_shape));
+        assert(scaled[0] == center);
+    }
+
     // Odd-height, nonuniform frames exercise the split and its neighboring rows,
     // including across successive calls with different dimensions.
     for (const int w : {320, 398, 320}) {
@@ -314,9 +337,8 @@ int main() {
 
         gex::deband_frame(input.data(), w, h, serial.data(), false);
         gex::deband_frame(input.data(), w, h, automatic.data());
-        if (serial != automatic ||
-            !gex::upscale_2x(GEX_UPSCALE_XBRZ, serial.data(), w, h, serial2x.data(), false) ||
-            !gex::upscale_2x(GEX_UPSCALE_XBRZ, automatic.data(), w, h, automatic2x.data()) ||
+        if (serial != automatic || !gex::upscale_2x(GEX_UPSCALE_XBRZ, serial.data(), w, h, serial2x.data(), false) ||
+            !gex::upscale_2x(GEX_UPSCALE_XBRZ, automatic.data(), w, h, automatic2x.data(), true, input.data()) ||
             serial2x != automatic2x) {
             std::fputs("CPU postprocessing differs between serial and automatic execution\n", stderr);
             return 1;

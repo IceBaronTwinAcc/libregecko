@@ -14,6 +14,9 @@
 #include "gex/game/object.h"
 #include "gex/game/string_resources.h"
 #include "gex/game/object_api.h"
+#include "gex/game/pause_menu.h"
+#include "gex/game/save.h"
+#include "gex/engine/audio_api.h"
 typedef void (*GobFunc)(GXObject *);
 
 extern "C" {
@@ -47,6 +50,7 @@ int UpdateTimer(void);
 void CEL_DrawCels(int);
 int CEL_PresentInterpolatedHalfStep(void);
 void pause_capture_backdrop(void);
+void input_restore_saved_bindings(void);
 void graphics_request_redraw(int);
 void input_pump_while_game_frozen(void);
 void graphics_terminate_draw_lists(void);
@@ -201,12 +205,33 @@ int M1_PlayLevel(gex::LevelState *currentLevel) {
     redrawRequested = UpdateTimer();
     redrawRequested |= gGraphicsRedrawRequested;
     CEL_DrawCels(redrawRequested);
-    if (gGraphicsRedrawRequested == 1) {
-        pause_capture_backdrop();
-        gGraphicsRedrawRequested++;
+    if (gGraphicsRedrawRequested == 1 && gMusicPlaybackPaused) {
+        graphics_request_redraw(redrawRequested);
+        const auto result = gex::menu::run_pause_menu();
+        if (result == gex::menu::PauseResult::Quit)
+            gGameMainLoopState = 2;
+        if (gGameMainLoopState)
+            return 0;
+        if (result == gex::menu::PauseResult::Title) {
+            gex_save_set_active_slot(-1);
+            if (gLevelM1EnterLevelStateFlag)
+                input_restore_saved_bindings();
+            gLevelSelectReturnRequested = 0;
+            gCurrentLevelIsBonus = 0;
+            gLevelCompletionState = 0;
+            gLevelStartDoorId = 0;
+            gCurrentLevelIndex = gTransitionLevelId = 63;
+            gLevelTransitionRequested = 3;
+            return 0;
+        }
+    } else {
+        if (gGraphicsRedrawRequested == 1) {
+            pause_capture_backdrop();
+            gGraphicsRedrawRequested++;
+        }
+        graphics_request_redraw(redrawRequested);
+        input_pump_while_game_frozen();
     }
-    graphics_request_redraw(redrawRequested);
-    input_pump_while_game_frozen();
     if (!gLevelDrawListsKeepAlive)
         graphics_terminate_draw_lists();
     if (!gGameWorldFreezeCount)

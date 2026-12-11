@@ -4,6 +4,8 @@
 #include "gex/platform/video.h"
 
 #include <cstring>
+#include <algorithm>
+#include <vector>
 
 #ifdef GEX_RENDERER_SOFTWARE
 bool gex_software_upload_vram(Rect16 rect, const void *pixels, VramPixelEncoding encoding);
@@ -75,7 +77,97 @@ int g_sw_backdrop_w = 0;
 int g_sw_backdrop_h = 0;
 bool g_sw_backdrop_active = false;
 bool g_last_present_ok = true;
+#ifdef GEX_RENDERER_SOFTWARE
+constexpr int kPauseHeight = 240;
+constexpr int kFramebufferPitch = 1024;
+std::vector<uint16_t> g_pause_pixels;
+int g_pause_width;
+unsigned g_pause_gameplay_alpha;
+
+void composite_pause_gameplay(int width) {
+    const unsigned alpha = g_pause_gameplay_alpha;
+    if (!alpha || g_pause_pixels.empty())
+        return;
+    const int overlap = std::min(width, g_pause_width);
+    const int left = (width - overlap) / 2;
+    const unsigned menu_alpha = 256 - alpha;
+    for (int y = 0; y < kPauseHeight; ++y) {
+        const auto *src = g_pause_pixels.data() + y * g_pause_width + (g_pause_width - overlap) / 2;
+        auto *dst = gFramebufferPtr + y * kFramebufferPitch;
+        for (int x = 0; x < width; ++x) {
+            const unsigned gameplay = x >= left && x < left + overlap ? src[x - left] : 0;
+            const unsigned menu = dst[x];
+            unsigned blended = 0;
+            for (unsigned shift : {0u, 5u, 10u}) {
+                const unsigned sum = ((gameplay >> shift) & 31u) * alpha + ((menu >> shift) & 31u) * menu_alpha;
+                blended |= (sum >> 8) << shift;
+            }
+            dst[x] = static_cast<uint16_t>(blended);
+        }
+    }
+}
+#endif
 } // namespace
+
+extern "C" void gex_renderer_capture_pause_backdrop(void) {
+    if (auto *renderer = gex::active_renderer()) {
+        renderer->capture_pause_backdrop();
+        return;
+    }
+#ifdef GEX_RENDERER_SOFTWARE
+    g_pause_width = std::max(gGraphicsFramebufferWidth, 320);
+    g_pause_pixels.resize(g_pause_width * kPauseHeight);
+    for (int y = 0; y < kPauseHeight; ++y)
+        std::copy_n(gFramebufferPtr + y * kFramebufferPitch, g_pause_width, g_pause_pixels.data() + y * g_pause_width);
+#endif
+}
+
+extern "C" void gex_renderer_restore_pause_backdrop(unsigned brightness, unsigned gameplay_alpha) {
+    if (auto *renderer = gex::active_renderer()) {
+        renderer->restore_pause_backdrop(brightness, gameplay_alpha);
+        return;
+    }
+#ifdef GEX_RENDERER_SOFTWARE
+    g_pause_gameplay_alpha = gameplay_alpha;
+    if (g_pause_pixels.empty())
+        return;
+    const int width = std::max(gGraphicsFramebufferWidth, 320);
+    const int overlap = std::min(width, g_pause_width);
+    for (int y = 0; y < kPauseHeight; ++y) {
+        auto *dst = gFramebufferPtr + y * kFramebufferPitch;
+        if (!brightness || width > overlap)
+            std::fill_n(dst, width, 0);
+        if (!brightness)
+            continue;
+        const auto *src = g_pause_pixels.data() + y * g_pause_width + (g_pause_width - overlap) / 2;
+        dst += (width - overlap) / 2;
+        if (brightness == 128) {
+            for (int x = 0; x < overlap; ++x)
+                dst[x] = (src[x] & 0x7bdeu) >> 1;
+        } else {
+            for (int x = 0; x < overlap; ++x) {
+                const unsigned pixel = src[x];
+                const unsigned r = ((pixel & 31u) * brightness) >> 8;
+                const unsigned g = (((pixel >> 5) & 31u) * brightness) >> 8;
+                const unsigned b = (((pixel >> 10) & 31u) * brightness) >> 8;
+                dst[x] = r | (g << 5) | (b << 10);
+            }
+        }
+    }
+#else
+    (void)brightness;
+    (void)gameplay_alpha;
+#endif
+}
+
+extern "C" void gex_renderer_release_pause_backdrop(void) {
+    if (auto *renderer = gex::active_renderer())
+        renderer->release_pause_backdrop();
+#ifdef GEX_RENDERER_SOFTWARE
+    g_pause_pixels.clear();
+    g_pause_gameplay_alpha = 0;
+#endif
+}
 
 extern "C" bool gex_renderer_last_present_ok(void) {
     return g_last_present_ok;
@@ -173,6 +265,7 @@ extern "C" int gex_renderer_present(void) {
                 std::memset(dst + right, 0, (width - right) * sizeof(*dst));
         }
     }
+    composite_pause_gameplay(static_cast<int>(width));
     return gex_present_frame_sized(gFramebufferPtr + 8 * 1024, static_cast<int>(width));
 #else
     return 0;
