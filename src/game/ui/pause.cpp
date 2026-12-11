@@ -79,6 +79,37 @@ void text(GXObject *glyphs, int x, int y, const char *label, bool selected = fal
 }
 } // namespace
 
+gex::menu::ExitChoice gex::menu::ExitConfirmation::update(Keys keys) {
+    if (keys.cancel || (keys.confirm && !exit_selected)) {
+        SND_PlaySoundNoPosition(0x44, 0xff);
+        return ExitChoice::Cancel;
+    }
+    if (keys.confirm)
+        return ExitChoice::Exit;
+
+    bool select_exit = exit_selected;
+    if (keys.left || keys.right)
+        select_exit = keys.right && !keys.left;
+    else if (keys.up || keys.down)
+        select_exit = !exit_selected;
+    if (select_exit != exit_selected) {
+        exit_selected = select_exit;
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    }
+    return ExitChoice::Pending;
+}
+
+void gex::menu::ExitConfirmation::draw(GXObject *font, const char *message) const {
+    if (message) {
+        text(font, 160, 92, message);
+    } else {
+        text(font, 160, 80, "Unsaved progress");
+        text(font, 160, 104, "will be lost.");
+    }
+    text(font, 100, 160, "Cancel", !exit_selected);
+    text(font, 220, 160, "Exit", exit_selected);
+}
+
 extern "C" int gex_pause_menu_active() {
     return active;
 }
@@ -163,7 +194,7 @@ PauseResult gex::menu::run_pause_menu() {
     unsigned heading_phase_units = 0;
     unsigned pace_phase = 0;
     int row = 0;
-    bool exit_selected = false;
+    ExitConfirmation confirmation;
     auto result = PauseResult::Resume;
     auto *glyphs = font ? &font->object : nullptr;
 
@@ -198,10 +229,7 @@ PauseResult gex::menu::run_pause_menu() {
             render_pause_options(glyphs);
         } else if (menu_mix != 0 && gPaletteFadeInitialGreen != 0) {
             if (page == Page::Confirm) {
-                text(glyphs, 160, 80, "Unsaved progress");
-                text(glyphs, 160, 104, "will be lost.");
-                text(glyphs, 100, 160, "Cancel", !exit_selected);
-                text(glyphs, 220, 160, "Exit", exit_selected);
+                confirmation.draw(glyphs);
             } else {
                 const unsigned units = (heading_phase_units + heading_offset) % heading_period;
                 const TextWave heading_wave{units * 0x10000u / 213, 2 * pause_item_scale};
@@ -249,22 +277,16 @@ PauseResult gex::menu::run_pause_menu() {
                 page = next_page = Page::Root;
         } else if (menu_mix == fade_ticks && page == next_page && !gObjectPalWaitFadeStateFlag) {
             if (page == Page::Confirm) {
-                if (keys.cancel || (keys.confirm && !exit_selected)) {
-                    SND_PlaySoundNoPosition(0x44, 0xff);
+                switch (confirmation.update(keys)) {
+                case ExitChoice::Cancel:
                     transition_to(Page::Root);
-                } else if (keys.confirm) {
+                    break;
+                case ExitChoice::Exit:
                     result = row == 2 ? PauseResult::Title : PauseResult::Quit;
                     transition_to(Page::Leave);
-                } else {
-                    bool select_exit = exit_selected;
-                    if (keys.left || keys.right)
-                        select_exit = keys.right && !keys.left;
-                    else if (keys.up || keys.down)
-                        select_exit = !exit_selected;
-                    if (select_exit != exit_selected) {
-                        exit_selected = select_exit;
-                        SND_PlaySoundNoPosition(0x45, 0xff);
-                    }
+                    break;
+                case ExitChoice::Pending:
+                    break;
                 }
             } else if (keys.cancel || (keys.confirm && row == 0)) {
                 transition_to(Page::Resume);
@@ -273,7 +295,7 @@ PauseResult gex::menu::run_pause_menu() {
                 SND_PlaySoundNoPosition(0x45, 0xff);
             } else if (keys.confirm) {
                 SND_PlaySoundNoPosition(0x44, 0xff);
-                exit_selected = false;
+                confirmation = {};
                 transition_to(row == 1 ? Page::Options : Page::Confirm);
             }
         }

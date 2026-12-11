@@ -144,10 +144,17 @@ constexpr MenuStep menu_steps[]{
     {hub_password[7]},
     {confirm, "import.ppm"},
 };
+constexpr unsigned first_video_scroll = 6; // Third Down keeps the still-visible selection near the center.
+constexpr unsigned first_exit_prompt = 19;
 constexpr MenuStep pause_steps[]{
     {down, "pause.ppm"},
     {jump, nullptr, PauseFade::Menu},
-    {down, "options.ppm"},
+    {jump, "options.ppm", PauseFade::Menu},
+    {down},
+    {down},
+    {down, "video-before-scroll.ppm"},
+    {cancel, nullptr, PauseFade::Menu},
+    {down},
     {down},
     {jump, nullptr, PauseFade::Menu},
     {down},
@@ -170,12 +177,25 @@ constexpr MenuStep title_steps[]{
     {up}, {up}, {confirm, nullptr, PauseFade::Menu}, {right}, {confirm, nullptr, PauseFade::Leave}};
 constexpr MenuStep quit_steps[]{
     {up}, {confirm, nullptr, PauseFade::Menu}, {right, "exit-game.ppm"}, {jump, nullptr, PauseFade::Leave}};
+constexpr MenuStep title_exit_steps[]{
+    {up},
+    {confirm},
+    {confirm, "title-exit-default.ppm"}, // Default Cancel must return to the title menu.
+    {confirm, "title-exit-cancelled.ppm"},
+    {right},
+    {cancel, "title-exit-selected.ppm"}, // Back cancels even with Exit selected.
+    {confirm},
+    {right},
+    {confirm},
+};
 
 class BootWindow final : public gex::VideoWindow {
   public:
-    BootWindow(void *handle, bool exercise_menu, bool exercise_pause)
+    BootWindow(void *handle, bool exercise_menu, bool exercise_pause, bool exercise_title_exit)
         : handle(handle), exercise_menu(exercise_menu), exercise_pause(exercise_pause),
-          capture_dir(exercise_menu || exercise_pause ? std::getenv("GEX_BOOT_CAPTURE_DIR") : nullptr) {}
+          exercise_title_exit(exercise_title_exit),
+          capture_dir(exercise_menu || exercise_pause || exercise_title_exit ? std::getenv("GEX_BOOT_CAPTURE_DIR")
+                                                                             : nullptr) {}
     static constexpr int title_level = 63;
     static constexpr int hub_level = 55;
     static constexpr unsigned frame_limit = 600;
@@ -198,6 +218,9 @@ class BootWindow final : public gex::VideoWindow {
             ++title_frames;
         if (exercise_menu && gCurrentLevelIndex == title_level)
             inspect_menu(frame);
+        if (exercise_title_exit && gCurrentLevelIndex == title_level && title_exit_step < std::size(title_exit_steps) &&
+            frames + 1 == next_input && title_exit_steps[title_exit_step].snapshot)
+            captured_ok &= capture(capture_dir, title_exit_steps[title_exit_step].snapshot, frame);
         if (exercise_pause && !gex_pause_menu_active() && gGraphicsRedrawRequested == 1) {
             pause_background.resize(frame.width * height);
             for (int y = 0; y < height; ++y)
@@ -214,8 +237,17 @@ class BootWindow final : public gex::VideoWindow {
                     pause_root_interpolated = true;
                 if (pause_run == 1 && pause_step == 3)
                     pause_options_interpolated = true;
-                if (pause_run == 1 && pause_step == 14)
+                if (pause_run == 1 && pause_step == first_exit_prompt)
                     pause_confirm_interpolated = true;
+            }
+            if (pause_run == 1 && pause_step == first_video_scroll && scroll_frames < 6) {
+                constexpr const char *names[]{"video-scroll-1.ppm", "video-scroll-2.ppm", "video-scroll-3.ppm",
+                                              "video-scroll-4.ppm", "video-scroll-5.ppm", "video-scroll-6.ppm"};
+                const int label_height = top_video_label_height(frame);
+                if (scroll_frames < 2 && label_height >= 2 && label_height < full_video_label_height)
+                    ++compressed_video_frames;
+                flattened_video_label |= label_height > 0 && label_height * 3 < full_video_label_height;
+                captured_ok &= capture(capture_dir, names[scroll_frames++], frame);
             }
             if (pause_run == 1 && pause_fade == PauseFade::Entry && !intermediate && ++entry_frames == 4) {
                 for (int y = heading_top; y < heading_bottom; ++y)
@@ -256,6 +288,8 @@ class BootWindow final : public gex::VideoWindow {
                 fade_last_black = black;
             }
             if (pause_snapshot) {
+                if (std::strcmp(pause_snapshot, "video-before-scroll.ppm") == 0)
+                    full_video_label_height = top_video_label_height(frame);
                 if (same_size && std::strcmp(pause_snapshot, "pause.ppm") == 0) {
                     int heading_pixels = 0;
                     const bool same_heading_size = mid_fade_heading.size() == heading_size;
@@ -304,6 +338,18 @@ class BootWindow final : public gex::VideoWindow {
 
     gex::InputFrame read_actions(bool sample_primary) override {
         gex::InputFrame frame{};
+        if (exercise_title_exit) {
+            if (sample_primary && gCurrentLevelIndex == title_level && title_frames >= 100 &&
+                title_exit_step < std::size(title_exit_steps) && frames >= next_input) {
+                frame.character = title_exit_steps[title_exit_step++].key;
+                if (frame.character == up) {
+                    frame.primary = gex::action(gex::Action::Up);
+                    frame.direction = gex::MenuDirection::Up;
+                }
+                next_input = frames + 48;
+            }
+            return frame;
+        }
         if (exercise_pause && gex_pause_menu_active()) {
             ++pause_tick;
             if (pause_tick + 15 >= next_pause_input)
@@ -390,12 +436,19 @@ class BootWindow final : public gex::VideoWindow {
     bool painted_hub = false;
     bool worker_started = false, voice_seen = false, music_seen = false;
     unsigned pause_run = 0, pause_step = 0, returned_title_frames = 0;
+    unsigned title_exit_step = 0;
+    bool title_exit_ok() const {
+        return title_exit_step == std::size(title_exit_steps) && captured_ok && hub_frames == 0 && frames < frame_limit;
+    }
+
     bool pause_ok() const {
         const bool cadence_ok = !gex_settings_framerate_60() ||
                                 (pause_root_interpolated && pause_options_interpolated && pause_confirm_interpolated);
+        const bool scroll_ok =
+            flattened_video_label && compressed_video_frames >= (gex_settings_framerate_60() ? 2 : 1);
         return pause_run == 3 && pause_step == sizeof(quit_steps) / sizeof(*quit_steps) &&
                returned_title_frames >= 50 && pause_frozen && captured_ok && heading_wobbled && cadence_ok &&
-               pause_fade_ok() && !gex_pause_menu_active() && gex_settings_reload() == 1 &&
+               scroll_ok && pause_fade_ok() && !gex_pause_menu_active() && gex_settings_reload() == 1 &&
                !gex_settings_get()->pause_on_controller_disconnect;
     }
 
@@ -428,10 +481,32 @@ class BootWindow final : public gex::VideoWindow {
     PauseFade pause_fade = PauseFade::None;
     bool fade_intermediate{}, fade_black{}, fade_last_dim{}, fade_last_original{}, fade_last_black{};
     unsigned entry_frames = 0;
+    unsigned scroll_frames = 0;
+    int full_video_label_height = 0, compressed_video_frames = 0;
+    bool flattened_video_label = false;
     std::vector<std::uint16_t> mid_fade_heading, settled_heading;
     bool heading_wobbled = false;
     unsigned pause_tick = 0, last_presented_pause_tick = 0, next_pause_input = 0;
     bool pause_root_interpolated = false, pause_options_interpolated = false, pause_confirm_interpolated = false;
+
+    static int top_video_label_height(gex::FrameView frame) {
+        // Isolate the first line of the Output label from the dim gameplay and the line below.
+        const int offset = (frame.width - width) / 2;
+        int rows = 0;
+        for (int y = 24; y < 49; ++y) {
+            int bright = 0;
+            for (int x = 8; x < 62; ++x) {
+                const auto pixel = frame.pixels[y * frame.pitch + x + offset];
+                const int red = (pixel >> 10) & 31, green = (pixel >> 5) & 31, blue = pixel & 31;
+                bright += green >= 16 && green >= red + 6 && green >= blue + 5;
+            }
+            if (bright >= 3)
+                ++rows;
+            else if (rows || y == 39)
+                break;
+        }
+        return rows;
+    }
 
     bool menu_ok() const {
         GexSaveSlotSummary source{}, destination{};
@@ -485,6 +560,7 @@ class BootWindow final : public gex::VideoWindow {
     void *handle;
     bool exercise_menu;
     bool exercise_pause;
+    bool exercise_title_exit;
     bool pause_frozen = true, snapshot_requested = false;
     unsigned first_hub_end = 0;
     unsigned resume_frames = 0;
@@ -502,9 +578,11 @@ class BootWindow final : public gex::VideoWindow {
 int main(int argc, char **argv) {
     const bool save_menu = argc == 3 && std::strcmp(argv[2], "--save-menu") == 0;
     const bool pause_menu = argc == 3 && std::strcmp(argv[2], "--pause-menu") == 0;
-    const bool exe_mode = argc == 2 || save_menu || pause_menu || (argc == 3 && std::strcmp(argv[2], "--silent") == 0);
+    const bool title_exit = argc == 3 && std::strcmp(argv[2], "--title-exit") == 0;
+    const bool exe_mode =
+        argc == 2 || save_menu || pause_menu || title_exit || (argc == 3 && std::strcmp(argv[2], "--silent") == 0);
     if (!exe_mode) {
-        std::fputs("usage: gex_boot_test GEX.exe [--silent|--save-menu|--pause-menu]\n", stderr);
+        std::fputs("usage: gex_boot_test GEX.exe [--silent|--save-menu|--pause-menu|--title-exit]\n", stderr);
         return 2;
     }
     const char *silent_env = std::getenv("GEX_BOOT_SILENT");
@@ -538,12 +616,17 @@ int main(int argc, char **argv) {
 #endif
     const int configured_width = gex_renderer_configured_width(0, 0);
     gex_renderer_set_viewport_width(configured_width);
-    BootWindow window(handle, save_menu, pause_menu);
+    BootWindow window(handle, save_menu, pause_menu, title_exit);
     gex::bind_video_window(&window);
     gex::set_sound_worker_enabled(!silent);
     const int result = GameMain(1);
     gex::bind_video_window(nullptr);
     SND_Destroy();
+    if (title_exit && !window.title_exit_ok()) {
+        std::fprintf(stderr, "Title Exit: step %u, frames %u, title frames %u\n", window.title_exit_step, window.frames,
+                     window.title_frames);
+        return 1;
+    }
     if (pause_menu && !window.pause_ok()) {
         std::fprintf(stderr, "Pause menu: session %u, step %u, returned title frames %u, frames %u, hub frames %u\n",
                      window.pause_run, window.pause_step, window.returned_title_frames, window.frames,
@@ -560,8 +643,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     const bool wide_ok = window.last_width == configured_width;
-    if (result != 0 || window.hub_frames < BootWindow::hub_frame_limit || !window.painted_hub || !wide_ok ||
-        nFileHandles != 0 || window.worker_started == silent ||
+    if (result != 0 || (!title_exit && (window.hub_frames < BootWindow::hub_frame_limit || !window.painted_hub)) ||
+        !wide_ok || nFileHandles != 0 || window.worker_started == silent ||
         (!silent && (!window.voice_seen || !window.music_seen)) || gAudioDevice || gVoiceEffectBuffer ||
         music_stream_audio_buffer || gMusicStreamFileHandle || gMusicStreamReady) {
         std::fprintf(

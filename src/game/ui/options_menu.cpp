@@ -8,6 +8,7 @@
 #include "gex/game/settings.h"
 #include "menu_text.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -111,25 +112,20 @@ int eval_wave_offset(int phase) {
 extern "C" void gex_sanitize_menu_font_glyph_3(GXObject *);
 
 constexpr int kVideoRowStepFp = 32 << 16;
-constexpr int kVideoClipMinFp = 46 << 16;
-constexpr int kVideoClipFullTopFp = 54 << 16;
-constexpr int kVideoClipFullBotFp = 168 << 16;
-constexpr int kVideoClipMaxFp = 176 << 16;
+constexpr int kVideoClipFullTopFp = 56 << 16;
+constexpr int kVideoClipFullBotFp = 166 << 16;
+constexpr int kVideoFlattenSpanFp = 16 << 16;
+constexpr int kVideoClipMinFp = kVideoClipFullTopFp - kVideoFlattenSpanFp;
+constexpr int kVideoClipMaxFp = kVideoClipFullBotFp + kVideoFlattenSpanFp;
 
-int clipped_y_scale_fp(int line_y_fp, int base_scale_fp) {
+constexpr int clipped_y_scale_fp(int line_y_fp, int base_scale_fp) {
     if (line_y_fp <= kVideoClipMinFp || line_y_fp >= kVideoClipMaxFp)
         return 0;
-    if (line_y_fp < kVideoClipFullTopFp) {
-        const int num = line_y_fp - kVideoClipMinFp;
-        const int den = kVideoClipFullTopFp - kVideoClipMinFp;
-        return static_cast<int>((static_cast<std::int64_t>(base_scale_fp) * num) / den);
-    }
-    if (line_y_fp > kVideoClipFullBotFp) {
-        const int num = kVideoClipMaxFp - line_y_fp;
-        const int den = kVideoClipMaxFp - kVideoClipFullBotFp;
-        return static_cast<int>((static_cast<std::int64_t>(base_scale_fp) * num) / den);
-    }
-    return base_scale_fp;
+    if (line_y_fp >= kVideoClipFullTopFp && line_y_fp <= kVideoClipFullBotFp)
+        return base_scale_fp;
+    const bool top = line_y_fp < kVideoClipFullTopFp;
+    const std::int64_t distance = top ? line_y_fp - kVideoClipMinFp : kVideoClipMaxFp - line_y_fp;
+    return static_cast<int>(base_scale_fp * distance / kVideoFlattenSpanFp);
 }
 
 int glyph_wave_y(gex::menu::TextWave wave, int x_fp, int y_fp, int glyph) {
@@ -820,18 +816,10 @@ void render_page(GXObject *gob) {
 
         draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 2, "Back");
 #else
-        if (g_options_cursor < kVideoOptionCount) {
-            if (g_options_cursor < g_video_scroll)
-                g_video_scroll = g_options_cursor;
-            else if (g_options_cursor >= g_video_scroll + kMaxVisibleVideoRows)
-                g_video_scroll = g_options_cursor - kMaxVisibleVideoRows + 1;
-        }
-        const int max_scroll =
-            (kVideoOptionCount > kMaxVisibleVideoRows) ? (kVideoOptionCount - kMaxVisibleVideoRows) : 0;
-        if (g_video_scroll < 0)
-            g_video_scroll = 0;
-        if (g_video_scroll > max_scroll)
-            g_video_scroll = max_scroll;
+        const int max_scroll = std::max(0, kVideoOptionCount - kMaxVisibleVideoRows);
+        // Center on a whole row so the resting view never ends on a partially flattened label.
+        if (g_options_cursor < kVideoOptionCount)
+            g_video_scroll = std::clamp(g_options_cursor - kMaxVisibleVideoRows / 2, 0, max_scroll);
 
         const int target_y_fp = g_video_scroll * kVideoRowStepFp;
         const int diff_fp = target_y_fp - g_video_scroll_y_fp;
@@ -974,8 +962,7 @@ void gex::menu::centered_text(GXObject *font, int center, int y, int scale, Text
     draw_text(font, center - width / 2, y, scale, wave, label);
 }
 
-namespace {
-gex::menu::Keys read_keys() {
+gex::menu::Keys gex::menu::read_menu_keys() {
     const auto *ctrl = reinterpret_cast<const unsigned char *>(&gInputControllers);
     const auto ch = gInputCharacterCode;
     gInputCharacterCode = 0;
@@ -991,7 +978,6 @@ gex::menu::Keys read_keys() {
             ctrl[0x14] || ch == '\r' || ch == ' ',
             ctrl[back] || ch == 0x1b || ch == 0x08};
 }
-} // namespace
 
 extern "C" {
 
@@ -1114,7 +1100,7 @@ extern "C" void OptionsMenuDraw(GXObject *gob) {
     const int oldY = gob->gob_ypos;
     const int oldFrame = gob->gob_currentFrameIndex;
     const int oldWork7 = gob->gob_work7;
-    const bool finished = update_options(read_keys());
+    const bool finished = update_options(gex::menu::read_menu_keys());
     if (!finished)
         render_options(gob);
     gob->set_work_ptr_slot(1, oldText);

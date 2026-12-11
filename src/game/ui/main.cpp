@@ -11,6 +11,18 @@
 
 #include "gex/engine/audio_api.h"
 #include "gex/engine/globals.h"
+#include "menu_text.h"
+
+namespace {
+enum class TitleExitStage { Inactive, Opening, Confirming, Cancelling, Quitting, Returning };
+TitleExitStage title_exit_stage = TitleExitStage::Inactive;
+gex::menu::ExitConfirmation title_exit_confirmation;
+
+bool title_exit_visible() {
+    return title_exit_stage == TitleExitStage::Confirming || title_exit_stage == TitleExitStage::Cancelling ||
+           title_exit_stage == TitleExitStage::Quitting;
+}
+} // namespace
 
 extern "C" {
 void GFX_Fade(int duration, int redMin, int redMax, int greenMin, int greenMax, int blueMin, int blueMax);
@@ -36,7 +48,7 @@ void MainMenuButtonDraw(GXObject *gob) {
     gob->gob_flags2 |= 0x1000000;
     if (OBI_CheckRemoveObject(gob))
         return;
-    if (gob->gob_work7 & 1)
+    if ((gob->gob_work7 & 1) || title_exit_visible())
         return;
     if ((gob->gob_work7 & 0x40000000) && (gLevelEntryMetadataTable[gCurrentLevelId].info & 0x200))
         return;
@@ -190,13 +202,53 @@ void OptionsMenuDraw(GXObject *gob);
 void PasswordMenuDraw(GXObject *gob);
 void PasswordKeyHintsDraw(GXObject *gob);
 
+static bool draw_title_exit_confirmation() {
+    if (!gObjectPalWaitFadeStateFlag) {
+        switch (title_exit_stage) {
+        case TitleExitStage::Opening:
+            title_exit_stage = TitleExitStage::Confirming;
+            GFX_Fade(8, 0, 255, 0, 255, 0, 255);
+            break;
+        case TitleExitStage::Cancelling:
+            title_exit_stage = TitleExitStage::Returning;
+            GFX_Fade(8, 0, 255, 0, 255, 0, 255);
+            break;
+        case TitleExitStage::Quitting:
+            title_exit_stage = TitleExitStage::Inactive;
+            PostMessageCloseWindow();
+            return true;
+        default:
+            break;
+        }
+    }
+    if (!title_exit_visible())
+        return false;
+
+    const auto keys = gex::menu::read_menu_keys();
+    if (title_exit_stage == TitleExitStage::Confirming && !gObjectPalWaitFadeStateFlag) {
+        const auto choice = title_exit_confirmation.update(keys);
+        if (choice != gex::menu::ExitChoice::Pending) {
+            title_exit_stage =
+                choice == gex::menu::ExitChoice::Exit ? TitleExitStage::Quitting : TitleExitStage::Cancelling;
+            GFX_Fade(8, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    menu_advance_text_wave_phase(0x10000);
+    title_exit_confirmation.draw(GOB_FindWithWork0(0x7b, 1), "Comfirm game exit");
+    return true;
+}
+
 void MainMenuControllerDraw(GXObject *gob) {
     int menuInputDirection;
     GXObject *button;
 
     if (gLevelMapPasswordRestoreMode)
         return;
+    if (!gob->gob_work6)
+        title_exit_stage = TitleExitStage::Inactive;
     menu_advance_random_generators();
+    if (draw_title_exit_confirmation())
+        return;
     switch (gob->gob_state) {
     case 0:
         if (gob->gob_work7 + 15 <= gGameFrameCounter) {
@@ -218,6 +270,12 @@ void MainMenuControllerDraw(GXObject *gob) {
         menu_draw_vertical_decoration(gob);
         menu_draw_sliding_decoration(gob);
         break;
+    }
+    if (title_exit_stage != TitleExitStage::Inactive) {
+        if (title_exit_stage == TitleExitStage::Returning && !gObjectPalWaitFadeStateFlag)
+            title_exit_stage = TitleExitStage::Inactive;
+        gInputCharacterCode = 0;
+        return;
     }
     if (gMainMenuOptionsFadePending) {
         gInputCharacterCode = 0;
@@ -312,8 +370,11 @@ void MainMenuControllerDraw(GXObject *gob) {
             return;
         }
         case 2:
-            PostMessageCloseWindow();
             SND_PlaySoundNoPosition(0x44, 0xff);
+            title_exit_confirmation = {};
+            title_exit_stage = TitleExitStage::Opening;
+            GFX_Fade(8, 0, 0, 0, 0, 0, 0);
+            gInputCharacterCode = 0;
             return;
         case 3:
             SND_PlaySoundNoPosition(0x44, 0xff);
