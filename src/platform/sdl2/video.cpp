@@ -4,6 +4,7 @@
 #include "gex/game/settings.h"
 #include "gex/platform/pixel_scaler.h"
 #include "gamepad.h"
+#include "touch_overlay.h"
 #ifdef __ANDROID__
 #include "../android/touch_input.h"
 #endif
@@ -160,14 +161,16 @@ class SdlWindow final : public gex::VideoWindow {
         if (SDL_GetRendererInfo(renderer, &rinfo) == 0)
             supports_render_target = (rinfo.flags & SDL_RENDERER_TARGETTEXTURE) != 0;
 
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         if (!sync_viewport())
             return false;
 
         gamepad.init();
+        gex::sdl::touch_overlay().init();
+        gex_settings_apply_controls();
 #ifdef __ANDROID__
         gex::android::init_input();
-        gex::android::notify_physical_controller_connected(gamepad.connected());
 #else
         SDL_StartTextInput();
 #endif
@@ -176,8 +179,10 @@ class SdlWindow final : public gex::VideoWindow {
 
     gex::InputFrame read_actions(bool sample_primary) override {
         gex::InputFrame frame = gex::VideoWindow::read_actions(sample_primary);
+        gex::sdl::touch_overlay().merge_input(sample_primary, frame);
 #ifdef __ANDROID__
-        gex::android::merge_input(sample_primary, frame);
+        if (gex::android::consume_back_trigger())
+            frame.character = 0x1b;
 #endif
         gamepad.merge(sample_primary, frame);
         return frame;
@@ -191,19 +196,45 @@ class SdlWindow final : public gex::VideoWindow {
 #ifdef __EMSCRIPTEN__
         gex_pump_sound_worker();
 #endif
+        auto &touch = gex::sdl::touch_overlay();
+        const bool was_editing = touch.editing();
+        int winW = 0, winH = 0, outW = 0, outH = 0;
+        if (window)
+            SDL_GetWindowSize(window, &winW, &winH);
+        if (!renderer || SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0) {
+            outW = winW;
+            outH = winH;
+        }
+        bool need_repaint = false;
+
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT)
                 return false;
+            if (touch.handle_event(event, winW, winH, outW, outH)) {
+                need_repaint = true;
+                continue;
+            }
             if (gamepad.handle_event(event)) {
-#ifdef __ANDROID__
-                gex::android::notify_physical_controller_connected(gamepad.connected());
-#endif
+                if (event.type == SDL_CONTROLLERDEVICEADDED || event.type == SDL_CONTROLLERDEVICEREMOVED) {
+                    touch.refresh_device_state();
+                    need_repaint = true;
+                } else if (event.type == SDL_CONTROLLERBUTTONDOWN ||
+                           (event.type == SDL_CONTROLLERAXISMOTION &&
+                            (event.caxis.value > 12000 || event.caxis.value < -12000))) {
+                    touch.notify_non_touch_input();
+                }
+                continue;
+            }
+            if (event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED) {
+                touch.refresh_device_state();
+                need_repaint = true;
                 continue;
             }
 #ifdef __ANDROID__
             if (event.type == SDL_APP_WILLENTERBACKGROUND) {
                 keyboard().focus(false);
+                touch.release_all_inputs();
                 continue;
             }
             if (event.type == SDL_APP_DIDENTERFOREGROUND) {
@@ -220,9 +251,11 @@ class SdlWindow final : public gex::VideoWindow {
                     return false;
                 case SDL_WINDOWEVENT_FOCUS_GAINED:
                     keyboard().focus(true);
+                    touch.refresh_device_state();
                     break;
                 case SDL_WINDOWEVENT_FOCUS_LOST:
                     keyboard().focus(false);
+                    touch.release_all_inputs();
                     break;
                 case SDL_WINDOWEVENT_EXPOSED:
                     if (has_frame)
@@ -241,6 +274,8 @@ class SdlWindow final : public gex::VideoWindow {
                 }
             } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
                 const bool down = event.type == SDL_KEYDOWN;
+                if (down)
+                    touch.notify_non_touch_input();
                 if (down && event.key.keysym.sym == SDLK_F11 && event.key.repeat == 0) {
                     toggle_fullscreen();
                     continue;
@@ -268,6 +303,17 @@ class SdlWindow final : public gex::VideoWindow {
                     keyboard().character(ch);
             }
         }
+        const bool is_editing = touch.editing();
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+        if (is_editing != was_editing) {
+            SDL_ShowCursor((is_editing || !fullscreen) ? SDL_ENABLE : SDL_DISABLE);
+        }
+#else
+        (void)was_editing;
+        (void)is_editing;
+#endif
+        if (need_repaint && has_frame)
+            paint();
         return window != nullptr;
     }
 
@@ -633,15 +679,21 @@ class SdlWindow final : public gex::VideoWindow {
         }
     }
 
+    void present_with_overlay(int outW, int outH) {
+        gex::sdl::touch_overlay().render(renderer, outW, outH);
+        present_renderer();
+    }
+
     void paint() {
         int outW = 0, outH = 0;
         if (SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
             SDL_GetWindowSize(window, &outW, &outH);
 
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_Texture *active = (presenting_rgb && rgb_texture) ? rgb_texture : texture;
         if (!active) {
             SDL_RenderClear(renderer);
-            present_renderer();
+            present_with_overlay(outW, outH);
             return;
         }
 
@@ -665,7 +717,7 @@ class SdlWindow final : public gex::VideoWindow {
                 SDL_SetRenderTarget(renderer, nullptr);
                 SDL_RenderClear(renderer);
                 SDL_RenderCopy(renderer, sharp_target, nullptr, &dst);
-                present_renderer();
+                present_with_overlay(outW, outH);
                 return;
             }
 #if SDL_VERSION_ATLEAST(2, 0, 12)
@@ -676,13 +728,13 @@ class SdlWindow final : public gex::VideoWindow {
 #if SDL_VERSION_ATLEAST(2, 0, 12)
             SDL_SetTextureScaleMode(active, SDL_ScaleModeNearest);
 #endif
-            present_renderer();
+            present_with_overlay(outW, outH);
             return;
         }
 
         SDL_RenderClear(renderer);
         SDL_RenderCopy(renderer, active, nullptr, &dst);
-        present_renderer();
+        present_with_overlay(outW, outH);
     }
 
     SDL_Window *window = nullptr;

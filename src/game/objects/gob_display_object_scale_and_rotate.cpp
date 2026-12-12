@@ -2,6 +2,7 @@
 #include "gex/engine/palette_source.h"
 #include "gex/engine/quarter_sine.h"
 #include "gex/engine/tile_packet_links.h"
+#include "gex/game/gob.h"
 #include "gex/game/object.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/globals.h"
@@ -156,8 +157,10 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
     if (!currentFrame) {
         return;
     }
-    screenOriginX = displayObject->gob_xpos - gLevelM1PlayLevelStateFlag + (gRenderCameraOffsetX << 16);
-    screenOriginY = displayObject->gob_ypos - gLevelM1PlayLevelStateFlagSlot3;
+    int renderX, renderY;
+    gex_resolve_rider_render_position(displayObject, renderX, renderY);
+    screenOriginX = renderX - gLevelM1PlayLevelStateFlag + (gRenderCameraOffsetX << 16);
+    screenOriginY = renderY - gLevelM1PlayLevelStateFlagSlot3;
     const int viewportRightFixed = (gGraphicsViewportWidth > 0 ? gGraphicsViewportWidth : 320) << 16;
     if (screenOriginX <= (gGraphicsRenderMode << 16) - 0x1000000) {
         return;

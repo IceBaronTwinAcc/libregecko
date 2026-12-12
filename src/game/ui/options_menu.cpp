@@ -28,8 +28,8 @@ void GFX_DrawRectHelper(int, int, int, int, unsigned int, unsigned int);
 void GFX_Fade(int duration, int redMin, int redMax, int greenMin, int greenMax, int blueMin, int blueMax);
 void TXT_DrawPrintFP(int, int, const char *, ...);
 int TXT_PixelLength(char *);
-#ifdef __ANDROID__
-void gex_android_open_touch_editor();
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+void gex_touch_open_editor(void);
 #endif
 
 } // extern "C"
@@ -41,9 +41,7 @@ enum OptionsPage {
     kPageVideo = 1,
     kPageAudio = 2,
     kPageGameplay = 3,
-#ifdef __ANDROID__
     kPageControls = 4,
-#endif
 };
 
 enum FadeState {
@@ -463,7 +461,7 @@ const char *on_off_label(int enabled) {
     return enabled ? "On" : "Off";
 }
 
-#ifdef __ANDROID__
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
 const char *touch_pad_style_label(int style) {
     return (style == GEX_TOUCH_PAD_STICK) ? "Stick" : "DPad";
 }
@@ -484,11 +482,7 @@ const char *touch_haptics_label(int haptics) {
 int item_count_for_page(int page) {
     switch (page) {
     case kPageRoot:
-#ifdef __ANDROID__
-        return 5; // Video, Audio, Controls, Gameplay, Exit
-#else
-        return 4; // Video, Audio, Gameplay, Exit
-#endif
+        return 5; // Video, Audio, Gameplay, Controls, Exit
     case kPageVideo:
 #ifdef __DREAMCAST__
         return 4; // Aspect ratio, Framerate, Performance overlay, Back
@@ -497,9 +491,11 @@ int item_count_for_page(int page) {
 #endif
     case kPageAudio:
         return 4; // Master, Music, SFX, Back
-#ifdef __ANDROID__
     case kPageControls:
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
         return 6; // Pad style, Opacity, Scale, Haptics, Edit layout, Back
+#else
+        return 1; // Back
 #endif
     case kPageGameplay:
 #ifdef __DREAMCAST__
@@ -639,7 +635,7 @@ void adjust_video_option(int row, int delta) {
 #endif
 }
 
-#ifdef __ANDROID__
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
 void adjust_controls_option(int row, int delta) {
     GexSettings *s = gex_settings_mut();
     if (row == 0) {
@@ -750,18 +746,12 @@ void handle_input(gex::menu::Keys keys) {
             } else if (g_options_cursor == 1) {
                 g_root_cursor = 1;
                 begin_page_transition(kPageAudio, 0);
-#ifdef __ANDROID__
             } else if (g_options_cursor == 2) {
                 g_root_cursor = 2;
-                begin_page_transition(kPageControls, 0);
+                begin_page_transition(kPageGameplay, 0);
             } else if (g_options_cursor == 3) {
                 g_root_cursor = 3;
-                begin_page_transition(kPageGameplay, 0);
-#else
-            } else if (g_options_cursor == 2) {
-                g_root_cursor = 2;
-                begin_page_transition(kPageGameplay, 0);
-#endif
+                begin_page_transition(kPageControls, 0);
             } else {
                 begin_exit_transition();
             }
@@ -787,12 +777,12 @@ void handle_input(gex::menu::Keys keys) {
             adjust_audio_option(g_options_cursor, -1);
         else if (press_right)
             adjust_audio_option(g_options_cursor, 1);
-#ifdef __ANDROID__
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
     } else if (g_options_page == kPageControls) {
         if (g_options_cursor == 4) {
             if (press_confirm) {
                 SND_PlaySoundNoPosition(0x45, 0xff);
-                gex_android_open_touch_editor();
+                gex_touch_open_editor();
             }
         } else if (press_left) {
             adjust_controls_option(g_options_cursor, -1);
@@ -813,17 +803,10 @@ void render_page(GXObject *gob) {
 
     if (g_options_page == kPageRoot) {
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Options");
-#ifdef __ANDROID__
-        static const char *const kLabels[5] = {"Video", "Audio", "Controls", "Gameplay", "Exit"};
+        static const char *const kLabels[5] = {"Video", "Audio", "Gameplay", "Controls", "Exit"};
         static const int kYs[5] = {66 << 16, 92 << 16, 118 << 16, 144 << 16, 182 << 16};
         for (int i = 0; i < 5; ++i)
             draw_centered_text(gob, kYs[i], kRootItemScale10, g_options_cursor == i, kLabels[i]);
-#else
-        static const char *const kLabels[4] = {"Video", "Audio", "Gameplay", "Exit"};
-        static const int kYs[4] = {74 << 16, 104 << 16, 134 << 16, 178 << 16};
-        for (int i = 0; i < 4; ++i)
-            draw_centered_text(gob, kYs[i], kRootItemScale10, g_options_cursor == i, kLabels[i]);
-#endif
         return;
     }
 
@@ -914,9 +897,9 @@ void render_page(GXObject *gob) {
         return;
     }
 
-#ifdef __ANDROID__
     if (g_options_page == kPageControls) {
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Controls");
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
         char opacity_buf[8];
         char scale_buf[8];
         std::snprintf(opacity_buf, sizeof(opacity_buf), "%d", s->touch_opacity);
@@ -927,11 +910,11 @@ void render_page(GXObject *gob) {
         draw_option_row(gob, 110 << 16, g_options_cursor == 2, "Scale", scale_buf);
         draw_option_row(gob, 134 << 16, g_options_cursor == 3, "Haptics", touch_haptics_label(s->touch_haptics));
         draw_centered_text(gob, 164 << 16, kSubItemScale10, g_options_cursor == 4, "Edit layout");
-
-        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 5, "Back");
+#endif
+        const int back_row = item_count_for_page(kPageControls) - 1;
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == back_row, "Back");
         return;
     }
-#endif
 
     if (g_options_page == kPageAudio) {
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Audio");

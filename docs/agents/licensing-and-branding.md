@@ -11,10 +11,10 @@ Read this before adding third-party code/libraries/shaders, touching retail data
 ## 2. Project License & Compatibility Matrix
 
 LibreGecko's source is **`GPL-2.0-or-later`** (see `COPYING`). Assess each
-distributed combination separately. For example, the Android build uses
-the GPLv3 route because it combines GPLv3 and Apache-2.0 components. Keep
-each dependency's own license and notices; never add an “or later” grant
-to dependency code unless upstream grants it.
+distributed combination separately, including any optional components
+(such as FFmpeg configurations). Keep each dependency's own license and
+notices; never add an “or later” grant to dependency code unless upstream
+grants it.
 
 | Third-Party License | Allowed in Core (`src/engine/`, `src/game/`, desktop)? | Allowed in Platform-Specific Builds (e.g., Android)? | Notes |
 | --- | --- | --- | --- |

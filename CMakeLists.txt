@@ -130,7 +130,9 @@ elseif(gex_backend STREQUAL "SDL2")
     target_sources(gex_platform PRIVATE src/platform/sdl2/timer.cpp
         src/platform/sdl2/memory.cpp src/platform/sdl2/pcm_output.cpp
         src/platform/sdl2/video.cpp src/platform/sdl2/joystick.cpp
+        src/platform/sdl2/touch_overlay.cpp
         src/platform/asset_setup.cpp)
+    target_compile_definitions(gex_platform PUBLIC GEX_ENABLE_TOUCH_CONTROLS=1)
     if(ANDROID)
         set(SDL_TEST OFF CACHE BOOL "" FORCE)
         set(SDL_SHARED ON CACHE BOOL "" FORCE)
@@ -272,6 +274,9 @@ if(NOT APPLE)
     target_link_options(gex_recovered INTERFACE -Wl,--gc-sections)
 endif()
 target_include_directories(gex_recovered PRIVATE include)
+if(gex_backend STREQUAL "SDL2")
+    target_compile_definitions(gex_recovered PRIVATE GEX_ENABLE_TOUCH_CONTROLS=1)
+endif()
 if(gex_backend STREQUAL "DREAMCAST")
     # Compile the 1,300+ recovered game units with -Os to save ~1 MB RAM and keep SH-4 8 KB I-cache hot.
     target_compile_options(gex_recovered PRIVATE
@@ -335,7 +340,7 @@ elseif(EMSCRIPTEN)
     if(GEX_WASM_THREADS)
         set_target_properties(gex_web PROPERTIES OUTPUT_NAME gex_web_threaded)
         target_link_options(gex_web PRIVATE
-            -sPTHREAD_POOL_SIZE=1
+            "-sPTHREAD_POOL_SIZE=Math.min(3,Math.max(0,(navigator.hardwareConcurrency||1)-1))"
             -sPTHREAD_POOL_SIZE_STRICT=2
             -sALLOW_BLOCKING_ON_MAIN_THREAD=0)
     endif()

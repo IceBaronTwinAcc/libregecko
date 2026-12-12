@@ -102,4 +102,6 @@ int gex_settings_hints_on_level_map(void);
 
 int gex_platform_settings_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes);
 int gex_platform_settings_write(const void *buffer, std::size_t bytes);
+int gex_platform_touch_layout_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes);
+int gex_platform_touch_layout_write(const void *buffer, std::size_t bytes);
 }

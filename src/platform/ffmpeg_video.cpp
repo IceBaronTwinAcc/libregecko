@@ -3,6 +3,9 @@
 #include "gex/platform/timer.h"
 #include "gex/platform/video.h"
 #include "pcm_output.h"
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+extern "C" int gex_touch_is_skip_pressed(void);
+#endif
 #ifdef __ANDROID__
 #include "android/touch_input.h"
 #include <android/log.h>
@@ -218,8 +221,12 @@ bool is_skip_input_pressed(gex::VideoWindow *window) {
     GexJoystickState joy{};
     if (gex_read_joystick(0, &joy) && joy.buttons != 0)
         return true;
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+    if (gex_touch_is_skip_pressed())
+        return true;
+#endif
 #ifdef __ANDROID__
-    if (gex::android::is_skip_pressed())
+    if (gex::android::consume_back_trigger())
         return true;
 #endif
     return false;

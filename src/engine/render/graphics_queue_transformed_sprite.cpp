@@ -86,8 +86,10 @@ void graphics_operation_secondary(GXObject *object) {
     auto *currentFrame = GOB_GetCurrentFrameOrReset(object);
     if (currentFrame == 0)
         return;
-    screenOriginX = object->gob_xpos - gLevelM1PlayLevelStateFlag + (gRenderCameraOffsetX << 16);
-    screenOriginY = object->gob_ypos - gLevelM1PlayLevelStateFlagSlot3;
+    int renderX, renderY;
+    gex_resolve_rider_render_position(object, renderX, renderY);
+    screenOriginX = renderX - gLevelM1PlayLevelStateFlag + (gRenderCameraOffsetX << 16);
+    screenOriginY = renderY - gLevelM1PlayLevelStateFlagSlot3;
     // Snap scaled-sprite origins to whole pixels so sub-pixel motion (e.g. wavy menu text)
     // cannot flip (screenBottom - screenTop) or (screenRight - screenLeft) by +/-1 px.
     screenOriginX = static_cast<int>(static_cast<unsigned>(screenOriginX + 0x8000) & ~0xffffu);

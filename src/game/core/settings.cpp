@@ -444,16 +444,18 @@ int gex_settings_reload(void) {
     return loaded_from_storage;
 }
 
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+void gex_touch_apply_settings(int dpad_style, int opacity, int scale, int haptics);
+#endif
 #ifdef __ANDROID__
-void gex_android_apply_touch_settings(int dpad_style, int opacity, int scale, int haptics);
 void gex_android_apply_avoid_notch(int enabled);
 #endif
 
 void gex_settings_apply_controls(void) {
     clamp_settings(g_settings);
-#ifdef __ANDROID__
-    gex_android_apply_touch_settings(g_settings.touch_dpad_style, g_settings.touch_opacity, g_settings.touch_scale,
-                                     g_settings.touch_haptics);
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+    gex_touch_apply_settings(g_settings.touch_dpad_style, g_settings.touch_opacity, g_settings.touch_scale,
+                             g_settings.touch_haptics);
 #endif
 }
 

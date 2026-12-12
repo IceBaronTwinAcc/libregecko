@@ -55,6 +55,11 @@ std::filesystem::path resolve_settings_path() {
     return dir.empty() ? std::filesystem::path("gex_settings.bin") : (dir / "gex_settings.bin");
 }
 
+std::filesystem::path resolve_touch_layout_path() {
+    const auto dir = resolve_data_dir();
+    return dir.empty() ? std::filesystem::path("touch_layout.ini") : (dir / "touch_layout.ini");
+}
+
 int read_file_bytes(const std::filesystem::path &path, void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
     if (out_bytes)
         *out_bytes = 0;
@@ -137,4 +142,12 @@ extern "C" int gex_platform_settings_read(void *buffer, std::size_t max_bytes, s
 
 extern "C" int gex_platform_settings_write(const void *buffer, std::size_t bytes) {
     return write_file_bytes(resolve_settings_path(), buffer, bytes);
+}
+
+extern "C" int gex_platform_touch_layout_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
+    return read_file_bytes(resolve_touch_layout_path(), buffer, max_bytes, out_bytes);
+}
+
+extern "C" int gex_platform_touch_layout_write(const void *buffer, std::size_t bytes) {
+    return write_file_bytes(resolve_touch_layout_path(), buffer, bytes);
 }

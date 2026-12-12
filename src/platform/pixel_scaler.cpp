@@ -2,8 +2,11 @@
 #include "gex/game/settings.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #if defined(__EMSCRIPTEN_PTHREADS__)
@@ -65,157 +68,239 @@ SharpPrescale compute_sharp_bilinear_scale(int src_w, int src_h, int dst_w, int 
 namespace {
 
 #if defined(__EMSCRIPTEN_PTHREADS__)
-EM_ASYNC_JS(void, await_filter, (void *address), {
-    const result = Atomics.waitAsync(HEAP32, address / 4, 1);
+EM_ASYNC_JS(void, await_filter, (void *address, int expected), {
+    const result = Atomics.waitAsync(HEAP32, address / 4, expected);
     if (result.async)
         await result.value;
 });
 
 class FilterWorker {
   public:
-    FilterWorker() {
-        pthread_t thread;
-        const int error = pthread_create(&thread, nullptr, work, this);
-        if (error != 0) {
-            std::fprintf(stderr, "GEX postprocessing worker unavailable: pthread_create returned %d\n", error);
-            return;
+    explicit FilterWorker(int total_threads) {
+        const int helpers = std::max(0, total_threads - 1);
+        for (int i = 0; i < helpers; ++i) {
+            pthread_t thread;
+            const int error = pthread_create(&thread, nullptr, work, this);
+            if (error != 0) {
+                std::fprintf(stderr, "GEX postprocessing worker unavailable: pthread_create returned %d\n", error);
+                break;
+            }
+            pthread_detach(thread);
+            ++worker_count_;
         }
-        pthread_detach(thread);
-        started_ = true;
     }
 
     template <typename Rows> void run(int height, const Rows &rows) {
-        if (!started_) {
+        if (worker_count_ == 0) {
             rows(0, height);
             return;
         }
-        const int split = height / 2;
-        // The helper may still be reading the job when Asyncify unwinds the caller.
+        const int total_threads = worker_count_ + 1;
+        // The helpers may still be reading the job when Asyncify unwinds the caller.
         static std::optional<Rows> job;
         context_ = &job.emplace(rows);
-        first_ = split;
-        last_ = height;
+        height_ = height;
+        chunk_ = std::max(8, std::min(16, (height + total_threads * 4 - 1) / (total_threads * 4)));
         task_ = [](const void *context, int first, int last) { (*static_cast<const Rows *>(context))(first, last); };
-        pending_.store(1, std::memory_order_release);
-        emscripten_futex_wake(&pending_, 1);
-        rows(0, split);
+        next_row_.store(0, std::memory_order_relaxed);
+        remaining_.store(worker_count_, std::memory_order_relaxed);
+        generation_.fetch_add(1, std::memory_order_release);
+        emscripten_futex_wake(&generation_, worker_count_);
+
+        run_chunks();
 
         // Yield through Asyncify instead of blocking the browser's main thread.
-        while (pending_.load(std::memory_order_acquire) != 0)
-            await_filter(&pending_);
-    }
-
-  private:
-    static void *work(void *context) {
-        auto &worker = *static_cast<FilterWorker *>(context);
-        for (;;) {
-            while (worker.pending_.load(std::memory_order_acquire) == 0)
-                emscripten_futex_wait(&worker.pending_, 0, INFINITY);
-            worker.task_(worker.context_, worker.first_, worker.last_);
-            worker.pending_.store(0, std::memory_order_release);
-            emscripten_futex_wake(&worker.pending_, 1);
+        int rem = remaining_.load(std::memory_order_acquire);
+        while (rem != 0) {
+            await_filter(&remaining_, rem);
+            rem = remaining_.load(std::memory_order_acquire);
         }
     }
 
-    std::atomic<int> pending_{0};
+  private:
+    void run_chunks() {
+        const int h = height_;
+        const int c = chunk_;
+        const auto fn = task_;
+        const void *ctx = context_;
+        for (;;) {
+            const int first = next_row_.fetch_add(c, std::memory_order_relaxed);
+            if (first >= h)
+                break;
+            const int last = std::min(first + c, h);
+            fn(ctx, first, last);
+        }
+    }
+
+    static void *work(void *context) {
+        auto &worker = *static_cast<FilterWorker *>(context);
+        int seen_gen = 0;
+        for (;;) {
+            while (worker.generation_.load(std::memory_order_acquire) == seen_gen)
+                emscripten_futex_wait(&worker.generation_, seen_gen, INFINITY);
+            seen_gen = worker.generation_.load(std::memory_order_acquire);
+            worker.run_chunks();
+            if (worker.remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                emscripten_futex_wake(&worker.remaining_, 1);
+        }
+    }
+
+    std::atomic<int> generation_{0};
+    std::atomic<int> next_row_{0};
+    std::atomic<int> remaining_{0};
     void (*task_)(const void *, int, int){};
     const void *context_{};
-    int first_{}, last_{};
-    bool started_{};
+    int height_{};
+    int chunk_{16};
+    int worker_count_{0};
 };
 
 FilterWorker *filter_worker() {
-    if (!emscripten_is_main_browser_thread() || emscripten_num_logical_cores() < 2)
+    if (!emscripten_is_main_browser_thread())
         return nullptr;
-    // The browser tears down this detached worker with the page.
-    static FilterWorker worker;
+    const int target_threads = std::min(4, emscripten_num_logical_cores());
+    if (target_threads < 2)
+        return nullptr;
+    // The browser tears down these detached workers with the page.
+    static FilterWorker worker(target_threads);
     return &worker;
 }
 #elif !defined(__DREAMCAST__) && !defined(__EMSCRIPTEN__)
-bool can_parallelize() {
+int available_cpus() {
 #ifdef __linux__
     cpu_set_t allowed;
-    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0)
-        return CPU_COUNT(&allowed) > 1;
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+        const int count = CPU_COUNT(&allowed);
+        if (count > 0)
+            return count;
+    }
 #elif defined(_WIN32) && !defined(GEX_UWP)
     DWORD_PTR allowed = 0, system = 0;
-    if (GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) && allowed != 0)
-        return (allowed & (allowed - 1)) != 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) && allowed != 0) {
+        int count = 0;
+        for (DWORD_PTR m = allowed; m != 0; m &= (m - 1))
+            ++count;
+        if (count > 0)
+            return count;
+    }
 #endif
-    return std::thread::hardware_concurrency() > 1;
+    const unsigned hw = std::thread::hardware_concurrency();
+    return hw > 0 ? static_cast<int>(hw) : 1;
 }
 
 class FilterWorker {
   public:
-    FilterWorker() {
-        try {
-            thread_ = std::thread([this] { work(); });
-        } catch (const std::system_error &error) {
-            std::fprintf(stderr, "GEX postprocessing worker unavailable: %s\n", error.what());
+    explicit FilterWorker(int total_threads) {
+        const int helpers = std::max(0, total_threads - 1);
+        threads_.reserve(static_cast<std::size_t>(helpers));
+        for (int i = 0; i < helpers; ++i) {
+            try {
+                threads_.emplace_back([this] { work(); });
+            } catch (const std::system_error &error) {
+                std::fprintf(stderr, "GEX postprocessing worker unavailable: %s\n", error.what());
+                break;
+            }
         }
     }
 
     ~FilterWorker() {
-        if (!thread_.joinable())
+        if (threads_.empty())
             return;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             stop_ = true;
+            ++generation_;
         }
-        changed_.notify_one();
-        thread_.join();
+        changed_.notify_all();
+        for (auto &t : threads_) {
+            if (t.joinable())
+                t.join();
+        }
     }
 
     template <typename Rows> void run(int height, const Rows &rows) {
-        if (!thread_.joinable()) {
+        if (threads_.empty()) {
             rows(0, height);
             return;
         }
-        const int split = height / 2;
+        const int total_threads = static_cast<int>(threads_.size()) + 1;
+        // Dynamic row chunks prevent big.LITTLE or preempted cores from stalling the frame.
+        const int chunk = std::max(8, std::min(16, (height + total_threads * 4 - 1) / (total_threads * 4)));
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             context_ = &rows;
-            first_ = split;
-            last_ = height;
+            height_ = height;
+            chunk_ = chunk;
             task_ = [](const void *context, int first, int last) {
                 (*static_cast<const Rows *>(context))(first, last);
             };
+            next_row_.store(0, std::memory_order_relaxed);
+            remaining_.store(static_cast<int>(threads_.size()), std::memory_order_relaxed);
+            ++generation_;
         }
         changed_.notify_all();
-        rows(0, split);
-        std::unique_lock<std::mutex> lock(mutex_);
-        changed_.wait(lock, [this] { return task_ == nullptr; });
+
+        run_chunks();
+
+        if (remaining_.load(std::memory_order_acquire) != 0) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            done_.wait(lock, [this] { return remaining_.load(std::memory_order_acquire) == 0; });
+        }
     }
 
   private:
+    void run_chunks() {
+        const int h = height_;
+        const int c = chunk_;
+        const auto fn = task_;
+        const void *ctx = context_;
+        for (;;) {
+            const int first = next_row_.fetch_add(c, std::memory_order_relaxed);
+            if (first >= h)
+                break;
+            const int last = std::min(first + c, h);
+            fn(ctx, first, last);
+        }
+    }
+
     void work() {
+        std::uint64_t seen_gen = 0;
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
-            changed_.wait(lock, [this] { return task_ || stop_; });
+            changed_.wait(lock, [this, seen_gen] { return generation_ != seen_gen || stop_; });
             if (stop_)
                 return;
+            seen_gen = generation_;
             lock.unlock();
-            task_(context_, first_, last_);
-            lock.lock();
-            task_ = nullptr;
-            changed_.notify_all();
+            run_chunks();
+            if (remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                lock.lock();
+                done_.notify_one();
+            } else {
+                lock.lock();
+            }
         }
     }
 
     std::mutex mutex_;
     std::condition_variable changed_;
+    std::condition_variable done_;
     void (*task_)(const void *, int, int){};
     const void *context_{};
-    int first_{}, last_{};
+    int height_{};
+    int chunk_{16};
+    std::uint64_t generation_{0};
+    std::atomic<int> next_row_{0};
+    std::atomic<int> remaining_{0};
     bool stop_{};
-    std::thread thread_;
+    std::vector<std::thread> threads_;
 };
 
 FilterWorker *filter_worker() {
-    static thread_local const bool multiple_cpus = can_parallelize();
-    if (!multiple_cpus)
+    static thread_local const int target_threads = std::min(4, available_cpus());
+    if (target_threads < 2)
         return nullptr;
-    static thread_local FilterWorker worker;
+    static thread_local FilterWorker worker(target_threads);
     return &worker;
 }
 #endif
@@ -399,17 +484,58 @@ void upscale_xbrz_rows(const std::uint32_t *pbase, int w, std::uint8_t *bm, std:
     };
 
     const int pw = w + 4;
+    std::memset(bm + static_cast<std::size_t>(first) * w, 0, static_cast<std::size_t>(last - first) * w);
 
     // Pass 1: evaluate each 2x2 corner {E, F, H, I} once per stripe.
     // Bit packing in blend_mask[y * w + x]:
     //   bits 0..1 = z (bottom-right), bits 2..3 = w (bottom-left),
     //   bits 4..5 = y (top-right),    bits 6..7 = x (top-left).
+    // Precompute NE and SE diagonal distances in a 3-row rolling L1 buffer so each
+    // diagonal pair is evaluated once instead of 5x per corner.
+    const int diag_stride = w + 3; // dx in [-2..w] -> index dx + 2
+    static thread_local std::vector<std::int16_t> diag_buf;
+    const std::size_t need_diag = static_cast<std::size_t>(diag_stride) * 6;
+    if (diag_buf.size() < need_diag)
+        diag_buf.resize(need_diag);
+    std::int16_t *ne_ring[3] = {
+        diag_buf.data(),
+        diag_buf.data() + diag_stride,
+        diag_buf.data() + diag_stride * 2,
+    };
+    std::int16_t *se_ring[3] = {
+        diag_buf.data() + diag_stride * 3,
+        diag_buf.data() + diag_stride * 4,
+        diag_buf.data() + diag_stride * 5,
+    };
+
+    auto fill_diag_row = [&](int dy, std::int16_t *ne_out, std::int16_t *se_out) {
+        const std::uint32_t *r0 = pbase + dy * pw - 2;
+        const std::uint32_t *r1 = pbase + (dy + 1) * pw - 2;
+        for (int i = 0; i < diag_stride; ++i) {
+            ne_out[i] = static_cast<std::int16_t>(dist_ycbcr_i(r1[i], r0[i + 1]));
+            se_out[i] = static_cast<std::int16_t>(dist_ycbcr_i(r0[i], r1[i + 1]));
+        }
+    };
+
+    fill_diag_row(first - 2, ne_ring[0], se_ring[0]);
+    fill_diag_row(first - 1, ne_ring[1], se_ring[1]);
+
     // Include the corner row above this stripe, but update only its own mask rows.
-    for (int y = first - 1; y < last; ++y) {
-        const std::uint32_t *r_m1 = pbase + (y - 1) * pw;
+    for (int y = first - 1, step = 0; y < last; ++y, ++step) {
+        const int prev_slot = step % 3;
+        const int cur_slot = (step + 1) % 3;
+        const int next_slot = (step + 2) % 3;
+        fill_diag_row(y + 1, ne_ring[next_slot], se_ring[next_slot]);
+
+        const std::int16_t *ne_prev = ne_ring[prev_slot];
+        const std::int16_t *ne_cur = ne_ring[cur_slot];
+        const std::int16_t *ne_next = ne_ring[next_slot];
+        const std::int16_t *se_prev = se_ring[prev_slot];
+        const std::int16_t *se_cur = se_ring[cur_slot];
+        const std::int16_t *se_next = se_ring[next_slot];
+
         const std::uint32_t *r_0 = pbase + y * pw;
         const std::uint32_t *r_p1 = pbase + (y + 1) * pw;
-        const std::uint32_t *r_p2 = pbase + (y + 2) * pw;
 
         for (int x = -1; x < w; ++x) {
             const std::uint32_t E = r_0[x];
@@ -419,19 +545,11 @@ void upscale_xbrz_rows(const std::uint32_t *pbase, int w, std::uint8_t *bm, std:
             if ((E == F && H == I) || (E == H && F == I))
                 continue;
 
-            const std::uint32_t B = r_m1[x];
-            const std::uint32_t C = r_m1[x + 1];
-            const std::uint32_t D = r_0[x - 1];
-            const std::uint32_t G = r_p1[x - 1];
-            const std::uint32_t p20 = r_0[x + 2];
-            const std::uint32_t p21 = r_p1[x + 2];
-            const std::uint32_t p02 = r_p2[x];
-            const std::uint32_t p12 = r_p2[x + 1];
-
-            const int dist_H_F = dist_ycbcr_i(G, E) + dist_ycbcr_i(E, C) + dist_ycbcr_i(p02, I) + dist_ycbcr_i(I, p20) +
-                                 4 * dist_ycbcr_i(H, F);
-            const int dist_E_I = dist_ycbcr_i(D, H) + dist_ycbcr_i(H, p12) + dist_ycbcr_i(B, F) + dist_ycbcr_i(F, p21) +
-                                 4 * dist_ycbcr_i(E, I);
+            const int xi = x + 2;
+            const int dist_H_F =
+                ne_cur[xi - 1] + ne_prev[xi] + ne_next[xi] + ne_cur[xi + 1] + 4 * ne_cur[xi];
+            const int dist_E_I =
+                se_cur[xi - 1] + se_next[xi] + se_prev[xi] + se_cur[xi + 1] + 4 * se_cur[xi];
 
             if (dist_H_F < dist_E_I) {
                 const std::uint8_t mode = (18 * dist_H_F < 5 * dist_E_I) ? kBlendDominant : kBlendNormal;
@@ -570,7 +688,7 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst,
     static thread_local std::vector<std::uint32_t> padded;
     static thread_local std::vector<std::uint8_t> blend_mask;
     build_padded_source(src, w, h, padded);
-    blend_mask.assign(static_cast<std::size_t>(w) * h, 0);
+    blend_mask.resize(static_cast<std::size_t>(w) * h);
     const std::uint32_t *pbase = padded.data() + 2 * (w + 4) + 2;
     std::uint8_t *bm = blend_mask.data();
     filter_rows(w, h, parallel, [=](int first, int last) { upscale_xbrz_rows(pbase, w, bm, dst, first, last); });
@@ -586,144 +704,118 @@ void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst,
 // At 1:1 source scale (f = 0), |d| = 3 has spatial weight 0, leaving 5 taps
 // (-2..+2) per pass with brightness-adaptive L1 color weighting.
 // ============================================================================
-inline float bilateral2p_wt(int ar, int ag, int ab, int br, int bg, int bb) {
-    constexpr float kFbSmooth = 0.35f;
-    const float diff = static_cast<float>(std::abs(ar - br) + std::abs(ag - bg) + std::abs(ab - bb));
-    const float sum = static_cast<float>(ar + ag + ab + br + bg + bb) + 255.0f;
-    const float w = kFbSmooth - 2.33f * (diff / sum);
-    if (w <= 0.0f)
+const std::array<float, 1786> &bilateral_inv_sum_lut() {
+    static const std::array<float, 1786> lut = [] {
+        std::array<float, 1786> t{};
+        t[0] = 0.0f;
+        for (int i = 1; i < 1786; ++i)
+            t[i] = 1.0f / static_cast<float>(i);
+        return t;
+    }();
+    return lut;
+}
+
+inline float bilateral2p_wt(int cr, int cg, int cb, int csum, int sr, int sg, int sb, const float *inv_sum) {
+    const int diff = iabs(cr - sr) + iabs(cg - sg) + iabs(cb - sb);
+    const int sum = csum + sr + sg + sb;
+    const int d233 = 233 * diff;
+    if (d233 >= 35 * sum)
         return 0.0f;
-    return (w < 0.25f) ? w : 0.25f;
+    if (d233 <= 10 * sum)
+        return 0.25f;
+    return 0.35f - 2.33f * (static_cast<float>(diff) * inv_sum[sum]);
 }
 
 // Spatial weights: pow(1 - |d| / FRANGE, 1 / FSIGMA) for FRANGE = 3.0, FSIGMA = 0.65.
-constexpr float kSpatial[5] = {0.18448740f, 0.53590624f, 1.0f, 0.53590624f, 0.18448740f};
+constexpr float kSpatial2 = 0.18448740f;
+constexpr float kSpatial1 = 0.53590624f;
+
+inline void deband_accum_tap(std::uint32_t s, std::uint32_t c, int cr, int cg, int cb, int csum, float spatial,
+                             const float *inv_sum, float &same_w, float &sum_r, float &sum_g, float &sum_b,
+                             float &wsum) {
+    if (s == c) {
+        same_w += spatial * 0.25f;
+        return;
+    }
+    const int sr = static_cast<int>((s >> 16) & 0xffu);
+    const int sg = static_cast<int>((s >> 8) & 0xffu);
+    const int sb = static_cast<int>(s & 0xffu);
+    const float wt = bilateral2p_wt(cr, cg, cb, csum, sr, sg, sb, inv_sum);
+    if (wt <= 0.0f)
+        return;
+    const float weight = spatial * wt;
+    sum_r += weight * static_cast<float>(sr);
+    sum_g += weight * static_cast<float>(sg);
+    sum_b += weight * static_cast<float>(sb);
+    wsum += weight;
+}
+
+inline std::uint32_t deband_eval_5tap(std::uint32_t s0, std::uint32_t s1, std::uint32_t c, std::uint32_t s3,
+                                      std::uint32_t s4, const float *inv_sum) {
+    if (s0 == c && s1 == c && s3 == c && s4 == c)
+        return c;
+
+    const int cr = static_cast<int>((c >> 16) & 0xffu);
+    const int cg = static_cast<int>((c >> 8) & 0xffu);
+    const int cb = static_cast<int>(c & 0xffu);
+    const int csum = cr + cg + cb + 255;
+
+    // Center tap (d = 0): spatial = 1.0, wt(c, c) = 0.25.
+    float same_w = 0.25f;
+    float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f;
+    float wsum = 0.0f;
+
+    deband_accum_tap(s0, c, cr, cg, cb, csum, kSpatial2, inv_sum, same_w, sum_r, sum_g, sum_b, wsum);
+    deband_accum_tap(s1, c, cr, cg, cb, csum, kSpatial1, inv_sum, same_w, sum_r, sum_g, sum_b, wsum);
+    deband_accum_tap(s3, c, cr, cg, cb, csum, kSpatial1, inv_sum, same_w, sum_r, sum_g, sum_b, wsum);
+    deband_accum_tap(s4, c, cr, cg, cb, csum, kSpatial2, inv_sum, same_w, sum_r, sum_g, sum_b, wsum);
+
+    if (wsum == 0.0f)
+        return c;
+
+    const float inv = 1.0f / (wsum + same_w);
+    const int out_r = static_cast<int>((sum_r + same_w * static_cast<float>(cr)) * inv + 0.5f);
+    const int out_g = static_cast<int>((sum_g + same_w * static_cast<float>(cg)) * inv + 0.5f);
+    const int out_b = static_cast<int>((sum_b + same_w * static_cast<float>(cb)) * inv + 0.5f);
+    return 0xff000000u | (static_cast<std::uint32_t>(std::clamp(out_r, 0, 255)) << 16) |
+           (static_cast<std::uint32_t>(std::clamp(out_g, 0, 255)) << 8) |
+           static_cast<std::uint32_t>(std::clamp(out_b, 0, 255));
+}
 
 void deband_horizontal(const std::uint32_t *src, int w, std::uint32_t *mid, int first, int last) {
+    const float *inv_sum = bilateral_inv_sum_lut().data();
+    const int interior_end = std::max(2, w - 2);
     for (int y = first; y < last; ++y) {
         const std::uint32_t *srow = src + y * w;
         std::uint32_t *mrow = mid + y * w;
 
-        for (int x = 0; x < w; ++x) {
-            const std::uint32_t c = srow[x];
-            const int cr = static_cast<int>((c >> 16) & 0xffu);
-            const int cg = static_cast<int>((c >> 8) & 0xffu);
-            const int cb = static_cast<int>(c & 0xffu);
-
-            // Center tap (d = 0): spatial = 1.0, wt(c, c) = 0.25.
-            float same_w = 0.25f;
-            float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f;
-            float wsum = 0.0f;
-
-            if (x >= 2 && x < w - 2) {
-                for (int k = 0; k < 5; ++k) {
-                    if (k == 2)
-                        continue;
-                    const std::uint32_t s = srow[x + k - 2];
-                    if (s == c) {
-                        same_w += kSpatial[k] * 0.25f;
-                        continue;
-                    }
-                    const int sr = static_cast<int>((s >> 16) & 0xffu);
-                    const int sg = static_cast<int>((s >> 8) & 0xffu);
-                    const int sb = static_cast<int>(s & 0xffu);
-                    const float wt = bilateral2p_wt(cr, cg, cb, sr, sg, sb);
-                    if (wt <= 0.0f)
-                        continue;
-                    const float weight = kSpatial[k] * wt;
-                    sum_r += weight * static_cast<float>(sr);
-                    sum_g += weight * static_cast<float>(sg);
-                    sum_b += weight * static_cast<float>(sb);
-                    wsum += weight;
-                }
-            } else {
-                for (int k = 0; k < 5; ++k) {
-                    if (k == 2)
-                        continue;
-                    const std::uint32_t s = srow[clamp_coord(x + k - 2, w)];
-                    if (s == c) {
-                        same_w += kSpatial[k] * 0.25f;
-                        continue;
-                    }
-                    const int sr = static_cast<int>((s >> 16) & 0xffu);
-                    const int sg = static_cast<int>((s >> 8) & 0xffu);
-                    const int sb = static_cast<int>(s & 0xffu);
-                    const float wt = bilateral2p_wt(cr, cg, cb, sr, sg, sb);
-                    if (wt <= 0.0f)
-                        continue;
-                    const float weight = kSpatial[k] * wt;
-                    sum_r += weight * static_cast<float>(sr);
-                    sum_g += weight * static_cast<float>(sg);
-                    sum_b += weight * static_cast<float>(sb);
-                    wsum += weight;
-                }
-            }
-
-            if (wsum == 0.0f) {
-                mrow[x] = c;
-            } else {
-                const float inv = 1.0f / (wsum + same_w);
-                const int out_r = static_cast<int>((sum_r + same_w * static_cast<float>(cr)) * inv + 0.5f);
-                const int out_g = static_cast<int>((sum_g + same_w * static_cast<float>(cg)) * inv + 0.5f);
-                const int out_b = static_cast<int>((sum_b + same_w * static_cast<float>(cb)) * inv + 0.5f);
-                mrow[x] = 0xff000000u | (static_cast<std::uint32_t>(std::clamp(out_r, 0, 255)) << 16) |
-                          (static_cast<std::uint32_t>(std::clamp(out_g, 0, 255)) << 8) |
-                          static_cast<std::uint32_t>(std::clamp(out_b, 0, 255));
-            }
+        const int left_end = std::min(2, w);
+        for (int x = 0; x < left_end; ++x) {
+            mrow[x] = deband_eval_5tap(srow[clamp_coord(x - 2, w)], srow[clamp_coord(x - 1, w)], srow[x],
+                                       srow[clamp_coord(x + 1, w)], srow[clamp_coord(x + 2, w)], inv_sum);
+        }
+        for (int x = 2; x < interior_end; ++x) {
+            mrow[x] = deband_eval_5tap(srow[x - 2], srow[x - 1], srow[x], srow[x + 1], srow[x + 2], inv_sum);
+        }
+        for (int x = interior_end; x < w; ++x) {
+            mrow[x] = deband_eval_5tap(srow[clamp_coord(x - 2, w)], srow[clamp_coord(x - 1, w)], srow[x],
+                                       srow[clamp_coord(x + 1, w)], srow[clamp_coord(x + 2, w)], inv_sum);
         }
     }
 }
 
 void deband_vertical(const std::uint32_t *mid, int w, int h, std::uint32_t *dst, int first, int last) {
+    const float *inv_sum = bilateral_inv_sum_lut().data();
     for (int y = first; y < last; ++y) {
-        const std::uint32_t *rows[5] = {
-            mid + clamp_coord(y - 2, h) * w, mid + clamp_coord(y - 1, h) * w, mid + y * w,
-            mid + clamp_coord(y + 1, h) * w, mid + clamp_coord(y + 2, h) * w,
-        };
+        const std::uint32_t *r0 = mid + clamp_coord(y - 2, h) * w;
+        const std::uint32_t *r1 = mid + clamp_coord(y - 1, h) * w;
+        const std::uint32_t *r2 = mid + y * w;
+        const std::uint32_t *r3 = mid + clamp_coord(y + 1, h) * w;
+        const std::uint32_t *r4 = mid + clamp_coord(y + 2, h) * w;
         std::uint32_t *drow = dst + y * w;
 
         for (int x = 0; x < w; ++x) {
-            const std::uint32_t c = rows[2][x];
-            const int cr = static_cast<int>((c >> 16) & 0xffu);
-            const int cg = static_cast<int>((c >> 8) & 0xffu);
-            const int cb = static_cast<int>(c & 0xffu);
-
-            float same_w = 0.25f;
-            float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f;
-            float wsum = 0.0f;
-
-            for (int k = 0; k < 5; ++k) {
-                if (k == 2)
-                    continue;
-                const std::uint32_t s = rows[k][x];
-                if (s == c) {
-                    same_w += kSpatial[k] * 0.25f;
-                    continue;
-                }
-                const int sr = static_cast<int>((s >> 16) & 0xffu);
-                const int sg = static_cast<int>((s >> 8) & 0xffu);
-                const int sb = static_cast<int>(s & 0xffu);
-                const float wt = bilateral2p_wt(cr, cg, cb, sr, sg, sb);
-                if (wt <= 0.0f)
-                    continue;
-                const float weight = kSpatial[k] * wt;
-                sum_r += weight * static_cast<float>(sr);
-                sum_g += weight * static_cast<float>(sg);
-                sum_b += weight * static_cast<float>(sb);
-                wsum += weight;
-            }
-
-            if (wsum == 0.0f) {
-                drow[x] = c;
-            } else {
-                const float inv = 1.0f / (wsum + same_w);
-                const int out_r = static_cast<int>((sum_r + same_w * static_cast<float>(cr)) * inv + 0.5f);
-                const int out_g = static_cast<int>((sum_g + same_w * static_cast<float>(cg)) * inv + 0.5f);
-                const int out_b = static_cast<int>((sum_b + same_w * static_cast<float>(cb)) * inv + 0.5f);
-                drow[x] = 0xff000000u | (static_cast<std::uint32_t>(std::clamp(out_r, 0, 255)) << 16) |
-                          (static_cast<std::uint32_t>(std::clamp(out_g, 0, 255)) << 8) |
-                          static_cast<std::uint32_t>(std::clamp(out_b, 0, 255));
-            }
+            drow[x] = deband_eval_5tap(r0[x], r1[x], r2[x], r3[x], r4[x], inv_sum);
         }
     }
 }

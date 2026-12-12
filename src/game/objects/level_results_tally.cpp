@@ -28,7 +28,7 @@ extern "C" void level_results_tally_do_it(GXObject *gob) {
                     gob->gob_work1 += gob->gob_work1;
                 else
                     gob->gob_work1 = 0xfa;
-                AddVisualScore(gob, gob->gob_work1, gob->gob_xpos, gob->gob_ypos);
+                player_transition_state += gob->gob_work1;
                 SND_PlaySoundNoPosition(0x72, 0xff);
                 gob->gob_xpos += 0xe0000;
                 score_set_zero_padded_display_value(gob->gob_work0, gob->gob_work1);
@@ -69,7 +69,7 @@ extern "C" void level_results_tally_do_it(GXObject *gob) {
                 }
                 if (found) {
                     if (gob->gob_work1 >= 0x1f40) {
-                        AddVisualScore(gob, gob->gob_work1, gob->gob_xpos, gob->gob_ypos);
+                        player_transition_state += gob->gob_work1;
                         SND_PlaySoundNoPosition(0x72, 0xff);
                         score_set_zero_padded_display_value(3, gob->gob_work1);
                     } else {
@@ -77,7 +77,7 @@ extern "C" void level_results_tally_do_it(GXObject *gob) {
                             gob->gob_work1 = 0x7d0;
                         else
                             gob->gob_work1 += gob->gob_work1;
-                        AddVisualScore(gob, gob->gob_work1, gob->gob_xpos, gob->gob_ypos);
+                        player_transition_state += gob->gob_work1;
                         SND_PlaySoundNoPosition(0x72, 0xff);
                         score_set_zero_padded_display_value(2, gob->gob_work1);
                     }

@@ -1,3 +1,4 @@
+#include "gex/game/gob.h"
 #include "gex/game/object.h"
 #include "gex/engine/sprite_submit.h"
 #include "gex/engine/palette_source.h"
@@ -12,8 +13,10 @@ extern "C" void GOB_DisplayObject(GXObject *object) {
     unsigned int objectColour = object->gob_rect;
     void *decodedObjectPalette = object->plut();
     int worldX = object->gob_xpos, worldY = object->gob_ypos;
-    int screenX = worldX - gLevelM1PlayLevelStateFlag + (gRenderCameraOffsetX << 16);
-    int screenY = worldY - gLevelM1PlayLevelStateFlagSlot3;
+    int renderX, renderY;
+    gex_resolve_rider_render_position(object, renderX, renderY);
+    int screenX = renderX - gLevelM1PlayLevelStateFlag + (gRenderCameraOffsetX << 16);
+    int screenY = renderY - gLevelM1PlayLevelStateFlagSlot3;
     short offsetX, offsetY;
     if ((object->gob_flags2 & 0x01000000) == 0 && object->gob_lastDrawFrame - gGameFrameCounter == -1) {
         int delta = worldX - object->gob_lastDrawX;
