@@ -19,7 +19,6 @@ enum class Action : unsigned {
     Whip,
     Lash,
     Run,
-    AlternateLash,
     // Leftover 3DO/PS1 pause bit (drives ProcessPaused() black-screen loop, not vanilla PC pause).
     LegacyConsolePause,
     Exit,

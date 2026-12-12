@@ -184,6 +184,26 @@ extern "C" void gex_android_apply_avoid_notch(int enabled) {
     env->DeleteLocalRef(activity);
 }
 
+extern "C" void gex_android_open_touch_editor() {
+    JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+    if (!env)
+        return;
+    jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
+    if (!activity)
+        return;
+    jclass clazz = env->GetObjectClass(activity);
+    if (clazz) {
+        jmethodID mid = env->GetMethodID(clazz, "openTouchEditor", "()V");
+        if (mid) {
+            env->CallVoidMethod(activity, mid);
+        }
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        env->DeleteLocalRef(clazz);
+    }
+    env->DeleteLocalRef(activity);
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_gex_port_GexActivity_nativeSetTouchButton(JNIEnv *, jobject, jint buttonId,
                                                                                      jboolean pressed) {
     if (buttonId == kBtnPause) {

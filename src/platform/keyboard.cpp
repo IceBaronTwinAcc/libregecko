@@ -63,7 +63,7 @@ gex::InputFrame gex::VideoWindow::read_actions(bool sample_primary) {
         if (stick.buttons & gKeyBindings[9].key)
             frame.secondary |= action(Action::Whip);
         if (stick.buttons & gKeyBindings[10].key)
-            frame.secondary |= action(Action::Lash) | action(Action::AlternateLash);
+            frame.secondary |= action(Action::Lash);
         if (stick.buttons & gKeyBindings[11].key)
             frame.secondary |= action(Action::Run);
         if (stick.y < JOYSTICK_yRange1 - JOYSTICK_yRange2)

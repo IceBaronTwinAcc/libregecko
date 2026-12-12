@@ -15,6 +15,7 @@ bool pause_gameplay() {
     if (gGameLevelFlowState != 1 || gDemoShowing || gLevelM1ExitLevelStateFlag ||
         (gCurrentLevelIndex >= 63 && gCurrentLevelIndex <= 69) || gGraphicsRedrawRequested || gex_pause_menu_active())
         return false;
+    gex_music_set_pause_fade(256, 1);
     gGraphicsRedrawRequested = 1;
     gMusicPlaybackPaused = 1;
     return true;
@@ -28,6 +29,7 @@ void apply_pause_input(InputFrame &frame) {
     } else if (gGraphicsRedrawRequested && gMusicPlaybackPaused) {
         gGraphicsRedrawRequested = 0;
         gMusicPlaybackPaused = 0;
+        gex_music_set_pause_fade(256, 0);
     } else if (!pause_gameplay() && !frame.character) {
         frame.character = 0x1b;
     }
@@ -72,9 +74,9 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
     constexpr struct {
         unsigned mask;
         Action mapped;
-    } bindings[] = {{PadUp, Action::Up},       {PadDown, Action::Down},          {PadLeft, Action::Left},
-                    {PadRight, Action::Right}, {PadSouth, Action::Jump},         {PadWest, Action::Whip},
-                    {PadEast, Action::Lash},   {PadNorth | PadRun, Action::Run}, {PadAltLash, Action::AlternateLash}};
+    } bindings[] = {{PadUp, Action::Up},       {PadDown, Action::Down}, {PadLeft, Action::Left},
+                    {PadRight, Action::Right}, {PadSouth, Action::Jump}, {PadWest, Action::Whip},
+                    {PadEast, Action::Lash},   {PadNorth, Action::Run}};
     if (sample_primary)
         for (const auto &binding : bindings)
             if (pad.buttons & binding.mask)

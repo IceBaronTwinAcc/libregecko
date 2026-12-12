@@ -61,4 +61,7 @@ void VSIT_ForceVoiceSituation(unsigned int voice);
 unsigned int VSIT_ForcedVoiceSituationReady(void);
 void VSIT_MarkForPlay(int voiceEffectId, int voiceSetId);
 void VSIT_UnforceVoiceSituation(void);
+void gex_music_set_pause_fade(int gain, int fading);
+int gex_music_effective_volume(void);
+int gex_music_pause_fading(void);
 }

@@ -41,7 +41,7 @@ void gex_sound_worker_step_once(void) {
         return;
     }
 
-    if (gMusicPlaybackPaused) {
+    if (gMusicPlaybackPaused && !gex_music_pause_fading()) {
         if (gMusicStreamReady) {
             if (music_stream_audio_buffer)
                 audio_stop(music_stream_audio_buffer);
@@ -86,10 +86,11 @@ void gex_sound_worker_step_once(void) {
             SoundThreadCloseMusic();
             music_refill_stream_buffer();
         }
-        if (gMusicAppliedVolume != gMusicPlaybackVolume) {
-            gMusicAppliedVolume = gMusicPlaybackVolume;
+        const int targetVolume = gex_music_effective_volume();
+        if (gMusicAppliedVolume != targetVolume) {
+            gMusicAppliedVolume = targetVolume;
             if (music_stream_audio_buffer)
-                audio_volume(music_stream_audio_buffer, gMusicPlaybackVolume);
+                audio_volume(music_stream_audio_buffer, targetVolume);
         }
     } else {
         music_stream_buffer_half_state = 0;
@@ -134,16 +135,17 @@ void SoundThread() {
                     SoundThreadCloseMusic();
                     music_refill_stream_buffer();
                 }
-                if (gMusicAppliedVolume != gMusicPlaybackVolume) {
-                    gMusicAppliedVolume = gMusicPlaybackVolume;
+                const int targetVolume = gex_music_effective_volume();
+                if (gMusicAppliedVolume != targetVolume) {
+                    gMusicAppliedVolume = targetVolume;
                     if (music_stream_audio_buffer)
-                        audio_volume(music_stream_audio_buffer, gMusicPlaybackVolume);
+                        audio_volume(music_stream_audio_buffer, targetVolume);
                 }
             } else {
                 music_stream_buffer_half_state = 0;
                 gVoiceEffectRequestPending = 0;
             }
-            suspend = gMusicPlaybackPaused != 0;
+            suspend = gMusicPlaybackPaused != 0 && !gex_music_pause_fading();
             if (suspend) {
                 if (music_stream_audio_buffer)
                     audio_stop(music_stream_audio_buffer);
@@ -158,7 +160,7 @@ void SoundThread() {
                     const gex::AudioStreamGuard lock;
                     if (gAudioWorkerStopRequested)
                         break;
-                    if (!gMusicPlaybackPaused) {
+                    if (!gMusicPlaybackPaused || gex_music_pause_fading()) {
                         gMusicStreamReady = 1;
                         if (music_stream_audio_buffer && !music_stream_buffer_half_state)
                             audio_play(music_stream_audio_buffer, true);

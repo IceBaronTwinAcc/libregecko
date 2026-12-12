@@ -3,6 +3,7 @@
 #include "gex/engine/archive_file.h"
 #include "gex/engine/graphics_storage.h"
 #include "gex/engine/audio_api.h"
+#include "gex/engine/perf_overlay.h"
 #include "gex/engine/render_api.h"
 
 extern "C" short gMenuPauseControlKeys[];
@@ -1083,7 +1084,9 @@ class DreamcastPvrRenderer final : public RendererBackend {
         }
 
         const bool crossfade = pause_backdrop_vram_ && pause_overlay_alpha_;
-        if (!tr.empty() || has_pt_overbright || has_pt_bilinear_tr_ || draw_pause_overlay || crossfade || hud_font_vram_) {
+        const bool draw_perf_hud = hud_font_vram_ && gex_settings_perf_overlay_enabled();
+        if (!tr.empty() || has_pt_overbright || has_pt_bilinear_tr_ || draw_pause_overlay || crossfade ||
+            draw_perf_hud) {
             pvr_list_begin(PVR_LIST_TR_POLY);
             if (has_pt_overbright)
                 submit_overbright_pt_list(pt, sx, sy, y_off, full_step);
@@ -1095,14 +1098,15 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 submit_pause_overlay();
             if (crossfade)
                 submit_backdrop(true);
-            if (hud_font_vram_)
+            if (draw_perf_hud)
                 submit_perf_hud();
             pvr_list_finish();
         }
 
         pvr_scene_finish();
 
-        update_perf_hud();
+        gex::perf_overlay_add_wait_us((t_wait - t0) + frame_idle_us_);
+        gex::perf_overlay_on_frame();
         accum_uploads_ += frame_uploads_;
         const std::uint64_t t1 = timer_us_gettime64();
         const std::uint64_t prep_total = t_prep - t_wait;
@@ -2486,54 +2490,29 @@ class DreamcastPvrRenderer final : public RendererBackend {
     static constexpr int kHudFontHeight = 16;
     static constexpr int kHudGlyphSize = 8;
     static constexpr int kHudGlyphsPerRow = kHudFontWidth / kHudGlyphSize;
-    static constexpr char kHudGlyphChars[] = "0123456789.FPSmsLXY-";
 
     void init_perf_hud() {
-        static constexpr std::uint8_t kGlyphs[][7] = {
-            {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}, // 0
-            {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}, // 1
-            {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F}, // 2
-            {0x0E, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0E}, // 3
-            {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}, // 4
-            {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}, // 5
-            {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}, // 6
-            {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}, // 7
-            {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}, // 8
-            {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}, // 9
-            {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}, // .
-            {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}, // F
-            {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}, // P
-            {0x0E, 0x11, 0x10, 0x0E, 0x01, 0x11, 0x0E}, // S
-            {0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15}, // m
-            {0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E}, // s
-            {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}, // L
-            {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}, // X
-            {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}, // Y
-            {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}, // -
-        };
-        constexpr int glyph_count = sizeof(kGlyphs) / sizeof(kGlyphs[0]);
-        static_assert(glyph_count == sizeof(kHudGlyphChars) - 1);
-        static_assert(glyph_count <= kHudGlyphsPerRow * (kHudFontHeight / kHudGlyphSize));
+        static_assert(gex::kPerfOverlayGlyphCount <= kHudGlyphsPerRow * (kHudFontHeight / kHudGlyphSize));
 
         alignas(32) std::uint16_t tex[kHudFontWidth * kHudFontHeight]{};
         hud_font_vram_ = pvr_mem_malloc(sizeof(tex));
         if (!hud_font_vram_)
             return;
 
-        for (int g = 0; g < glyph_count; ++g) {
-            const int gx = (g % kHudGlyphsPerRow) * kHudGlyphSize;
-            const int gy = (g / kHudGlyphsPerRow) * kHudGlyphSize;
-            for (int row = 0; row < 7; ++row) {
-                const std::uint8_t bits = kGlyphs[g][row];
-                for (int col = 0; col < 5; ++col) {
+        for (std::size_t g = 0; g < gex::kPerfOverlayGlyphCount; ++g) {
+            const int gx = (static_cast<int>(g) % kHudGlyphsPerRow) * kHudGlyphSize;
+            const int gy = (static_cast<int>(g) / kHudGlyphsPerRow) * kHudGlyphSize;
+            for (int row = 0; row < gex::kPerfOverlayGlyphHeight; ++row) {
+                const std::uint8_t bits = gex::kPerfOverlayGlyphs[g][row];
+                for (int col = 0; col < gex::kPerfOverlayGlyphWidth; ++col) {
                     if (bits & (0x10u >> col)) {
                         tex[(gy + row + 1) * kHudFontWidth + gx + col + 2] = 0x8000u; // 1px black drop shadow
                     }
                 }
             }
-            for (int row = 0; row < 7; ++row) {
-                const std::uint8_t bits = kGlyphs[g][row];
-                for (int col = 0; col < 5; ++col) {
+            for (int row = 0; row < gex::kPerfOverlayGlyphHeight; ++row) {
+                const std::uint8_t bits = gex::kPerfOverlayGlyphs[g][row];
+                for (int col = 0; col < gex::kPerfOverlayGlyphWidth; ++col) {
                     if (bits & (0x10u >> col)) {
                         tex[(gy + row) * kHudFontWidth + gx + col + 1] = 0xFFFFu; // crisp opaque white glyph
                     }
@@ -2555,52 +2534,16 @@ class DreamcastPvrRenderer final : public RendererBackend {
         cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
         pvr_poly_compile(&hdr_hud_font_, &cxt);
 
-        std::snprintf(hud_text_, sizeof(hud_text_), "0.0FPS 0.0ms");
-        hud_argb_ = 0xFFFFFFFFu;
-        hud_last_us_ = timer_us_gettime64();
-        hud_frames_ = 0;
-    }
-
-    void update_perf_hud() {
-        ++hud_frames_;
-        const std::uint64_t now = timer_us_gettime64();
-        if (hud_last_us_ == 0) {
-            hud_last_us_ = now;
-            return;
-        }
-        const std::uint64_t dt_us = now - hud_last_us_;
-        if (dt_us < 250000u)
-            return;
-        const std::uint32_t fps_x10 = static_cast<std::uint32_t>((static_cast<std::uint64_t>(hud_frames_) * 10000000u) / dt_us);
-        const std::uint32_t ft_x10 =
-            static_cast<std::uint32_t>((dt_us * 10u + static_cast<std::uint64_t>(hud_frames_) * 500u) /
-                                       (static_cast<std::uint64_t>(hud_frames_) * 1000u));
-        std::snprintf(hud_text_, sizeof(hud_text_), "%u.%uFPS %u.%ums",
-                      static_cast<unsigned>(fps_x10 / 10u), static_cast<unsigned>(fps_x10 % 10u),
-                      static_cast<unsigned>(ft_x10 / 10u), static_cast<unsigned>(ft_x10 % 10u));
-        if (fps_x10 >= 500u)
-            hud_argb_ = 0xFFFFFFFFu; // white >= 50 fps
-        else if (fps_x10 >= 280u)
-            hud_argb_ = 0xFFFFFF60u; // yellow 28..50 fps
-        else
-            hud_argb_ = 0xFFFF6060u; // red < 28 fps
-        hud_last_us_ = now;
-        hud_frames_ = 0;
+        gex::perf_overlay_reset();
     }
 
     void submit_perf_hud() {
-        const std::size_t len = std::strlen(hud_text_);
-        if (len == 0)
+        const gex::PerfOverlaySnapshot snap = gex::perf_overlay_snapshot();
+        const std::size_t len = std::strlen(snap.line1);
+        if (!snap.enabled || len == 0)
             return;
-        char location[32]{};
-        if (gLevelLoadedLevelIndex >= 0 && gLevelLoadedLevelIndex == gCurrentLevelIndex && gLevelTileDrawingEnabled &&
-            gBlockAnims && gBlockAnims->map && gPlayerObject) {
-            std::snprintf(location, sizeof(location), "L%d X%d Y%d", gLevelLoadedLevelIndex,
-                          static_cast<int>(gPlayerObject->gob_xpos >> 16),
-                          static_cast<int>(gPlayerObject->gob_ypos >> 16));
-        }
-        const std::size_t location_len = std::strlen(location);
-        constexpr float kCharStep = 7.0f;
+        const std::size_t location_len = std::strlen(snap.line2);
+        constexpr float kCharStep = static_cast<float>(gex::kPerfOverlayCharStep);
         const float text_w = static_cast<float>(std::max(len, location_len)) * kCharStep;
         const float box_w = text_w + 6.0f;
         const float box_x = static_cast<float>(kScreenWidth) * 0.5f - box_w * 0.5f;
@@ -2636,9 +2579,9 @@ class DreamcastPvrRenderer final : public RendererBackend {
         *fg_hdr = hdr_hud_font_;
         pvr_dr_commit(fg_hdr);
 
-        submit_hud_line(dr, hud_text_, len, kCharStep, kBoxY + 2.0f, hud_argb_);
+        submit_hud_line(dr, snap.line1, len, kCharStep, kBoxY + 2.0f, snap.line1_argb);
         if (location_len)
-            submit_hud_line(dr, location, location_len, kCharStep, kBoxY + 12.0f, 0xFFFFFFFFu);
+            submit_hud_line(dr, snap.line2, location_len, kCharStep, kBoxY + 12.0f, 0xFFFFFFFFu);
         pvr_dr_finish();
     }
 
@@ -2646,8 +2589,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
                                 std::uint32_t color) {
         float cx = (static_cast<float>(kScreenWidth) - static_cast<float>(len) * step) * 0.5f;
         for (std::size_t idx = 0; idx < len; ++idx) {
-            if (const char *glyph = std::strchr(kHudGlyphChars, text[idx])) {
-                const int g = static_cast<int>(glyph - kHudGlyphChars);
+            if (const char *glyph = std::strchr(gex::kPerfOverlayGlyphChars, text[idx])) {
+                const int g = static_cast<int>(glyph - gex::kPerfOverlayGlyphChars);
                 const int gx = (g % kHudGlyphsPerRow) * kHudGlyphSize;
                 const int gy = (g / kHudGlyphsPerRow) * kHudGlyphSize;
                 const float u0 = static_cast<float>(gx) / kHudFontWidth;
@@ -2755,10 +2698,6 @@ class DreamcastPvrRenderer final : public RendererBackend {
 
     pvr_ptr_t hud_font_vram_{nullptr};
     pvr_poly_hdr_t hdr_hud_font_{};
-    std::uint64_t hud_last_us_{0};
-    std::uint32_t hud_frames_{0};
-    std::uint32_t hud_argb_{0xFFFFFFFFu};
-    char hud_text_[32]{};
 };
 
 } // namespace

@@ -1,3 +1,4 @@
+#include "gex/engine/perf_overlay.h"
 #include "gex/platform/timer.h"
 #include "gex/platform/fs.h"
 #include "gex/platform/renderer.h"
@@ -28,9 +29,12 @@ int UpdateTimer(void) {
     }
     if (scheduleLateness >= 0)
         return scheduleLateness < 33;
-    while (currentTime < gTimerCurrentFrameCount) {
-        gex_sleep(0);
-        currentTime = gex_milliseconds();
+    {
+        gex::PerfWaitScope wait_scope;
+        while (currentTime < gTimerCurrentFrameCount) {
+            gex_sleep(0);
+            currentTime = gex_milliseconds();
+        }
     }
     return 1;
 }

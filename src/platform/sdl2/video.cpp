@@ -1,4 +1,5 @@
 #include "gex/platform/video.h"
+#include "gex/engine/perf_overlay.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/settings.h"
 #include "gex/platform/pixel_scaler.h"
@@ -623,6 +624,15 @@ class SdlWindow final : public gex::VideoWindow {
         set_output_mode(next_mode);
     }
 
+    void present_renderer() {
+        if (vsync) {
+            gex::PerfWaitScope wait_scope;
+            SDL_RenderPresent(renderer);
+        } else {
+            SDL_RenderPresent(renderer);
+        }
+    }
+
     void paint() {
         int outW = 0, outH = 0;
         if (SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
@@ -631,7 +641,7 @@ class SdlWindow final : public gex::VideoWindow {
         SDL_Texture *active = (presenting_rgb && rgb_texture) ? rgb_texture : texture;
         if (!active) {
             SDL_RenderClear(renderer);
-            SDL_RenderPresent(renderer);
+            present_renderer();
             return;
         }
 
@@ -655,7 +665,7 @@ class SdlWindow final : public gex::VideoWindow {
                 SDL_SetRenderTarget(renderer, nullptr);
                 SDL_RenderClear(renderer);
                 SDL_RenderCopy(renderer, sharp_target, nullptr, &dst);
-                SDL_RenderPresent(renderer);
+                present_renderer();
                 return;
             }
 #if SDL_VERSION_ATLEAST(2, 0, 12)
@@ -666,13 +676,13 @@ class SdlWindow final : public gex::VideoWindow {
 #if SDL_VERSION_ATLEAST(2, 0, 12)
             SDL_SetTextureScaleMode(active, SDL_ScaleModeNearest);
 #endif
-            SDL_RenderPresent(renderer);
+            present_renderer();
             return;
         }
 
         SDL_RenderClear(renderer);
         SDL_RenderCopy(renderer, active, nullptr, &dst);
-        SDL_RenderPresent(renderer);
+        present_renderer();
     }
 
     SDL_Window *window = nullptr;

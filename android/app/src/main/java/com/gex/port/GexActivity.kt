@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Bundle
-import android.util.TypedValue
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -20,44 +19,20 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.swordfish.radialgamepad.library.RadialGamePad
-import com.swordfish.radialgamepad.library.config.ButtonConfig
-import com.swordfish.radialgamepad.library.config.CrossConfig
-import com.swordfish.radialgamepad.library.config.PrimaryDialConfig
-import com.swordfish.radialgamepad.library.config.RadialGamePadConfig
-import com.swordfish.radialgamepad.library.config.RadialGamePadTheme
-import com.swordfish.radialgamepad.library.config.SecondaryDialConfig
-import com.swordfish.radialgamepad.library.event.Event
-import com.swordfish.radialgamepad.library.haptics.HapticConfig
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import org.libsdl.app.SDLActivity
 
 class GexActivity : SDLActivity() {
 
-    companion object {
-        private const val DIAL_DPAD = 100
-        private const val BTN_JUMP = 1
-        private const val BTN_WHIP = 2
-        private const val BTN_LASH = 3
-        private const val BTN_RUN = 4
-        private const val BTN_PAUSE = 5
-    }
-
-    private val padScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var leftPad: RadialGamePad? = null
-    private var rightPad: RadialGamePad? = null
-    private var leftCollectorJob: Job? = null
-    private var rightCollectorJob: Job? = null
+    private var touchOverlay: TouchControlsOverlayView? = null
+    private var editorBar: TouchEditorBar? = null
+    private var savedLayoutBeforeEdit: List<TouchControlItem>? = null
+    private var layoutItems: MutableList<TouchControlItem> = mutableListOf()
 
     private var dpadStyle: Int = 0
     private var touchOpacity: Int = 70
     private var touchScale: Int = 100
     private var touchHaptics: Int = 1
+    private var touchSettingsInitialized: Boolean = false
     private var physicalControllerConnected: Boolean = false
     private var externalInputConnected: Boolean = false
     private var externalInputObserved: Boolean = false
@@ -98,7 +73,13 @@ class GexActivity : SDLActivity() {
         inputManager = getSystemService(Context.INPUT_SERVICE) as? InputManager
         inputManager?.registerInputDeviceListener(inputDeviceListener, null)
         externalInputConnected = hasHardwareKeyboardOrJoystick()
-        rebuildTouchOverlay()
+        layoutItems = TouchLayoutStore.load(this, dpadStyle)
+        setupTouchOverlay()
+    }
+
+    override fun onPause() {
+        touchOverlay?.releaseAllInputs()
+        super.onPause()
     }
 
     override fun onResume() {
@@ -130,21 +111,29 @@ class GexActivity : SDLActivity() {
             hideSystemBars()
             updateCutoutInsetsFromRoot()
             applyDisplayCutoutInsets()
+        } else {
+            touchOverlay?.releaseAllInputs()
         }
     }
 
     override fun onDestroy() {
         inputManager?.unregisterInputDeviceListener(inputDeviceListener)
         inputManager = null
-        padScope.cancel()
         super.onDestroy()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                nativeTriggerBack()
+                if (touchOverlay?.isEditMode() == true) {
+                    exitTouchEditor(save = false)
+                } else {
+                    nativeTriggerBack()
+                }
             }
+            return true
+        }
+        if (touchOverlay?.isEditMode() == true) {
             return true
         }
         if (event.action == KeyEvent.ACTION_DOWN && isExternalInputKeyEvent(event)) {
@@ -188,17 +177,33 @@ class GexActivity : SDLActivity() {
     @Suppress("unused")
     fun applyTouchSettings(style: Int, opacity: Int, scale: Int, haptics: Int) {
         runOnUiThread {
-            val needRebuild = (style != dpadStyle) || (haptics != touchHaptics) || (scale != touchScale)
+            val isInitial = !touchSettingsInitialized
+            touchSettingsInitialized = true
+            val styleChanged = (style != dpadStyle)
             dpadStyle = style
             touchOpacity = opacity.coerceIn(10, 100)
             touchScale = scale.coerceIn(70, 130)
             touchHaptics = haptics
 
-            if (needRebuild) {
-                rebuildTouchOverlay()
-            } else {
-                applyOverlayAppearance()
+            if (isInitial) {
+                if (!TouchLayoutStore.hasSavedLayout(this)) {
+                    layoutItems = TouchLayoutStore.defaultLayout(dpadStyle)
+                    touchOverlay?.setLayoutItems(layoutItems)
+                }
+            } else if (styleChanged && TouchLayoutStore.applyDpadStyle(layoutItems, dpadStyle)) {
+                touchOverlay?.setLayoutItems(layoutItems)
+                if (TouchLayoutStore.hasSavedLayout(this)) {
+                    TouchLayoutStore.save(this, layoutItems)
+                }
             }
+            applyOverlayAppearance()
+        }
+    }
+
+    @Suppress("unused")
+    fun openTouchEditor() {
+        runOnUiThread {
+            enterTouchEditor()
         }
     }
 
@@ -357,119 +362,105 @@ class GexActivity : SDLActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 
-    private fun dpToPx(dp: Float): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, resources.displayMetrics).toInt()
-
-    private fun hapticConfig(): HapticConfig = when (touchHaptics) {
-        0 -> HapticConfig.OFF
-        2 -> HapticConfig.PRESS_AND_RELEASE
-        else -> HapticConfig.PRESS
-    }
-
-    private fun padTheme(): RadialGamePadTheme = RadialGamePadTheme(
-        normalColor = Color.argb(190, 42, 54, 46),
-        pressedColor = Color.argb(235, 96, 200, 96),
-        textColor = Color.WHITE,
-        backgroundColor = Color.argb(110, 16, 24, 18),
-        lightColor = Color.argb(160, 150, 230, 140),
-        strokeWidthDp = 1.5f,
-        normalStrokeColor = Color.argb(190, 140, 180, 145),
-        lightStrokeColor = Color.argb(190, 160, 240, 150),
-        backgroundStrokeColor = Color.argb(120, 90, 130, 95),
-    )
-
-    private fun buildLeftConfig(): RadialGamePadConfig {
-        val primary = if (dpadStyle == 1) {
-            PrimaryDialConfig.Stick(
-                id = DIAL_DPAD,
-                contentDescription = "Analog Stick",
-            )
-        } else {
-            PrimaryDialConfig.Cross(
-                CrossConfig(
-                    id = DIAL_DPAD,
-                    useDiagonals = true,
-                ),
-            )
-        }
-
-        return RadialGamePadConfig(
-            sockets = 6,
-            primaryDial = primary,
-            secondaryDials = listOf(
-                SecondaryDialConfig.SingleButton(
-                    index = 2,
-                    scale = 0.85f,
-                    distance = 0.1f,
-                    buttonConfig = ButtonConfig(
-                        id = BTN_PAUSE,
-                        iconId = R.drawable.ic_pause,
-                        contentDescription = "Pause",
-                    ),
-                ),
-            ),
-            haptic = hapticConfig(),
-            theme = padTheme(),
-            preferScreenTouchCoordinates = true,
-        )
-    }
-
-    private fun buildRightConfig(): RadialGamePadConfig {
-        return RadialGamePadConfig(
-            sockets = 6,
-            primaryDial = PrimaryDialConfig.PrimaryButtons(
-                dials = listOf(
-                    ButtonConfig(id = BTN_LASH, label = "LASH", contentDescription = "Lash"),
-                    ButtonConfig(id = BTN_RUN, label = "RUN", contentDescription = "Run"),
-                    ButtonConfig(id = BTN_WHIP, label = "WHIP", contentDescription = "Whip"),
-                    ButtonConfig(id = BTN_JUMP, label = "JUMP", contentDescription = "Jump"),
-                ),
-                allowMultiplePressesSingleFinger = true,
-            ),
-            secondaryDials = listOf(
-                SecondaryDialConfig.Empty(index = 2, spread = 1, scale = 0.85f, distance = 0.1f),
-            ),
-            haptic = hapticConfig(),
-            theme = padTheme(),
-            preferScreenTouchCoordinates = true,
-        )
-    }
-
-    private fun rebuildTouchOverlay() {
+    private fun setupTouchOverlay() {
         val root = mLayout ?: return
+        touchOverlay?.let { root.removeView(it) }
 
-        leftCollectorJob?.cancel()
-        rightCollectorJob?.cancel()
-        leftPad?.let { root.removeView(it) }
-        rightPad?.let { root.removeView(it) }
+        val overlay = TouchControlsOverlayView(this).apply {
+            setLayoutItems(layoutItems)
+            inputListener = object : TouchControlsOverlayView.InputListener {
+                override fun onDirectionChanged(xAxis: Float, yAxis: Float) {
+                    nativeSetTouchDirection(xAxis, yAxis)
+                }
 
-        val padSizePx = dpToPx(220f * (touchScale / 100f))
-        val marginDp = 12f
+                override fun onButtonChanged(buttonId: Int, pressed: Boolean) {
+                    nativeSetTouchButton(buttonId, pressed)
+                }
+            }
+            editListener = object : TouchControlsOverlayView.EditListener {
+                override fun onSelectionChanged(selected: TouchControlItem?) {
+                    editorBar?.updateSelection(selected)
+                }
 
-        val newLeft = RadialGamePad(buildLeftConfig(), marginDp, this)
-        val leftParams = RelativeLayout.LayoutParams(padSizePx, padSizePx).apply {
-            addRule(RelativeLayout.ALIGN_PARENT_START)
-            addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
+                override fun onDragNearTopChanged(nearTop: Boolean) {
+                    editorBar?.setDockedAtBottom(nearTop)
+                }
+            }
         }
-        root.addView(newLeft, leftParams)
+        val params = RelativeLayout.LayoutParams(
+            RelativeLayout.LayoutParams.MATCH_PARENT,
+            RelativeLayout.LayoutParams.MATCH_PARENT,
+        )
+        root.addView(overlay, params)
+        touchOverlay = overlay
+        applyOverlayAppearance()
+    }
 
-        val newRight = RadialGamePad(buildRightConfig(), marginDp, this)
-        val rightParams = RelativeLayout.LayoutParams(padSizePx, padSizePx).apply {
-            addRule(RelativeLayout.ALIGN_PARENT_END)
-            addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
+    private fun enterTouchEditor() {
+        val root = mLayout ?: return
+        val overlay = touchOverlay ?: return
+        if (overlay.isEditMode()) return
+
+        savedLayoutBeforeEdit = layoutItems.map { it.copyItem() }
+        overlay.setLayoutItems(layoutItems)
+        overlay.setEditMode(true, touchOpacity)
+
+        val bar = TouchEditorBar(
+            this,
+            object : TouchEditorBar.Callbacks {
+                override fun onAddRequested(type: TouchControlType) {
+                    overlay.addControl(type)
+                }
+
+                override fun onRemoveSelected() {
+                    overlay.removeSelectedControl()
+                }
+
+                override fun onScaleDelta(delta: Float) {
+                    overlay.adjustSelectedScale(delta)
+                }
+
+                override fun onResetDefaults() {
+                    val defaults = TouchLayoutStore.defaultLayout(dpadStyle)
+                    overlay.setLayoutItems(defaults)
+                    editorBar?.updateSelection(overlay.getSelectedItem())
+                }
+
+                override fun onSave() {
+                    exitTouchEditor(save = true)
+                }
+
+                override fun onCancel() {
+                    exitTouchEditor(save = false)
+                }
+
+                override fun currentItems(): List<TouchControlItem> = overlay.getLayoutItems()
+            },
+        )
+        root.addView(bar.view, bar.layoutParams(atBottom = false))
+        bar.updateSelection(overlay.getSelectedItem())
+        editorBar = bar
+        applyOverlayAppearance()
+    }
+
+    private fun exitTouchEditor(save: Boolean) {
+        val root = mLayout ?: return
+        val overlay = touchOverlay ?: return
+        if (!overlay.isEditMode()) return
+
+        if (save) {
+            layoutItems = overlay.getLayoutItems().toMutableList()
+            TouchLayoutStore.save(this, layoutItems)
+        } else {
+            val previous = savedLayoutBeforeEdit ?: TouchLayoutStore.load(this, dpadStyle)
+            layoutItems = previous.map { it.copyItem() }.toMutableList()
+            overlay.setLayoutItems(layoutItems)
         }
-        root.addView(newRight, rightParams)
+        savedLayoutBeforeEdit = null
 
-        leftPad = newLeft
-        rightPad = newRight
-
-        leftCollectorJob = padScope.launch {
-            newLeft.events().collect { handlePadEvent(it) }
-        }
-        rightCollectorJob = padScope.launch {
-            newRight.events().collect { handlePadEvent(it) }
-        }
-
+        editorBar?.let { root.removeView(it.view) }
+        editorBar = null
+        overlay.setEditMode(false, touchOpacity)
         applyOverlayAppearance()
     }
 
@@ -524,35 +515,19 @@ class GexActivity : SDLActivity() {
     }
 
     private fun applyOverlayAppearance() {
-        val visible = hasTouchscreen() &&
-            !physicalControllerConnected &&
-            !externalInputConnected &&
-            !externalInputObserved
+        val overlay = touchOverlay ?: return
+        val editing = overlay.isEditMode()
+        val visible = editing || (
+            hasTouchscreen() &&
+                !physicalControllerConnected &&
+                !externalInputConnected &&
+                !externalInputObserved
+            )
         val visibility = if (visible) View.VISIBLE else View.GONE
-        val alpha = touchOpacity / 100f
-
-        leftPad?.let {
-            it.visibility = visibility
-            it.alpha = alpha
+        if (visibility != View.VISIBLE) {
+            overlay.releaseAllInputs()
         }
-        rightPad?.let {
-            it.visibility = visibility
-            it.alpha = alpha
-        }
-    }
-
-    private fun handlePadEvent(event: Event) {
-        when (event) {
-            is Event.Direction -> {
-                if (event.id == DIAL_DPAD) {
-                    nativeSetTouchDirection(event.xAxis, event.yAxis)
-                }
-            }
-            is Event.Button -> {
-                val pressed = event.action == KeyEvent.ACTION_DOWN
-                nativeSetTouchButton(event.id, pressed)
-            }
-            is Event.Gesture -> Unit
-        }
+        overlay.visibility = visibility
+        overlay.setAppearance(touchOpacity, touchScale, touchHaptics)
     }
 }

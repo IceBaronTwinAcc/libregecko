@@ -1,3 +1,4 @@
+#include "gex/engine/perf_overlay.h"
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
 #include "gex/platform/pixel_scaler.h"
@@ -141,6 +142,7 @@ int main() {
     assert(gex_settings_reload() == 0);
     GexSettings *opt = gex_settings_mut();
     assert(opt->pause_on_controller_disconnect == 1);
+    assert(opt->performance_overlay == 0);
     assert(opt->avoid_notch == 1);
     assert(opt->windowed_scale == 3);
     assert(opt->upscale_filter == GEX_UPSCALE_NONE);
@@ -161,6 +163,7 @@ int main() {
     opt->hints_in_levels = 0;
     opt->hints_on_level_map = 0;
     opt->pause_on_controller_disconnect = 0;
+    opt->performance_overlay = 1;
     opt->avoid_notch = 0;
     assert(gex_settings_save() == 1);
 
@@ -181,6 +184,7 @@ int main() {
     opt->hints_in_levels = 1;
     opt->hints_on_level_map = 1;
     opt->pause_on_controller_disconnect = 1;
+    opt->performance_overlay = 0;
     opt->avoid_notch = 1;
 
     assert(gex_settings_reload() == 1);
@@ -201,11 +205,12 @@ int main() {
     assert(reloaded->hints_in_levels == 0);
     assert(reloaded->hints_on_level_map == 0);
     assert(reloaded->pause_on_controller_disconnect == 0);
+    assert(reloaded->performance_overlay == 1);
     assert(reloaded->avoid_notch == 0);
 
     // Load checksum-valid settings with retired Super-xBR, 2xSaI, and MMPX IDs.
     constexpr int kRetiredFilters[] = {2, 3, 4};
-    std::uint8_t raw[104]{};
+    std::uint8_t raw[108]{};
     std::size_t bytes = 0;
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
     constexpr std::size_t kFilterOffset = 8 + 76;
@@ -234,14 +239,81 @@ int main() {
     assert(gex_settings_reload() == 1);
     assert(reloaded->upscale_filter == GEX_UPSCALE_SCALE2X);
 
-    // V8 ends where V9 stores the new option. Its existing settings must still load.
+    // V9 ends where V10 stores performance_overlay; upgrading defaults it to off.
+    constexpr std::size_t kV9Size = 104;
+    raw[4] = 9;
+    set_checksum(kV9Size - 4);
+    assert(gex_platform_settings_write(raw, kV9Size) == 1);
+    assert(gex_settings_reload() == 1);
+    assert(reloaded->pause_on_controller_disconnect == 0);
+    assert(reloaded->performance_overlay == 0);
+
+    // V8 ends where V9 stores the disconnect-pause option. Its existing settings must still load.
     constexpr std::size_t kV8Size = 100;
     raw[4] = 8;
     set_checksum(kV8Size - 4);
     assert(gex_platform_settings_write(raw, kV8Size) == 1);
     assert(gex_settings_reload() == 1);
     assert(reloaded->pause_on_controller_disconnect == 1);
+    assert(reloaded->performance_overlay == 0);
     assert(reloaded->upscale_filter == GEX_UPSCALE_SCALE2X && reloaded->image_fit == GEX_IMAGE_FIT_INTEGER);
+
+    /* Cross-platform performance overlay sampling and software rasterizer tests. */
+    {
+        gex::perf_overlay_reset();
+        opt->performance_overlay = 0;
+        assert(gex_settings_perf_overlay_enabled() == 0);
+        assert(!gex::perf_overlay_snapshot().enabled);
+
+        std::uint16_t fb555[320 * 32];
+        std::fill(std::begin(fb555), std::end(fb555), static_cast<std::uint16_t>(0x3DEFu));
+        gex::perf_overlay_draw_rgb555(fb555, 320, 32, 320);
+        for (std::uint16_t px : fb555)
+            assert(px == 0x3DEFu);
+
+        opt->performance_overlay = 1;
+        gex::perf_overlay_sample_window(15, 250000u, 187500u, true);
+        auto snap = gex::perf_overlay_snapshot();
+        assert(snap.enabled);
+        assert(std::strcmp(snap.line1, "60.0FPS 16.7ms 25%") == 0);
+        assert(snap.line1_argb == 0xFFFFFFFFu);
+
+        gex::perf_overlay_sample_window(10, 250000u, 0u, true);
+        snap = gex::perf_overlay_snapshot();
+        assert(std::strcmp(snap.line1, "40.0FPS 25.0ms 100%") == 0);
+        assert(snap.line1_argb == 0xFFFFFF60u);
+
+        gex::perf_overlay_sample_window(6, 250000u, 500000u, false);
+        snap = gex::perf_overlay_snapshot();
+        assert(std::strcmp(snap.line1, "24.0FPS 41.7ms 0%") == 0);
+        assert(snap.line1_argb == 0xFFFFFF60u);
+
+        gex::perf_overlay_sample_window(15, 250000u, 187500u, true);
+        gex::perf_overlay_draw_rgb555(fb555, 320, 32, 320);
+        bool saw_pill = false;
+        bool saw_glyph = false;
+        for (std::uint16_t px : fb555) {
+            if (px != 0x3DEFu && px != 0x7FFFu && px != 0x0000u)
+                saw_pill = true;
+            if (px == 0x7FFFu)
+                saw_glyph = true;
+        }
+        assert(saw_pill && saw_glyph);
+
+        std::uint32_t fb32[320 * 32];
+        std::fill(std::begin(fb32), std::end(fb32), 0xFF808080u);
+        gex::perf_overlay_draw_rgb32(fb32, 320, 32, 320);
+        bool saw_pill32 = false;
+        bool saw_glyph32 = false;
+        for (std::uint32_t px : fb32) {
+            if (px != 0xFF808080u && px != 0xFFFFFFFFu && px != 0xFF000000u)
+                saw_pill32 = true;
+            if (px == 0xFFFFFFFFu)
+                saw_glyph32 = true;
+        }
+        assert(saw_pill32 && saw_glyph32);
+        opt->performance_overlay = 0;
+    }
 
     std::filesystem::remove(settings_path, ec);
 

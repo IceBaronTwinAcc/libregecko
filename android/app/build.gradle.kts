@@ -62,7 +62,6 @@ android {
 }
 
 dependencies {
-    implementation("com.github.Swordfish90:RadialGamePad:2.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.10.1")

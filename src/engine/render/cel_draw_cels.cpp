@@ -1,3 +1,4 @@
+#include "gex/engine/perf_overlay.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/settings.h"
 #include "gex/platform/fs.h"
@@ -62,8 +63,11 @@ int CEL_PresentInterpolatedHalfStep(void) {
     *gGraphicsGraphicsQueueSpriteDrawPacketsTable |= 0xffffff;
     gex_renderer_submit_packets(gCelDrawBuffers[gCelDrawBufferIndex]);
 
-    while (static_cast<int>(gex_milliseconds()) < midpoint)
-        gex_sleep(0);
+    {
+        gex::PerfWaitScope wait_scope;
+        while (static_cast<int>(gex_milliseconds()) < midpoint)
+            gex_sleep(0);
+    }
 
     gCelDrawInHalfStep = 1;
     GFX_Flush();

@@ -132,9 +132,9 @@ InputFrame DreamcastInputBackend::poll(bool sample_primary) {
         pad->x = state->joyx * 256;
         pad->y = state->joyy * 256;
         if (state->rtrig > 64)
-            pad->buttons |= PadRun;
+            pad->buttons |= PadNorth;
         if (state->ltrig > 64)
-            pad->buttons |= PadAltLash;
+            pad->buttons |= PadEast;
     }
     gamepad_.merge(pad, sample_primary, frame);
     return frame;

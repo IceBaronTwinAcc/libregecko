@@ -28,6 +28,9 @@ void GFX_DrawRectHelper(int, int, int, int, unsigned int, unsigned int);
 void GFX_Fade(int duration, int redMin, int redMax, int greenMin, int greenMax, int blueMin, int blueMax);
 void TXT_DrawPrintFP(int, int, const char *, ...);
 int TXT_PixelLength(char *);
+#ifdef __ANDROID__
+void gex_android_open_touch_editor();
+#endif
 
 } // extern "C"
 
@@ -403,19 +406,22 @@ enum VideoOptionId {
     kVidFramerate,
     kVidVsync,
     kVidAvoidNotch,
+    kVidPerfOverlay,
 };
 
 constexpr VideoOptionId kVideoOptions[] = {
 #if defined(__ANDROID__)
     kVidAspectRatio, kVidImageFit, kVidScalingFilter, kVidUpscaleFilter, kVidDeband, kVidFramerate, kVidAvoidNotch,
+    kVidPerfOverlay,
 #elif defined(__EMSCRIPTEN__)
-    kVidAspectRatio, kVidImageFit, kVidScalingFilter, kVidUpscaleFilter, kVidDeband, kVidFramerate,
+    kVidAspectRatio, kVidImageFit, kVidScalingFilter, kVidUpscaleFilter, kVidDeband, kVidFramerate, kVidPerfOverlay,
 #elif defined(GEX_UWP)
     kVidOutputMode,    kVidAspectRatio, kVidImageFit, kVidScalingFilter,
     kVidUpscaleFilter, kVidDeband,      kVidFramerate, kVidVsync,
+    kVidPerfOverlay,
 #else
     kVidOutputMode,   kVidWindowedScale, kVidAspectRatio, kVidImageFit, kVidScalingFilter,
-    kVidUpscaleFilter, kVidDeband,       kVidFramerate,   kVidVsync,
+    kVidUpscaleFilter, kVidDeband,       kVidFramerate,   kVidVsync,    kVidPerfOverlay,
 #endif
 };
 
@@ -485,7 +491,7 @@ int item_count_for_page(int page) {
 #endif
     case kPageVideo:
 #ifdef __DREAMCAST__
-        return 3; // Aspect ratio, Framerate, Back
+        return 4; // Aspect ratio, Framerate, Performance overlay, Back
 #else
         return kVideoOptionCount + 1; // Video options + Back
 #endif
@@ -493,7 +499,7 @@ int item_count_for_page(int page) {
         return 4; // Master, Music, SFX, Back
 #ifdef __ANDROID__
     case kPageControls:
-        return 5; // Pad style, Opacity, Scale, Haptics, Back
+        return 6; // Pad style, Opacity, Scale, Haptics, Edit layout, Back
 #endif
     case kPageGameplay:
 #ifdef __DREAMCAST__
@@ -568,6 +574,10 @@ void adjust_video_option(int row, int delta) {
         s->framerate_60 = s->framerate_60 ? 0 : 1;
         mark_dirty();
         SND_PlaySoundNoPosition(0x45, 0xff);
+    } else if (row == 2) {
+        s->performance_overlay = s->performance_overlay ? 0 : 1;
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
     }
     (void)delta;
 #else
@@ -619,6 +629,9 @@ void adjust_video_option(int row, int delta) {
     case kVidAvoidNotch:
         s->avoid_notch = s->avoid_notch ? 0 : 1;
         gex_settings_apply_video();
+        break;
+    case kVidPerfOverlay:
+        s->performance_overlay = s->performance_overlay ? 0 : 1;
         break;
     }
     mark_dirty();
@@ -776,10 +789,16 @@ void handle_input(gex::menu::Keys keys) {
             adjust_audio_option(g_options_cursor, 1);
 #ifdef __ANDROID__
     } else if (g_options_page == kPageControls) {
-        if (press_left)
+        if (g_options_cursor == 4) {
+            if (press_confirm) {
+                SND_PlaySoundNoPosition(0x45, 0xff);
+                gex_android_open_touch_editor();
+            }
+        } else if (press_left) {
             adjust_controls_option(g_options_cursor, -1);
-        else if (press_right || press_confirm)
+        } else if (press_right || press_confirm) {
             adjust_controls_option(g_options_cursor, 1);
+        }
 #endif
     } else if (g_options_page == kPageGameplay) {
         if (press_left || press_right || press_confirm)
@@ -811,10 +830,12 @@ void render_page(GXObject *gob) {
     if (g_options_page == kPageVideo) {
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Video");
 #ifdef __DREAMCAST__
-        draw_option_row(gob, 84 << 16, g_options_cursor == 0, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
-        draw_option_row(gob, 136 << 16, g_options_cursor == 1, "Framerate", framerate_label(s->framerate_60));
+        draw_option_row(gob, 70 << 16, g_options_cursor == 0, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
+        draw_option_row(gob, 110 << 16, g_options_cursor == 1, "Framerate", framerate_label(s->framerate_60));
+        draw_option_row(gob, 144 << 16, g_options_cursor == 2, "Performance\noverlay",
+                        on_off_label(s->performance_overlay));
 
-        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 2, "Back");
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 3, "Back");
 #else
         const int max_scroll = std::max(0, kVideoOptionCount - kMaxVisibleVideoRows);
         // Center on a whole row so the resting view never ends on a partially flattened label.
@@ -879,6 +900,9 @@ void render_page(GXObject *gob) {
             case kVidAvoidNotch:
                 draw_option_row(gob, row_y, sel, "Avoid\nnotch", on_off_label(s->avoid_notch), true);
                 break;
+            case kVidPerfOverlay:
+                draw_option_row(gob, row_y, sel, "Performance\noverlay", on_off_label(s->performance_overlay), true);
+                break;
             }
         }
 
@@ -898,12 +922,13 @@ void render_page(GXObject *gob) {
         std::snprintf(opacity_buf, sizeof(opacity_buf), "%d", s->touch_opacity);
         std::snprintf(scale_buf, sizeof(scale_buf), "%d", s->touch_scale);
 
-        draw_option_row(gob, 68 << 16, g_options_cursor == 0, "Pad style", touch_pad_style_label(s->touch_dpad_style));
-        draw_option_row(gob, 98 << 16, g_options_cursor == 1, "Opacity", opacity_buf);
-        draw_option_row(gob, 128 << 16, g_options_cursor == 2, "Scale", scale_buf);
-        draw_option_row(gob, 158 << 16, g_options_cursor == 3, "Haptics", touch_haptics_label(s->touch_haptics));
+        draw_option_row(gob, 62 << 16, g_options_cursor == 0, "Pad style", touch_pad_style_label(s->touch_dpad_style));
+        draw_option_row(gob, 86 << 16, g_options_cursor == 1, "Opacity", opacity_buf);
+        draw_option_row(gob, 110 << 16, g_options_cursor == 2, "Scale", scale_buf);
+        draw_option_row(gob, 134 << 16, g_options_cursor == 3, "Haptics", touch_haptics_label(s->touch_haptics));
+        draw_centered_text(gob, 164 << 16, kSubItemScale10, g_options_cursor == 4, "Edit layout");
 
-        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 4, "Back");
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 5, "Back");
         return;
     }
 #endif

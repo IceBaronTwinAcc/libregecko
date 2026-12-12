@@ -111,7 +111,7 @@ struct MenuStep {
     PauseFade fade{};
 };
 constexpr unsigned char left = 0x25, up = 0x26, right = 0x27, down = 0x28, cancel = 0x1b, confirm = '\r';
-constexpr unsigned char jump = 'X';
+constexpr unsigned char jump = 'X', lash = 'C';
 constexpr MenuStep menu_steps[]{
     {down, "slots.ppm"},
     {right},
@@ -162,7 +162,7 @@ constexpr MenuStep pause_steps[]{
     {down},
     {down},
     {jump},
-    {cancel, nullptr, PauseFade::Menu},
+    {lash, nullptr, PauseFade::Menu},
     {cancel, nullptr, PauseFade::Menu},
     {down},
     {jump, nullptr, PauseFade::Menu},
@@ -360,8 +360,10 @@ class BootWindow final : public gex::VideoWindow {
         }
         if (exercise_pause && gex_pause_menu_active()) {
             ++pause_tick;
-            if (pause_tick + 15 >= next_pause_input)
+            if (pause_tick + 15 >= next_pause_input) {
                 keyboard().key(jump, false);
+                keyboard().key(lash, false);
+            }
             frame = keyboard().read_actions(sample_primary);
             const auto feed = [&](const auto &steps) {
                 if (pause_step < sizeof(steps) / sizeof(*steps) && pause_tick >= next_pause_input) {
@@ -378,9 +380,9 @@ class BootWindow final : public gex::VideoWindow {
                         keyboard().key(cancel, true);
                         keyboard().key(cancel, false);
                         frame = keyboard().read_actions(sample_primary);
-                    } else if (frame.character == jump) {
-                        keyboard().key(jump, true);
-                        keyboard().character(jump);
+                    } else if (frame.character == jump || frame.character == lash) {
+                        keyboard().key(frame.character, true);
+                        keyboard().character(frame.character);
                         frame = keyboard().read_actions(sample_primary);
                     }
                     next_pause_input = pause_tick + 30;

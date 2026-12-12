@@ -1,5 +1,6 @@
 #include "gex/engine/globals.h"
 #include "gex/engine/audio_api.h"
+#include "gex/engine/music_stream.h"
 #include "gex/game/level_entry.h"
 #include "gex/engine/sound_worker.h"
 #include "gex/platform/audio.h"
@@ -8,6 +9,49 @@
 
 #include "gex/game/globals.h"
 #include "gex/game/level_api.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+int g_music_pause_fade_gain = 256;
+bool g_music_pause_fading = false;
+
+int compute_effective_music_volume() {
+    if (gMusicPlaybackVolume <= -10000 || g_music_pause_fade_gain <= 0)
+        return -10000;
+    if (g_music_pause_fade_gain >= 256)
+        return gMusicPlaybackVolume;
+    const int delta = static_cast<int>(std::lround(2000.0 * std::log10(g_music_pause_fade_gain / 256.0)));
+    return std::max(-10000, gMusicPlaybackVolume + delta);
+}
+} // namespace
+
+extern "C" int gex_music_effective_volume(void) {
+    return compute_effective_music_volume();
+}
+
+extern "C" int gex_music_pause_fading(void) {
+    return g_music_pause_fading ? 1 : 0;
+}
+
+extern "C" void gex_music_set_pause_fade(int gain, int fading) {
+    gain = std::clamp(gain, 0, 256);
+    if (gex::active_sound_engine()) {
+        g_music_pause_fade_gain = gain;
+        g_music_pause_fading = fading != 0;
+        return;
+    }
+    const gex::AudioStreamGuard lock;
+    g_music_pause_fade_gain = gain;
+    g_music_pause_fading = fading != 0;
+    const int volume = compute_effective_music_volume();
+    if (gMusicAppliedVolume != volume) {
+        gMusicAppliedVolume = volume;
+        if (music_stream_audio_buffer)
+            audio_volume(music_stream_audio_buffer, volume);
+    }
+}
 
 // --- music_clear_stream_wait_flag ---
 extern "C" void music_clear_stream_wait_flag() {
@@ -65,6 +109,7 @@ extern "C" void music_wait_for_stream_idle(void) {
     for (;;) {
         {
             const gex::AudioStreamGuard lock;
+            g_music_pause_fading = false;
             gMusicPlaybackPaused = 1;
             if (!gMusicStreamReady)
                 return;

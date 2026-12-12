@@ -79,6 +79,7 @@ struct GexSettings {
     int image_fit;          // GexImageFit (non-DC)
     int deband;             // 0 = Off, 1 = On (non-DC; edge-stopping deband before upscaling)
     int pause_on_controller_disconnect; // 0 = Off, 1 = On
+    int performance_overlay; // 0 = Off, 1 = On
 };
 
 extern "C" {
@@ -93,6 +94,7 @@ const GexSettings *gex_settings_get(void);
 GexSettings *gex_settings_mut(void);
 
 int gex_settings_framerate_60(void);
+int gex_settings_perf_overlay_enabled(void);
 int gex_settings_company_logos_enabled(void);
 int gex_settings_intro_enabled(void);
 int gex_settings_hints_in_levels(void);

@@ -15,7 +15,7 @@ int INPUT_GetActiveKeys()
         (direction < sizeof(menu_keys) ? menu_keys[direction] : 0)) : 0;
     if (!frame.focused) return 0;
 
-    constexpr uint16_t retail_masks[]{0x1000, 0x4000, 0x8000, 0x2000, 0x40, 0x20, 0x80, 4, 0x100, 0x800};
+    constexpr uint16_t retail_masks[]{0x1000, 0x4000, 0x8000, 0x2000, 0x40, 0x20, 0x80, 4, 0x800};
     const auto to_retail_mask = [&](uint16_t actions) {
         int mask = 0;
         for (unsigned i = 0; i < sizeof(retail_masks) / sizeof(*retail_masks); ++i)

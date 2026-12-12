@@ -2,6 +2,7 @@
 #include "gex/game/globals.h"
 #include "gex/engine/debug.h"
 #include "gex/engine/audio_api.h"
+#include "gex/engine/perf_overlay.h"
 #include "gex/engine/block_requests.h"
 #include "gex/engine/glob_runtime.h"
 #include "gex/engine/globals.h"
@@ -69,7 +70,8 @@ gex::menu::Keys poll_keys(gex::InputFrame &previous) {
             frame.direction == MenuDirection::Right || frame.character == 0x27 ||
                 (pressed & action(Action::Right)) != 0,
             frame.character == '\r' || frame.character == ' ' || ((pressed | primary_pressed) & action(Action::Jump)),
-            frame.character == 0x1b || frame.character == '\b'};
+            frame.character == 0x1b || frame.character == '\b' ||
+                ((pressed | primary_pressed) & action(Action::Lash)) != 0};
 }
 
 constexpr int pause_item_scale = 7;
@@ -211,9 +213,31 @@ PauseResult gex::menu::run_pause_menu() {
     const auto fade_to = [](int max) { GFX_Fade(fade_ticks, 0, max, 0, max, 0, max); };
     const auto transition_to = [&](Page destination) {
         next_page = destination;
-        if (destination != Page::Resume)
+        if (destination == Page::Resume) {
+            gex_music_set_pause_fade(0, 1);
+            gMusicPlaybackPaused = 0;
+        } else {
             fade_to(0);
+        }
     };
+    const auto update_music_fade = [&](int half_step) {
+        if (next_page == Page::Leave)
+            return;
+        if (next_page == Page::Resume) {
+            int mix2 = menu_mix * 2 - half_step;
+            if (mix2 < 0)
+                mix2 = 0;
+            const int gain = (fade_ticks * 2 - mix2) * 256 / (fade_ticks * 2);
+            gex_music_set_pause_fade(gain, gain < 256);
+        } else if (menu_mix < fade_ticks) {
+            const int mix2 = menu_mix * 2 + half_step;
+            const int gain = (fade_ticks * 2 - mix2) * 256 / (fade_ticks * 2);
+            gex_music_set_pause_fade(gain, gain > 0);
+        } else {
+            gex_music_set_pause_fade(0, 0);
+        }
+    };
+    gex_music_set_pause_fade(256, 1);
     gex_renderer_capture_pause_backdrop();
     gLevelM1PlayLevelStateFlag = gLevelM1PlayLevelStateFlagSlot3 = 0;
     gGraphicsRedrawRequested = 0;
@@ -343,6 +367,7 @@ PauseResult gex::menu::run_pause_menu() {
         }
         const auto midpoint = static_cast<std::uint32_t>(gTimerCurrentFrameCount) + (pace_phase == 0 ? 16u : 17u);
         pace_phase = fast ? (pace_phase + 1) % 3 : 0;
+        update_music_fade(0);
         present();
 
         if (!fast)
@@ -353,13 +378,17 @@ PauseResult gex::menu::run_pause_menu() {
             };
             if (time_until_midpoint() <= -8)
                 continue;
-            while (time_until_midpoint() > 0)
-                gex_sleep(0);
+            {
+                gex::PerfWaitScope wait_scope;
+                while (time_until_midpoint() > 0)
+                    gex_sleep(0);
+            }
         }
         // Redraw at half a tick without consuming input or stepping the transition.
         const auto selection_phase = gMenuMainTextWavePhase;
         menu_advance_text_wave_phase(0x8000);
         draw(50);
+        update_music_fade(1);
         present();
         gMenuMainTextWavePhase = selection_phase;
     }
@@ -368,6 +397,9 @@ PauseResult gex::menu::run_pause_menu() {
     state = saved;
     if (result == PauseResult::Resume)
         fade_state = saved_fade;
+    if (result != PauseResult::Resume || gGameMainLoopState)
+        MUS_Stop();
+    gex_music_set_pause_fade(256, 0);
     gMusicPlaybackPaused = 0;
     gInputCharacterCode = 0;
     return result;

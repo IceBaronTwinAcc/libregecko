@@ -15,10 +15,8 @@ enum PadButton : unsigned {
     PadWest = 1u << 5,
     PadEast = 1u << 6,
     PadNorth = 1u << 7,
-    PadRun = 1u << 8,
-    PadAltLash = 1u << 9,
-    PadStart = 1u << 10,
-    PadBack = 1u << 11,
+    PadStart = 1u << 8,
+    PadBack = 1u << 9,
 };
 
 struct GamepadState {

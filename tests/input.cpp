@@ -315,7 +315,7 @@ int test_gamepad() {
           button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, true);
     ok &= SDL_JoystickSetVirtualAxis(stick, SDL_CONTROLLER_AXIS_LEFTX, 5000) == 0;
     frame = poll();
-    ok &= frame.primary == (action(Action::AlternateLash) | action(Action::Run));
+    ok &= frame.primary == (action(Action::Lash) | action(Action::Run));
     ok &= button(SDL_CONTROLLER_BUTTON_DPAD_UP, true);
     frame = poll();
     ok &= (frame.primary & action(Action::Up)) && frame.direction == MenuDirection::Up;

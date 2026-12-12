@@ -2,6 +2,7 @@
 #include "shaders.h"
 #include "../xinput_gamepad.h"
 
+#include "gex/engine/perf_overlay.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/settings.h"
 #include "gex/platform/input.h"
@@ -430,7 +431,12 @@ class UwpVideoWindow final : public gex::VideoWindow {
 
         context_->PSSetShaderResources(0, 1, &null_srv);
 
-        swapchain_->Present(vsync_ ? 1 : 0, 0);
+        if (vsync_) {
+            gex::PerfWaitScope wait_scope;
+            swapchain_->Present(1, 0);
+        } else {
+            swapchain_->Present(0, 0);
+        }
     }
 
     ComPtr<ID3D11Device> device_;

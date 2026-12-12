@@ -38,7 +38,6 @@ ctest --preset linux-native
 | [KallistiOS (KOS)](https://github.com/KallistiOS/KallistiOS) | Sega Dreamcast platform SDK and toolchain | KOS License (BSD-like) |
 | [Emscripten](https://emscripten.org/) | C++ to WebAssembly compiler and runtime for the Web build | MIT / University of Illinois/NCSA Open Source License |
 | [X11 (libX11)](https://www.x.org/) | Native Linux display integration | MIT License |
-| [RadialGamePad](https://github.com/Swordfish90/RadialGamePad) | Virtual touch gamepad overlay on Android | GPLv3 |
 | [AndroidX](https://developer.android.com/jetpack/androidx) (`appcompat`, `activity-ktx`, `documentfile`, `lifecycle-runtime-ktx`, `core-ktx`) | Android UI, lifecycle, and storage framework libraries | Apache License 2.0 |
 | [kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) (`kotlinx-coroutines-android`) | Asynchronous UI and asset-setup tasks on Android | Apache License 2.0 |
 
@@ -56,6 +55,6 @@ ctest --preset linux-native
 
 This project is licensed under the **GNU General Public License v2.0 or later** (`GPL-2.0-or-later`); see [COPYING](COPYING) for the full license text.
 
-Builds that combine GPLv3 or Apache 2.0 components (such as the Android build, which links RadialGamePad, AndroidX, and `kotlinx.coroutines`) are distributed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`).
+Builds that combine Apache 2.0 components (such as the Android build, which links AndroidX and `kotlinx.coroutines`) are distributed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`).
 
 

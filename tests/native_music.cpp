@@ -3,6 +3,7 @@
 #include "gex/platform/audio.h"
 #include "gex/platform/timer.h"
 #include "gex/platform/fs.h"
+#include "gex/engine/audio_api.h"
 #include "gex/engine/music_stream.h"
 
 #include <algorithm>
@@ -132,6 +133,22 @@ int main() {
     assert(output.playing && output.volume == -2300);
     assert(std::equal(output.data.begin(), output.data.begin() + 0x2b11, input.data.begin()));
     assert(gMusicStreamWriteOffset == 0xe000 && gMusicPlaybackOffset == 0x2b11 && gMusicStreamReadOffset == 0xb4ef);
+
+    gMusicPlaybackVolume = -1000;
+    gex_music_set_pause_fade(256, 1);
+    assert(gex_music_pause_fading() == 1 && gex_music_effective_volume() == -1000 && output.volume == -1000);
+    gex_music_set_pause_fade(128, 1);
+    assert(gex_music_effective_volume() == -1602 && output.volume == -1602);
+    gex_music_set_pause_fade(64, 1);
+    assert(output.volume < -1602 && output.volume > -10000);
+    gex_music_set_pause_fade(0, 0);
+    assert(gex_music_pause_fading() == 0 && gex_music_effective_volume() == -10000 && output.volume == -10000);
+    gMusicPlaybackVolume = -10000;
+    gex_music_set_pause_fade(128, 1);
+    assert(gex_music_effective_volume() == -10000 && output.volume == -10000);
+    gMusicPlaybackVolume = -2300;
+    gex_music_set_pause_fade(256, 0);
+    assert(gex_music_pause_fading() == 0 && gex_music_effective_volume() == -2300 && output.volume == -2300);
 
     gMusicStreamWriteOffset = 0xfffd;
     gMusicStreamReadOffset = 100;

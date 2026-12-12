@@ -1,5 +1,6 @@
 #include "gex/platform/renderer.h"
 
+#include "gex/engine/perf_overlay.h"
 #include "gex/engine/render_api.h"
 #include "gex/platform/video.h"
 
@@ -251,6 +252,8 @@ extern "C" int gex_renderer_present(void) {
                 }
             }
         }
+        gex::perf_overlay_on_frame();
+        gex::perf_overlay_draw_rgb32(composited, 320, 240, 320);
         const int ok = gex_present_rgb32_frame(composited, 320, 240) ? 1 : 0;
         g_last_present_ok = (ok != 0);
         return ok;
@@ -276,6 +279,8 @@ extern "C" int gex_renderer_present(void) {
         }
     }
     composite_pause_gameplay(static_cast<int>(width));
+    gex::perf_overlay_on_frame();
+    gex::perf_overlay_draw_rgb555(gFramebufferPtr + 8 * 1024, static_cast<int>(width), 224, 1024);
     return gex_present_frame_sized(gFramebufferPtr + 8 * 1024, static_cast<int>(width));
 #else
     return 0;
