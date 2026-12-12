@@ -135,9 +135,9 @@ void render(GXObject *font, const Menu &menu, const GexSaveSlotSummary *slots) {
     } else if (menu.page == Page::Copy || menu.page == Page::Erase) {
         char prompt[48];
         if (copying)
-            std::snprintf(prompt, sizeof(prompt), "COPY DECK %d TO DECK %d?", menu.slot + 1, menu.target + 1);
+            std::snprintf(prompt, sizeof(prompt), "COPY SLOT %d TO SLOT %d?", menu.slot + 1, menu.target + 1);
         else
-            std::snprintf(prompt, sizeof(prompt), "ERASE DECK %d?", menu.slot + 1);
+            std::snprintf(prompt, sizeof(prompt), "ERASE SLOT %d?", menu.slot + 1);
         text(font, 160, 154, prompt);
     } else {
         for (int i = 0; i < 6; ++i) {
@@ -235,7 +235,7 @@ int update(Menu &menu, const Input &keys, const GexSaveSlotSummary *slots) {
                 menu.letter = 0;
                 menu.page = Page::EnterPassword;
             } else if (!slots[menu.slot].occupied) {
-                notice(menu, "DECK %d IS EMPTY", menu.slot + 1);
+                notice(menu, "SLOT %d IS EMPTY", menu.slot + 1);
             } else if (menu.action == Action::Copy) {
                 menu.target = (menu.slot + 1) % GEX_SAVE_SLOT_COUNT;
                 menu.page = Page::Copy;
@@ -254,12 +254,12 @@ int update(Menu &menu, const Input &keys, const GexSaveSlotSummary *slots) {
         SND_PlaySoundNoPosition(0x44, 0xff);
         if (menu.page == Page::Copy) {
             if (gex_save_copy_slot(menu.slot, menu.target))
-                notice(menu, "COPIED DECK %d TO DECK %d", menu.slot + 1, menu.target + 1);
+                notice(menu, "COPIED SLOT %d TO SLOT %d", menu.slot + 1, menu.target + 1);
             else
                 notice(menu, "COPY FAILED");
         } else if (menu.page == Page::Erase) {
             if (gex_save_erase_slot(menu.slot))
-                notice(menu, "DECK %d ERASED", menu.slot + 1);
+                notice(menu, "SLOT %d ERASED", menu.slot + 1);
             else
                 notice(menu, "ERASE FAILED");
         }

@@ -32,7 +32,7 @@ ctest --preset linux-native
 
 | Software | Purpose | License |
 | --- | --- | --- |
-| [SDL2](https://www.libsdl.org/) | Windowing, 2D rendering, audio, and input (Linux, macOS, Android, WebAssembly; vendored in `third_party/SDL2`) | zlib License |
+| [SDL2](https://www.libsdl.org/) | Windowing, 2D rendering, audio, and input (Linux, Windows, macOS, Android, WebAssembly; cloned separately into `third_party/SDL2` for source builds) | zlib License |
 | [FFmpeg](https://ffmpeg.org/) (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`) | Optional static FMV playback (Linux, Windows, UWP, macOS, Android, WebAssembly) | LGPLv2.1-or-later (or GPLv2-or-later depending on build configuration) |
 | [libmpeg2](https://libmpeg2.sourceforge.net/) | MPEG-1/MPEG-2 FMV video decoding on Sega Dreamcast (vendored in `third_party/libmpeg2`) | GPLv2-or-later |
 | [KallistiOS (KOS)](https://github.com/KallistiOS/KallistiOS) | Sega Dreamcast platform SDK and toolchain | KOS License (BSD-like) |
@@ -46,6 +46,7 @@ ctest --preset linux-native
 
 | Algorithm | Purpose | License |
 | --- | --- | --- |
+| Scale2x / EPX (Eric Johnston & Andrea Mazzoleni; rules adapted from the [MMPX](https://jcgt.org/published/0010/02/04/) C++ supplement by Morgan McGuire & Mara Gagiu) | 2× pixel-art upscaling filter | MIT License |
 | 2xSaI (Derek Liauw Kie Fa) | 2× pixel-art upscaling filter | GPLv2-or-later |
 | xBRZ 2x (adapted from DeSmuME / libretro `xbrz-freescale`, with Hyllian's xBR texel mapping) | 2× pixel-art upscaling filter | GPLv2-or-later (xBR texel mapping: MIT License) |
 | Super-xBR 2x (Hyllian) | 2× pixel-art upscaling filter | MIT License |

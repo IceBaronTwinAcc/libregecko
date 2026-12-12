@@ -149,6 +149,9 @@ void map_update_tv_and_remote_selection(GXObject *gob) {
                 reinterpret_cast<GXInputRecord *>(&gInputControllers)[0].gxir_padButtons.buttonR)
                 gLevelStartDoorFlags[selectedLevel] = 0;
             remote = RemoteFindWithLevel(selectedLevel);
+            if (remote && selectedLevel >= 0x31 && selectedLevel <= 0x36 &&
+                (gLevelRemoteCollectionFlags[selectedLevel] & 1))
+                return;
             if (!remote) {
                 if (gCurrentLevelIndex == 0x37 || selectedLevel < 0x31 || selectedLevel > 0x36) {
                     assert_fail(reinterpret_cast<const char *>(kStrLevelTvRemoteSelectionERRORRemoteIsNotForTvInT));

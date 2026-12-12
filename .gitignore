@@ -6,4 +6,6 @@
 /android/build/
 /android/app/.cxx/
 /third_party/SDL2/
+**/__pycache__/
+*.py[cod]
 

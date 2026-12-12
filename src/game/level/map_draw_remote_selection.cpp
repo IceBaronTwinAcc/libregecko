@@ -196,7 +196,7 @@ extern "C" void map_draw_remote_selection(GXObject *gob) {
         GOB_DisplayObjectScaleAndRotate(reinterpret_cast<GXObject *>(gob));
         if (gob->gob_maxyVel == 0x10000) {
             if (gex_save_get_active_slot() >= 0 && gex_save_get_last_vhs_result() > 0)
-                std::snprintf(buf, sizeof(buf), "SAVED DECK %d", gex_save_get_active_slot() + 1);
+                std::snprintf(buf, sizeof(buf), "SAVED SLOT %d", gex_save_get_active_slot() + 1);
             else
                 password_encode_game_progress(buf);
             len = TXT_PixelLength(buf);

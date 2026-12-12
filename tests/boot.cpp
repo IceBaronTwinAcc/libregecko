@@ -281,7 +281,15 @@ class BootWindow final : public gex::VideoWindow {
                     for (int y = 0; y < height - 12 && black; ++y)
                         for (int x = 0; x < frame.width; ++x)
                             black &= (frame.pixels[y * frame.pitch + x] & 0x7fffu) == 0;
+                bool clear = dim;
+                if (clear)
+                    for (int y = 0; y < height - 12 && clear; ++y)
+                        for (int x = 0; x < frame.width; ++x)
+                            clear &= (frame.pixels[y * frame.pitch + x] & 0x7fffu) ==
+                                     ((pause_background[y * frame.width + x] & 0x7bdeu) >> 1);
                 fade_black |= black;
+                fade_clear |= clear;
+                fade_all_dim &= dim;
                 fade_intermediate |= !black && !dim && !original;
                 fade_last_dim = dim;
                 fade_last_original = original;
@@ -459,7 +467,7 @@ class BootWindow final : public gex::VideoWindow {
         case PauseFade::Entry:
             return fade_intermediate && !fade_black && fade_last_dim;
         case PauseFade::Menu:
-            return fade_intermediate && fade_black && fade_last_dim;
+            return fade_clear && fade_all_dim && !fade_black && fade_last_dim;
         case PauseFade::Resume:
             return fade_intermediate && !fade_black && fade_last_original;
         case PauseFade::Leave:
@@ -475,11 +483,13 @@ class BootWindow final : public gex::VideoWindow {
             captured_ok = false;
         }
         pause_fade = fade;
-        fade_intermediate = fade_black = false;
+        fade_intermediate = fade_black = fade_clear = false;
+        fade_all_dim = true;
     }
 
     PauseFade pause_fade = PauseFade::None;
-    bool fade_intermediate{}, fade_black{}, fade_last_dim{}, fade_last_original{}, fade_last_black{};
+    bool fade_intermediate{}, fade_black{}, fade_clear{}, fade_all_dim{true}, fade_last_dim{}, fade_last_original{},
+        fade_last_black{};
     unsigned entry_frames = 0;
     unsigned scroll_frames = 0;
     int full_video_label_height = 0, compressed_video_frames = 0;

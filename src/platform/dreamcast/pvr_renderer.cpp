@@ -339,9 +339,10 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 dst[y * 256 + x] = src[y * (kScreenWidth / 2) + x];
     }
 
-    void restore_pause_backdrop(unsigned brightness, unsigned gameplay_alpha) override {
+    void restore_pause_backdrop(unsigned brightness, unsigned overlay_alpha, unsigned overlay_brightness) override {
         pause_backdrop_brightness_ = (brightness * 255 + 128) >> 8;
-        pause_gameplay_alpha_ = (gameplay_alpha * 255 + 128) >> 8;
+        pause_overlay_alpha_ = (overlay_alpha * 255 + 128) >> 8;
+        pause_overlay_brightness_ = (overlay_brightness * 255 + 128) >> 8;
     }
 
     void release_pause_backdrop() override {
@@ -794,7 +795,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
             gPaletteFadeInitialGreen >= 0x80 ? 255u : static_cast<unsigned>(gPaletteFadeInitialGreen) * 2u;
         const unsigned fb = gPaletteFadeInitialRed >= 0x80 ? 255u : static_cast<unsigned>(gPaletteFadeInitialRed) * 2u;
         const std::uint32_t argb =
-            foreground ? (pause_gameplay_alpha_ << 24) | 0x00FFFFFFu
+            foreground ? (pause_overlay_alpha_ << 24) | (pause_overlay_brightness_ * 0x010101u)
                        : 0xFF000000u | (paused ? pause_backdrop_brightness_ * 0x010101u : (fr << 16) | (fg << 8) | fb);
 
         const float fb_w = static_cast<float>(viewport_.framebuffer_width > 320 ? viewport_.framebuffer_width : 320);
@@ -1081,7 +1082,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
             pvr_list_finish();
         }
 
-        const bool crossfade = pause_backdrop_vram_ && pause_gameplay_alpha_;
+        const bool crossfade = pause_backdrop_vram_ && pause_overlay_alpha_;
         if (!tr.empty() || has_pt_overbright || has_pt_bilinear_tr_ || draw_pause_overlay || crossfade || hud_font_vram_) {
             pvr_list_begin(PVR_LIST_TR_POLY);
             if (has_pt_overbright)
@@ -2743,7 +2744,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
     pvr_ptr_t pause_banner_vram_{nullptr};
     pvr_ptr_t pause_backdrop_vram_{nullptr};
     unsigned pause_backdrop_brightness_{128};
-    unsigned pause_gameplay_alpha_{0};
+    unsigned pause_overlay_alpha_{0};
+    unsigned pause_overlay_brightness_{255};
     bool loading_card_uploaded_{false};
     bool loading_card_active_{false};
     int loading_card_x_{0};

@@ -42,7 +42,6 @@ extern const char *const gMenuMainLevelLabels[2];
 
 void menu_advance_text_wave_phase(int scale);
 void MainMenuButtonDraw(GXObject *gob) {
-    int scale;
     int frame;
     int wave;
     gob->gob_flags2 |= 0x1000000;
@@ -116,6 +115,7 @@ void MainMenuButtonDraw(GXObject *gob) {
     }
     gob->gob_currentFrameIndex = frame;
     if (!frame) {
+        int scale = 0x10000;
         switch (gob->gob_work7 & 0xc) {
         case 0:
             scale = 0x10000;
@@ -234,7 +234,7 @@ static bool draw_title_exit_confirmation() {
         }
     }
     menu_advance_text_wave_phase(0x10000);
-    title_exit_confirmation.draw(GOB_FindWithWork0(0x7b, 1), "Comfirm game exit");
+    title_exit_confirmation.draw(GOB_FindWithWork0(0x7b, 1), "Confirm exit");
     return true;
 }
 

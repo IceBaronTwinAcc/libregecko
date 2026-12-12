@@ -225,9 +225,19 @@ PauseResult gex::menu::run_pause_menu() {
     (void)poll_keys(previous);
 
     const auto draw = [&](unsigned heading_offset) {
+        const bool leaving = next_page == Page::Leave;
+        const unsigned fade = gPaletteFadeInitialGreen;
+        auto mod_state = std::tie(gGraphicsGraphicsResolveSpriteModulationColorStateFlag, gPaletteFadeInitialRed,
+                                  gPaletteFadeInitialGreen, gPaletteFadeInitialBlue);
+        const auto saved_mod = std::apply([](auto... values) { return std::make_tuple(values...); }, mod_state);
+        if (!leaving) {
+            gGraphicsGraphicsResolveSpriteModulationColorStateFlag = 0x808080;
+            gPaletteFadeInitialRed = gPaletteFadeInitialGreen = gPaletteFadeInitialBlue = 0x80;
+        }
         if (page == Page::Options) {
-            render_pause_options(glyphs);
-        } else if (menu_mix != 0 && gPaletteFadeInitialGreen != 0) {
+            if (leaving || fade != 0)
+                render_pause_options(glyphs);
+        } else if (menu_mix != 0 && fade != 0) {
             if (page == Page::Confirm) {
                 confirmation.draw(glyphs);
             } else {
@@ -238,10 +248,25 @@ PauseResult gex::menu::run_pause_menu() {
                     text(glyphs, 160, 83 + i * 31, labels[i], i == row);
             }
         }
+        mod_state = saved_mod;
     };
     const auto present = [&] {
+        const bool leaving = next_page == Page::Leave;
+        const unsigned fade = gPaletteFadeInitialGreen;
         const unsigned gameplay_alpha = (fade_ticks - menu_mix) * 256 / fade_ticks;
-        gex_renderer_restore_pause_backdrop(gPaletteFadeInitialGreen, gameplay_alpha);
+        unsigned brightness = 128;
+        unsigned overlay_alpha = 0;
+        unsigned overlay_brightness = 256;
+        if (leaving) {
+            brightness = fade;
+        } else if (gameplay_alpha != 0) {
+            overlay_alpha = gameplay_alpha;
+            overlay_brightness = 256;
+        } else if (fade < 128) {
+            overlay_alpha = (128 - fade) * 2;
+            overlay_brightness = 128;
+        }
+        gex_renderer_restore_pause_backdrop(brightness, overlay_alpha, overlay_brightness);
         CEL_DrawCels(1);
         graphics_request_redraw(1);
         graphics_terminate_draw_lists();

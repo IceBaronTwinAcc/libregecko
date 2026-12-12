@@ -82,24 +82,30 @@ constexpr int kPauseHeight = 240;
 constexpr int kFramebufferPitch = 1024;
 std::vector<uint16_t> g_pause_pixels;
 int g_pause_width;
-unsigned g_pause_gameplay_alpha;
+unsigned g_pause_overlay_alpha;
+unsigned g_pause_overlay_brightness;
 
 void composite_pause_gameplay(int width) {
-    const unsigned alpha = g_pause_gameplay_alpha;
+    const unsigned alpha = g_pause_overlay_alpha;
     if (!alpha || g_pause_pixels.empty())
         return;
     const int overlap = std::min(width, g_pause_width);
     const int left = (width - overlap) / 2;
     const unsigned menu_alpha = 256 - alpha;
+    const bool dim_overlay = g_pause_overlay_brightness == 128;
     for (int y = 0; y < kPauseHeight; ++y) {
         const auto *src = g_pause_pixels.data() + y * g_pause_width + (g_pause_width - overlap) / 2;
         auto *dst = gFramebufferPtr + y * kFramebufferPitch;
         for (int x = 0; x < width; ++x) {
-            const unsigned gameplay = x >= left && x < left + overlap ? src[x - left] : 0;
+            unsigned overlay = x >= left && x < left + overlap ? src[x - left] : 0;
+            if (dim_overlay)
+                overlay = (overlay & 0x7bdeu) >> 1;
             const unsigned menu = dst[x];
+            if (menu == overlay)
+                continue;
             unsigned blended = 0;
             for (unsigned shift : {0u, 5u, 10u}) {
-                const unsigned sum = ((gameplay >> shift) & 31u) * alpha + ((menu >> shift) & 31u) * menu_alpha;
+                const unsigned sum = ((overlay >> shift) & 31u) * alpha + ((menu >> shift) & 31u) * menu_alpha;
                 blended |= (sum >> 8) << shift;
             }
             dst[x] = static_cast<uint16_t>(blended);
@@ -122,13 +128,15 @@ extern "C" void gex_renderer_capture_pause_backdrop(void) {
 #endif
 }
 
-extern "C" void gex_renderer_restore_pause_backdrop(unsigned brightness, unsigned gameplay_alpha) {
+extern "C" void gex_renderer_restore_pause_backdrop(unsigned brightness, unsigned overlay_alpha,
+                                                    unsigned overlay_brightness) {
     if (auto *renderer = gex::active_renderer()) {
-        renderer->restore_pause_backdrop(brightness, gameplay_alpha);
+        renderer->restore_pause_backdrop(brightness, overlay_alpha, overlay_brightness);
         return;
     }
 #ifdef GEX_RENDERER_SOFTWARE
-    g_pause_gameplay_alpha = gameplay_alpha;
+    g_pause_overlay_alpha = overlay_alpha;
+    g_pause_overlay_brightness = overlay_brightness;
     if (g_pause_pixels.empty())
         return;
     const int width = std::max(gGraphicsFramebufferWidth, 320);
@@ -156,7 +164,8 @@ extern "C" void gex_renderer_restore_pause_backdrop(unsigned brightness, unsigne
     }
 #else
     (void)brightness;
-    (void)gameplay_alpha;
+    (void)overlay_alpha;
+    (void)overlay_brightness;
 #endif
 }
 
@@ -165,7 +174,8 @@ extern "C" void gex_renderer_release_pause_backdrop(void) {
         renderer->release_pause_backdrop();
 #ifdef GEX_RENDERER_SOFTWARE
     g_pause_pixels.clear();
-    g_pause_gameplay_alpha = 0;
+    g_pause_overlay_alpha = 0;
+    g_pause_overlay_brightness = 256;
 #endif
 }
 
