@@ -15,9 +15,8 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 
 ## Backend Configuration
 
-- **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `WIN32`, `UWP`, `DREAMCAST`, or `NULL`:
+- **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `UWP`, `DREAMCAST`, or `NULL`:
   - `AUTO` selects `DREAMCAST` with the Dreamcast toolchain and `SDL2` otherwise, including desktop Windows.
-  - `WIN32` explicitly selects the legacy GDI fallback on MinGW.
   - `NULL` discards video frames and PCM output while advancing playback, with no SDL2, X11, or Win32 dependencies.
 - **`GEX_RENDERER_BACKEND`** is independent of `GEX_PLATFORM_BACKEND`:
   - `SOFTWARE` (default except on Dreamcast) links the built-in software rasterizer.
@@ -28,7 +27,8 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 
 ### Desktop & Headless (CMake Presets)
 
-For the Windows presets, set up the [SDL2 source checkout](#sdl2-source-checkout) first.
+For the Windows preset, set up the [SDL2 source checkout](#sdl2-source-checkout) first.
+Desktop Windows builds that previously selected `WIN32` should use the `mingw` preset or set `GEX_PLATFORM_BACKEND=SDL2`.
 
 ```sh
 # 64-bit native Linux (SDL2)
@@ -49,10 +49,6 @@ SDL_AUDIODRIVER=dummy ctest --preset linux-alignment
 # 32-bit Windows cross-build (i686 MinGW, statically linked SDL2)
 cmake --preset mingw
 cmake --build --preset mingw
-
-# Optional legacy GDI fallback in a separate build directory
-cmake --preset mingw -B build/mingw-gdi -DGEX_PLATFORM_BACKEND=WIN32
-cmake --build build/mingw-gdi --target gex_desktop
 ```
 
 ### SDL2 Source Checkout

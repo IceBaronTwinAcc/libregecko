@@ -9,8 +9,8 @@ if(EMSCRIPTEN)
     endif()
 endif()
 
-set(GEX_PLATFORM_BACKEND "AUTO" CACHE STRING "Platform backend: AUTO, SDL2, WIN32, UWP, DREAMCAST, or NULL")
-set_property(CACHE GEX_PLATFORM_BACKEND PROPERTY STRINGS AUTO SDL2 WIN32 UWP DREAMCAST NULL)
+set(GEX_PLATFORM_BACKEND "AUTO" CACHE STRING "Platform backend: AUTO, SDL2, UWP, DREAMCAST, or NULL")
+set_property(CACHE GEX_PLATFORM_BACKEND PROPERTY STRINGS AUTO SDL2 UWP DREAMCAST NULL)
 if(GEX_PLATFORM_BACKEND STREQUAL "AUTO")
     if(CMAKE_SYSTEM_NAME STREQUAL "dreamcast")
         set(gex_backend "DREAMCAST")
@@ -21,12 +21,15 @@ else()
     set(gex_backend "${GEX_PLATFORM_BACKEND}")
 endif()
 
-set(gex_valid_backends WIN32 UWP SDL2 DREAMCAST NULL)
+set(gex_valid_backends SDL2 UWP DREAMCAST NULL)
+if(gex_backend STREQUAL "WIN32")
+    message(FATAL_ERROR "The WIN32 (GDI) backend has been retired. Use -DGEX_PLATFORM_BACKEND=SDL2 for desktop Windows.")
+endif()
 if(NOT gex_backend IN_LIST gex_valid_backends)
-    message(FATAL_ERROR "Invalid GEX_PLATFORM_BACKEND '${GEX_PLATFORM_BACKEND}'; expected AUTO, SDL2, WIN32, UWP, DREAMCAST, or NULL.")
+    message(FATAL_ERROR "Invalid GEX_PLATFORM_BACKEND '${GEX_PLATFORM_BACKEND}'; expected AUTO, SDL2, UWP, DREAMCAST, or NULL.")
 endif()
 
-if((gex_backend STREQUAL "WIN32" OR gex_backend STREQUAL "UWP") AND NOT MINGW)
+if(gex_backend STREQUAL "UWP" AND NOT MINGW)
     message(FATAL_ERROR "The ${gex_backend} backend requires a MinGW toolchain.")
 elseif(gex_backend STREQUAL "SDL2" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MINGW AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN)
     message(FATAL_ERROR "The SDL2 backend requires Linux, MinGW, macOS, Android, or Emscripten.")
@@ -58,12 +61,12 @@ if(NOT gex_backend STREQUAL "DREAMCAST" AND NOT EMSCRIPTEN)
     find_package(Threads REQUIRED)
     target_link_libraries(gex_platform PRIVATE Threads::Threads)
 endif()
-if(NOT gex_backend STREQUAL "WIN32" AND NOT gex_backend STREQUAL "DREAMCAST")
+if(NOT gex_backend STREQUAL "DREAMCAST")
     target_sources(gex_platform PRIVATE src/platform/stdio/cdio.cpp src/platform/pcm.cpp)
     if(NOT WIN32)
         target_compile_definitions(gex_platform PRIVATE _FILE_OFFSET_BITS=64)
     endif()
-elseif(gex_backend STREQUAL "DREAMCAST")
+else()
     target_sources(gex_platform PRIVATE
         src/platform/dreamcast/audio.cpp
         src/platform/dreamcast/cdio.cpp
@@ -97,36 +100,7 @@ elseif(gex_backend STREQUAL "DREAMCAST")
         -ffunction-sections -fdata-sections -fno-pic -DNDEBUG)
 endif()
 set(gex_ffmpeg_enabled FALSE)
-if(gex_backend STREQUAL "WIN32")
-    target_sources(gex_platform PRIVATE src/platform/win32/video.cpp src/platform/win32/services.cpp
-        src/platform/win32/timer.cpp src/platform/win32/sound.cpp src/platform/win32/joystick.cpp
-        src/platform/win32/pcm_output.cpp src/platform/asset_setup.cpp src/platform/win32/asset_picker.cpp)
-    target_link_libraries(gex_platform PRIVATE winmm dsound user32 gdi32 ole32 shell32 uuid xinput9_1_0)
-    option(GEX_ENABLE_FFMPEG "Enable FFmpeg FMV playback when available" ON)
-    set(GEX_FFMPEG_INSTALL_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-install"
-        CACHE PATH "Prefix containing static FFmpeg libraries")
-    if(GEX_ENABLE_FFMPEG
-       AND EXISTS "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libavformat.a"
-       AND EXISTS "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libavcodec.a"
-       AND EXISTS "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libswscale.a"
-       AND EXISTS "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libswresample.a"
-       AND EXISTS "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libavutil.a")
-        target_sources(gex_platform PRIVATE src/platform/ffmpeg_video.cpp)
-        target_compile_definitions(gex_platform PRIVATE GEX_HAVE_FFMPEG=1)
-        target_include_directories(gex_platform PRIVATE "${GEX_FFMPEG_INSTALL_PREFIX}/include")
-        target_link_libraries(gex_platform PRIVATE
-            "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libavformat.a"
-            "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libavcodec.a"
-            "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libswscale.a"
-            "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libswresample.a"
-            "${GEX_FFMPEG_INSTALL_PREFIX}/lib/libavutil.a"
-            bcrypt ole32)
-        set(gex_ffmpeg_enabled TRUE)
-        message(STATUS "GEX FMV playback enabled via Windows static FFmpeg (${GEX_FFMPEG_INSTALL_PREFIX})")
-    else()
-        message(STATUS "GEX FMV playback disabled for Windows (no static FFmpeg at ${GEX_FFMPEG_INSTALL_PREFIX})")
-    endif()
-elseif(gex_backend STREQUAL "SDL2")
+if(gex_backend STREQUAL "SDL2")
     target_sources(gex_platform PRIVATE src/platform/sdl2/timer.cpp
         src/platform/sdl2/memory.cpp src/platform/sdl2/pcm_output.cpp
         src/platform/sdl2/video.cpp src/platform/sdl2/joystick.cpp
@@ -405,12 +379,10 @@ if(BUILD_TESTING)
     target_include_directories(gex_cdio_test PRIVATE include)
     target_link_libraries(gex_timer_test PRIVATE gex_recovered gex_platform)
     target_link_libraries(gex_cdio_test PRIVATE gex_recovered gex_platform)
-    if(NOT gex_backend STREQUAL "WIN32")
-        target_compile_definitions(gex_cdio_test PRIVATE GEX_HAS_STDIO_ASSETS)
-        target_compile_definitions(gex_sound_test PRIVATE GEX_HAS_SOFTWARE_PCM)
-        add_test(NAME pcm-lifecycle COMMAND gex_sound_test --pcm-lifecycle)
-        set_tests_properties(pcm-lifecycle PROPERTIES TIMEOUT 5 ENVIRONMENT "SDL_AUDIODRIVER=dummy")
-    endif()
+    target_compile_definitions(gex_cdio_test PRIVATE GEX_HAS_STDIO_ASSETS)
+    target_compile_definitions(gex_sound_test PRIVATE GEX_HAS_SOFTWARE_PCM)
+    add_test(NAME pcm-lifecycle COMMAND gex_sound_test --pcm-lifecycle)
+    set_tests_properties(pcm-lifecycle PROPERTIES TIMEOUT 5 ENVIRONMENT "SDL_AUDIODRIVER=dummy")
     if(gex_ffmpeg_enabled)
         add_executable(gex_fmv_test tests/fmv.cpp)
         target_compile_options(gex_fmv_test PRIVATE -Wall -Wextra)
@@ -431,9 +403,6 @@ if(BUILD_TESTING)
         target_link_options(gex_timer_test PRIVATE -static)
         target_link_options(gex_cdio_test PRIVATE -static)
         target_link_options(gex_input_test PRIVATE -static)
-        if(gex_backend STREQUAL "WIN32")
-            target_link_libraries(gex_cdio_test PRIVATE user32)
-        endif()
     endif()
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/cdio-fixture")
     add_executable(gex_save_test tests/save_system_test.cpp)

@@ -111,9 +111,4 @@ without a display. Set `GEX_ASPECT=4:3` or `GEX_ASPECT=16:9` to select the viewp
   headless launches, set `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`.
 - **MinGW under Wine, no audio coverage needed:** Use `Xvfb` if a window is required and disable Wine's host audio drivers for the test process:
   `WINEDLLOVERRIDES="winepulse.drv=d;winealsa.drv=d" PULSE_SERVER=/dev/null PIPEWIRE_REMOTE=nonexistent`.
-- **MinGW under Wine, testing DirectSound playback:** Use `Xvfb` and a disposable `WINEPREFIX`. Do not disable Wine's ALSA driver for this run:
-  1. Set `ALSA_CONFIG_PATH` to the absolute path of `tests/alsa-null.conf`.
-  2. Set `PULSE_SERVER="unix:$WINEPREFIX/no-pulse"`.
-  3. Run `wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /t REG_SZ /d alsa /f` in that prefix before launching the tests.
-  These settings route DirectSound to a null PCM device without changing host audio settings.
 - **Disable sound worker:** Append `--silent` to `gex_boot_test` or set `GEX_BOOT_SILENT=1`.

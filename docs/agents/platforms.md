@@ -7,7 +7,7 @@ Read this when modifying platform-specific code or adding a new target platform.
 | Platform | `GEX_PLATFORM_BACKEND` | Key Source Files | Output / Packaging |
 | --- | --- | --- | --- |
 | Linux | `SDL2` (auto) | `src/platform/sdl2/*`, `asset_picker_linux.cpp`, `launcher.cpp` | `gex` |
-| Windows (MinGW) | `SDL2` (auto), `WIN32` (GDI fallback) | `src/platform/sdl2/*`, `src/platform/win32/asset_picker.cpp`, `launcher.cpp` | `Gex.exe` |
+| Windows (MinGW) | `SDL2` (auto) | `src/platform/sdl2/*`, `src/platform/win32/asset_picker.cpp`, `launcher.cpp` | `Gex.exe` |
 | Windows / Xbox (UWP) | `UWP` | `src/platform/uwp/main.cpp`, `src/platform/uwp/asset_picker.cpp`, `uwp/AppxManifest.xml` | `Gex.exe` (`gex_uwp` target) |
 | macOS | `SDL2` | `src/platform/sdl2/*`, `src/platform/macos/asset_picker.mm`, `launcher.cpp` | `Gex` |
 | Android | `SDL2` | `GexSetupActivity.kt` (import), `GexActivity.kt`, `src/platform/android/touch_input.cpp` | `libmain.so` / APK |

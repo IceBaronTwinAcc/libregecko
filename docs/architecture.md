@@ -2,10 +2,10 @@
 
 ## Platform & Engine Boundaries
 
-The platform layer handles file access, clocks and sleep, window events, logical action sampling, presentation, and audio output. The engine receives held actions, menu direction, text, and focus. SDL2 is shared by desktop Windows, Linux, macOS, Android, and WebAssembly; the legacy Win32/GDI fallback, UWP, Dreamcast, and headless `NULL` have separate backends.
+The platform layer handles file access, clocks and sleep, window events, logical action sampling, presentation, and audio output. The engine receives held actions, menu direction, text, and focus. SDL2 is shared by desktop Windows, Linux, macOS, Android, and WebAssembly; UWP, Dreamcast, and headless `NULL` have separate backends.
 
 - **Asset I/O:** The asset API is read-only and uses unsigned 32-bit archive sizes and offsets, with signed 64-bit seek distances for absolute and relative positioning. All backends retain the archive's below-4-GiB file-position limit. SDL2 and NULL share the same regular-file asset reader, with ASCII case fallback on the filename.
-- **Audio & Threads:** DirectSound types and buffer-loss recovery are confined to the Windows backend. The sound worker uses a native procedure through the thread connector rather than a Windows thread-entry signature.
+- **Audio & Threads:** Desktop Windows uses the SDL2 PCM output backend. The sound worker uses a native procedure through the thread connector rather than a Windows thread-entry signature.
 - **Engine Ownership:** The recovered engine owns the game loop, scheduler, tracked allocation, draw lists, and audio cue and refill order. The configured renderer consumes the draw lists; the platform handles presentation.
 - **Movie Playback:** The video connector delegates to a bound platform movie player first, then to FFmpeg if built in and a display is bound. With neither available, it reports playback unavailable. See [retail movie files](building.md#required-retail-game-files) for the AVI paths and the Dreamcast format.
 

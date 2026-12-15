@@ -16,7 +16,7 @@ SDKs before changing application code.
 
 ## Core CMake Options
 
-- `GEX_PLATFORM_BACKEND`: `AUTO` | `SDL2` | `WIN32` | `UWP` | `DREAMCAST` | `NULL`.
+- `GEX_PLATFORM_BACKEND`: `AUTO` | `SDL2` | `UWP` | `DREAMCAST` | `NULL`.
 - `GEX_RENDERER_BACKEND`: `SOFTWARE` by default, `CUSTOM` by default on Dreamcast.
 - `GEX_ENABLE_FFMPEG`: controls FFmpeg on Linux/SDL2, Win32, UWP, and macOS. Android and Emscripten detect it regardless of that option. In either case, all five static archives (`libavformat.a`, `libavcodec.a`, `libswscale.a`, `libswresample.a`, `libavutil.a`) must exist under the target-specific prefix. Check the configure log and the relevant branch of `CMakeLists.txt`. Dreamcast uses libmpeg2; `NULL` uses neither.
 - `GEX_WASM_THREADS`: on by default for Emscripten. Build `OFF` in a separate directory for the browser fallback. Each variant needs matching FFmpeg archives when FMV playback is included.
