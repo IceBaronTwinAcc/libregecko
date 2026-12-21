@@ -10,6 +10,7 @@
 #include <array>
 #include <cassert>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 
@@ -37,6 +38,10 @@ extern int music_stream_buffer_half_state;
 
 void gex_lock_audio_stream() {}
 void gex_unlock_audio_stream() {}
+void gex_sleep(uint32_t) {
+    std::fputs("FAIL: in-memory music fixture unexpectedly requested a sleep\n", stderr);
+    std::abort();
+}
 void gex_cdio_debug(const char *) {
     ++errors;
 }

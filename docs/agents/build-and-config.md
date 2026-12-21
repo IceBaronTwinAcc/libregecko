@@ -29,7 +29,7 @@ SDKs before changing application code.
 | `linux-native` | 64-bit Linux SDL2 + Clang + `-fsanitize=alignment` (primary dev build). |
 | `linux-null` | 64-bit Linux headless `NULL` backend + `-fsanitize=alignment` (no SDL2/X11). |
 | `linux-alignment` | 32-bit Linux (`-m32 -fsanitize=alignment`). |
-| `mingw` | 32-bit Windows cross-build (`cmake/mingw-x86.cmake`). |
+| `mingw` | 64-bit Windows cross-build (`cmake/mingw-x64.cmake`). |
 | `dreamcast` | Sega Dreamcast (`DREAMCAST` + `CUSTOM` renderer, KOS toolchain). |
 
 Non-preset build directory names are conventions, not presets. For staging and

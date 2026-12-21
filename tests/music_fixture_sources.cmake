@@ -1,0 +1,10 @@
+set(gex_music_fixture_sources
+    "${CMAKE_CURRENT_LIST_DIR}/native_music.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/engine/audio/music.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/engine/audio/sound_storage.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/engine/audio/music_copy_stream_to_playback_buffer.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/engine/audio/sound_thread_close_music.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/engine/audio/music_refill_stream_buffer.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/engine/audio/music_clear_playback_buffer.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/engine/audio/music_create_playback_buffer.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/engine/audio/sound_thread_open_music.cpp")

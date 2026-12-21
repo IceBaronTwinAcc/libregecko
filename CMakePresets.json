@@ -48,8 +48,8 @@
       "name": "mingw",
       "inherits": "retail-data",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/mingw",
-      "toolchainFile": "${sourceDir}/cmake/mingw-x86.cmake",
+      "binaryDir": "${sourceDir}/build/mingw-x64",
+      "toolchainFile": "${sourceDir}/cmake/mingw-x64.cmake",
       "cacheVariables": {
         "CMAKE_CXX_FLAGS": ""
       }

@@ -56,10 +56,8 @@ add_executable(native-intros "${port}/tests/native_intros.cpp"
     "${port}/src/engine/glob/obi_introduce_all_immediate.cpp" "${port}/src/engine/glob/obi_introduce_objects.cpp")
 add_executable(native-spatial-sound "${port}/tests/native_spatial_sound.cpp"
     "${port}/src/engine/audio/snd_play_ob_sound.cpp")
-add_executable(native-music "${port}/tests/native_music.cpp" "${port}/src/engine/audio/sound_storage.cpp"
-    "${port}/src/engine/audio/music_copy_stream_to_playback_buffer.cpp" "${port}/src/engine/audio/sound_thread_close_music.cpp"
-    "${port}/src/engine/audio/music_refill_stream_buffer.cpp" "${port}/src/engine/audio/music_clear_playback_buffer.cpp"
-    "${port}/src/engine/audio/music_create_playback_buffer.cpp" "${port}/src/engine/audio/sound_thread_open_music.cpp")
+include(../music_fixture_sources.cmake)
+add_executable(native-music ${gex_music_fixture_sources})
 
 add_executable(native-archive "${port}/tests/native_archive.cpp"
     "${port}/src/engine/archive/file_open.cpp" "${port}/src/engine/archive/file_read_maybe_from_idl.cpp")

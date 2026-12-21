@@ -6,7 +6,7 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 
 - **Common:** Python 3 generates the runtime symbol lookup table. The command-line presets below need CMake 3.25+ and Ninja.
 - **Linux:** The `linux-native` and `linux-null` presets expect `/usr/bin/clang++`. The SDL2 backend requires SDL2 and X11 development files, plus optionally `zenity`, `kdialog`, or `yad` for first launch. The `linux-alignment` preset also requires a 32-bit multilib toolchain and 32-bit SDL2/X11 libraries.
-- **Windows (MinGW):** i686 MinGW cross-compiler (`cmake/mingw-x86.cmake`) and an SDL2 source checkout (see below).
+- **Windows (MinGW):** x86-64 MinGW cross-compiler (`cmake/mingw-x64.cmake`) and an SDL2 source checkout (see below).
 - **Windows / Xbox (UWP):** LLVM-MinGW x86_64 toolchain targeting UWP (`-DGEX_PLATFORM_BACKEND=UWP`).
 - **macOS:** Xcode Command Line Tools and an SDL2 source checkout (see below).
 - **Android:** JDK 17, Android SDK (API 36), NDK `27.2.12479018`, CMake 3.22.1, and an SDL2 source checkout. Use the Gradle wrapper in `android/`.
@@ -46,10 +46,13 @@ cmake --preset linux-alignment
 cmake --build --preset linux-alignment
 SDL_AUDIODRIVER=dummy ctest --preset linux-alignment
 
-# 32-bit Windows cross-build (i686 MinGW, statically linked SDL2)
+# 64-bit Windows cross-build (x86-64 MinGW, statically linked SDL2)
 cmake --preset mingw
 cmake --build --preset mingw
 ```
+
+The Windows executable is `build/mingw-x64/Gex.exe`. Any optional static FFmpeg
+libraries for this build must also target x86-64 Windows.
 
 ### SDL2 Source Checkout
 
@@ -147,6 +150,18 @@ Omit the `MUS` and `VFX` arguments if those optional folders are absent.
 To include converted movies, pass `-d /path/to/converted/AVI`. The original
 `GEX.exe` must be on the disc; old `DATA/*.BIN` extracts do not replace it.
 Keep this disc private because it contains retail assets.
+
+For a browser-operated build, upload [the Colab notebook](../tools/dreamcast_cdi_colab.ipynb)
+using **File > Upload notebook** and supply your own retail `gex.zip`. The
+notebook downloads `gex_dc.elf` from the latest public GitHub release and
+checks its size and GitHub-reported SHA-256 digest. If no public release is
+visible (including while the repository is private), also upload a trusted,
+locally built `gex_dc.elf`. Colab processes the files in its hosted runtime
+and exposes `gex.cdi` in the Files sidebar for private download.
+
+When publishing a release, attach the retail-data-free Dreamcast executable
+as `gex_dc.elf` to the release designated **Latest**, with its matching
+corresponding source available. Attach the ELF, not a CDI or retail assets.
 
 Dreamcast's **Video > Refresh rate** defaults to **60Hz**. On RGB/SCART and
 composite/RF, **50Hz** selects the PAL low-resolution mode. The change is

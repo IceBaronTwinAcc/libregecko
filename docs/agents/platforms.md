@@ -20,7 +20,7 @@ Read this when modifying platform-specific code or adding a new target platform.
 1. Keep platform-specific `#ifdef`s inside `src/platform/` (avoid sprinkling `#ifdef __ANDROID__` or `#ifdef GEX_UWP` into `src/engine/` or `src/game/` unless strictly required for UI options like `options_menu.cpp`).
 2. Apply the [branding and user-visible text policy](licensing-and-branding.md#3-branding-naming--user-visible-text-rules). Do not rename existing package IDs, save paths, JNI symbols, or loader filenames just to enforce branding; they are compatibility boundaries.
 3. If modifying a shared `sdl2/` file, check impact on Linux, macOS, Android, and WebAssembly (all four use `GEX_PLATFORM_BACKEND=SDL2`).
-4. Cross-compile any affected targets available under `build/` (e.g., `cmake --build build/mingw --target gex_desktop`, `cmake --build build/uwp-x64 --target gex_uwp`, `cmake --build build/wasm`).
+4. Cross-compile any affected targets available under `build/` (e.g., `cmake --build --preset mingw --target gex_desktop`, `cmake --build build/uwp-x64 --target gex_uwp`, `cmake --build build/wasm`).
 5. For installer, app bundle, or disc image changes, follow [Packaging & Release](release-and-packaging.md). A successful cross-build does not verify installation or runtime behavior.
 
 ## Checklist: Adding a New Platform
