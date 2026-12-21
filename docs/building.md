@@ -49,14 +49,21 @@ SDL_AUDIODRIVER=dummy ctest --preset linux-alignment
 # 64-bit Windows cross-build (x86-64 MinGW, statically linked SDL2)
 cmake --preset mingw
 cmake --build --preset mingw
+
+# Stripped 64-bit Windows release
+cmake --preset mingw-release
+cmake --build --preset mingw-release
 ```
 
-The Windows executable is `build/mingw-x64/Gex.exe`. Any optional static FFmpeg
-libraries for this build must also target x86-64 Windows.
+The development executable is `build/mingw-x64/Gex.exe`; the stripped release is
+`build/mingw-x64-release/Gex.exe`. Release builds strip debug sections and the
+symbol table from both desktop Windows and UWP game executables. Any optional
+static FFmpeg libraries must target x86-64 Windows for desktop Windows; use
+`GEX_FFMPEG_INSTALL_PREFIX` to share a dependency build between the two MinGW presets.
 
 ### SDL2 Source Checkout
 
-Windows, Android, and macOS build SDL2 from source, not from an installed SDL2 library.
+Windows, Android, macOS, and the Linux AppImage build SDL2 from source, not from an installed SDL2 library.
 On a fresh checkout, run this once from the repository root:
 
 ```sh
@@ -67,6 +74,31 @@ If that directory already exists, do not overwrite it. An alternate SDL2 source
 tree can be passed with `-DSDL2_SOURCE_DIR=/absolute/path/to/SDL` when configuring
 CMake (through the native CMake arguments in `android/app/build.gradle.kts` for
 Android). The SDL2 tree is ignored by Git, not included in the clone.
+
+### Linux AppImage (x86-64)
+
+Set up the SDL2 source checkout above and install the Linux build dependencies
+(including X11 headers), `file`, and `desktop-file-utils`. Put
+[`appimagetool`](https://github.com/AppImage/appimagetool/releases) on `PATH` or
+pass its absolute path as `-DGEX_APPIMAGETOOL=/path/to/appimagetool`.
+
+```sh
+cmake --preset linux-appimage
+cmake --build --preset linux-appimage
+./build/linux-appimage/appimage/Release/Gex-x86_64.AppImage
+```
+
+The preset builds SDL2 statically. The AppImage still uses the host's glibc,
+C++ runtime, X11 libraries, and display/audio drivers. Build on the oldest
+distribution you intend to support; the package does not lower the binary's
+runtime requirements. On a system without FUSE, launch with
+`--appimage-extract-and-run`.
+
+If linking optional static FFmpeg, set `GEX_APPIMAGE_FFMPEG_LICENSE` to the
+license file for that build. To package without downloading the AppImage runtime
+during the build, pass `-DGEX_APPIMAGE_RUNTIME=/path/to/runtime-x86_64`.
+Retail assets are not included: import them at first launch or pass
+`--assets-dir /path/to/Gex` as usual.
 
 ### Other Platforms
 

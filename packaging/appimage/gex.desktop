@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gex
+Exec=gex
+Icon=gex
+Terminal=false
+Categories=Game;

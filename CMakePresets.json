@@ -24,6 +24,17 @@
       }
     },
     {
+      "name": "linux-appimage",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-appimage",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "CMAKE_BUILD_TYPE": "Release",
+        "GEX_BUILD_APPIMAGE": "ON",
+        "GEX_PLATFORM_BACKEND": "SDL2"
+      }
+    },
+    {
       "name": "linux-null",
       "inherits": "retail-data",
       "generator": "Ninja",
@@ -55,6 +66,15 @@
       }
     },
     {
+      "name": "mingw-release",
+      "inherits": "mingw",
+      "binaryDir": "${sourceDir}/build/mingw-x64-release",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
       "name": "dreamcast",
       "inherits": "retail-data",
       "generator": "Ninja",
@@ -74,6 +94,11 @@
       "configurePreset": "linux-native"
     },
     {
+      "name": "linux-appimage",
+      "configurePreset": "linux-appimage",
+      "targets": ["appimage"]
+    },
+    {
       "name": "linux-null",
       "configurePreset": "linux-null"
     },
@@ -84,6 +109,10 @@
     {
       "name": "mingw",
       "configurePreset": "mingw"
+    },
+    {
+      "name": "mingw-release",
+      "configurePreset": "mingw-release"
     },
     {
       "name": "dreamcast",

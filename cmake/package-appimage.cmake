@@ -1,0 +1,33 @@
+get_filename_component(output_dir "${OUTPUT}" DIRECTORY)
+set(metadata_dir "${SOURCE_DIR}/packaging/appimage")
+set(license_dir "${APPDIR}/usr/share/licenses/gex")
+file(REMOVE_RECURSE "${APPDIR}")
+file(MAKE_DIRECTORY "${APPDIR}/usr/bin" "${license_dir}")
+configure_file("${GEX_EXECUTABLE}" "${APPDIR}/usr/bin/gex" COPYONLY)
+configure_file("${metadata_dir}/AppRun" "${APPDIR}/AppRun" COPYONLY)
+file(CHMOD "${APPDIR}/AppRun" "${APPDIR}/usr/bin/gex"
+    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+configure_file("${metadata_dir}/gex.desktop" "${APPDIR}/gex.desktop" COPYONLY)
+configure_file("${SOURCE_DIR}/assets/icons/gex.png" "${APPDIR}/gex.png" COPYONLY)
+file(CREATE_LINK gex.png "${APPDIR}/.DirIcon" SYMBOLIC)
+configure_file("${SOURCE_DIR}/COPYING" "${license_dir}/COPYING" COPYONLY)
+configure_file("${SDL_LICENSE}" "${license_dir}/SDL2.txt" COPYONLY)
+if(FFMPEG_LICENSE)
+    configure_file("${FFMPEG_LICENSE}" "${license_dir}/FFmpeg.txt" COPYONLY)
+endif()
+
+set(runtime_args)
+if(RUNTIME)
+    list(APPEND runtime_args --runtime-file "${RUNTIME}")
+endif()
+set(pending "${OUTPUT}.new")
+file(REMOVE "${pending}")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "TMPDIR=${output_dir}"
+        "${APPIMAGETOOL}" ${runtime_args} "${APPDIR}" "${pending}"
+    RESULT_VARIABLE result)
+if(NOT result STREQUAL "0")
+    file(REMOVE "${pending}")
+    message(FATAL_ERROR "appimagetool failed: ${result}")
+endif()
+file(RENAME "${pending}" "${OUTPUT}")

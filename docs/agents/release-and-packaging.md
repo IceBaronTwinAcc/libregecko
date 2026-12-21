@@ -13,6 +13,7 @@ for each artifact.
 | Target | Inputs and packaging checks |
 | --- | --- |
 | Linux / Win32 | Stage `gex` / `Gex.exe` and check runtime dependencies on a clean target. Keep the port executable separate from the user's retail `GEX.exe`. |
+| Linux AppImage | Use the [`linux-appimage` preset](../building.md#linux-appimage-x86-64) on the oldest supported Linux baseline; inspect the AppDir and test both normal and no-FUSE startup. |
 | macOS | Use the `Gex` executable. If shipping an app bundle, verify bundle metadata, architecture, signing/notarization as applicable, and launch from Finder. |
 | Android | Use the Gradle release output; verify ABI coverage, signing, installation, and storage permissions on the target device. |
 | Windows / Xbox (UWP) | Stage `Gex.exe`, `uwp/AppxManifest.xml`, and its referenced assets; verify the package publisher matches the signing certificate and test an install on the target. |
