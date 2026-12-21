@@ -1,8 +1,29 @@
 # LibreGecko
 
-A modern multiplatform port of the PC version of Gex (1995) based on the [decompilation project](https://github.com/IceBaronTwinAcc/gex-decomp)
+## What is this?
 
-## Third-Party Software & Assets
+LibreGecko is a modern multiplatform port of the PC version of Gex (1995) based on the [decompilation project](https://github.com/IceBaronTwinAcc/gex-decomp).
+
+## Supported platforms
+
+- Windows
+- Linux
+- MacOS
+- Android
+- Browsers with WebAssembly support
+- Xbox One and Series X|S via Universal Windows Platform
+- Sega Dreamcast
+
+## Enchancements
+
+- Widescreen and ultra widescreen (toggleable)
+- True saving + original password import and export
+- Options + Pause menus
+- Pixel scalers + smoothing for banded gradients
+
+## Third-Party Material
+
+### Software
 
 | Software | Purpose | License |
 | --- | --- | --- |
@@ -14,11 +35,13 @@ A modern multiplatform port of the PC version of Gex (1995) based on the [decomp
 | [X11 (libX11)](https://www.x.org/) | Native Linux display integration | MIT License |
 | Scale2x / EPX adapted from [MMPX](https://jcgt.org/published/0010/02/04/) | Scaling filter | MIT License |
 | xBRZ 2x (adapted from DeSmuME / libretro `xbrz-freescale`, with Hyllian's xBR texel mapping) | Scaling filter | GPLv2-or-later (xBR texel mapping: MIT License) |
-| `bilateral-2p` (guest(r), ported from [libretro/slang-shaders](https://github.com/libretro/slang-shaders)) | Debanding filter | GPLv2-or-later |
+| `bilateral-2p` (ported from [libretro/slang-shaders](https://github.com/libretro/slang-shaders)) | Debanding filter | GPLv2-or-later |
+
+### Assets
 
 | Asset | Author |
-| --- | --- | --- |
-| [Logo for Gex](https://www.steamgriddb.com/logo/165746) | MOAKESY82 (SteamGridDB) |
+| --- | --- |
+| [Gex logo](https://www.steamgriddb.com/logo/165746) | MOAKESY82 (SteamGridDB) |
 | [TV noise](https://commons.wikimedia.org/wiki/File:TV_noise.jpg) | Mysid (Wikimedia Commons — Public Domain) |
 
 ## License
