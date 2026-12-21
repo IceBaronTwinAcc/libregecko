@@ -4,6 +4,16 @@
 
 extern "C" {
 
+unsigned int gTileQuadAlpha = 255;
+
+static inline unsigned short blend_rgb555_alpha(unsigned short src, unsigned short dst, unsigned int alpha) {
+    const unsigned int inv = 255u - alpha;
+    const unsigned int r = ((src & 31u) * alpha + (dst & 31u) * inv + 127u) / 255u;
+    const unsigned int g = (((src >> 5) & 31u) * alpha + ((dst >> 5) & 31u) * inv + 127u) / 255u;
+    const unsigned int b = (((src >> 10) & 31u) * alpha + ((dst >> 10) & 31u) * inv + 127u) / 255u;
+    return static_cast<unsigned short>(r | (g << 5) | (b << 10));
+}
+
 void draw_tile_layer_three_tiles(int startXFixed, int xEnd, int uStart, unsigned int vStart, int uEnd, int vEnd,
                                  unsigned int destinationY, int blendMode) {
     int count = xEnd;
@@ -33,7 +43,22 @@ void draw_tile_layer_three_tiles(int startXFixed, int xEnd, int uStart, unsigned
     }
     if (yStart > gGraphicsViewportWidth - 1)
         count += (gGraphicsViewportWidth - 1) - yStart;
-    if (blendMode) {
+    if (gTileQuadAlpha < 255) {
+        const unsigned int alpha = gTileQuadAlpha;
+        count++;
+        if (count > 0) {
+            do {
+                unsigned short color =
+                    *(unsigned short *)(((int)(y & 0xffff001f) >> 5) + (x >> 16) * 2 + gTileSourcePalette);
+                if (color)
+                    *gTilePixelBufferPointer = blend_rgb555_alpha(color, *gTilePixelBufferPointer, alpha);
+                gTilePixelBufferPointer++;
+                x += xStep;
+                y += yStep;
+                count--;
+            } while (count != 0);
+        }
+    } else if (blendMode) {
         count++;
         if (count > 0) {
             do {
@@ -98,7 +123,27 @@ void draw_tile_layer_one_tiles(int startXFixed, int xEnd, unsigned int uStart, u
     }
     if (gGraphicsViewportWidth - 1 < yStart)
         count += (gGraphicsViewportWidth - 1) - yStart;
-    if (blendMode) {
+    if (gTileQuadAlpha < 255) {
+        const unsigned int alpha = gTileQuadAlpha;
+        ++count;
+        while (count > 0) {
+            unsigned char tile =
+                *(unsigned char *)(((int)(vStart & 0xffff001f) >> 5) + ((int)uStart >> 17) + gTileSourcePalette);
+            unsigned int index;
+            if (uStart & 0x10000)
+                index = (tile & 0xf7) >> 3;
+            else
+                index = (tile & 0xf) * 2;
+            unsigned short color =
+                gex::byte_offset_ref<unsigned short>((unsigned char *)gGraphicsTilesTableSlot4 + index);
+            if (color != 0)
+                *gTilePixelBufferPointer = blend_rgb555_alpha(color, *gTilePixelBufferPointer, alpha);
+            ++gTilePixelBufferPointer;
+            uStart += uStep;
+            vStart += vStep;
+            --count;
+        }
+    } else if (blendMode) {
         ++count;
         while (count > 0) {
             unsigned char tile =
@@ -179,7 +224,22 @@ void draw_tile_layer_two_tiles(int xRightFixed, int xLeftFixed, int textureXLeft
     }
     if (gGraphicsViewportWidth - 1 < xStart)
         count += (gGraphicsViewportWidth - 1) - xStart;
-    if (blendEnabled) {
+    if (gTileQuadAlpha < 255) {
+        const unsigned int alpha = gTileQuadAlpha;
+        count++;
+        if (count > 0)
+            do {
+                unsigned char tile =
+                    *(unsigned char *)(((int)(ty & 0xffff001f) >> 5) + (tx >> 16) + gTileSourcePalette);
+                color = *&gGraphicsTilesTableSlot4[tile];
+                if (color)
+                    *gTilePixelBufferPointer = blend_rgb555_alpha(color, *gTilePixelBufferPointer, alpha);
+                gTilePixelBufferPointer++;
+                tx += stepX;
+                ty += stepY;
+                count--;
+            } while (count != 0);
+    } else if (blendEnabled) {
         count += 1;
         if (count > 0)
             do {

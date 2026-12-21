@@ -5,6 +5,9 @@
 #include "gex/platform/pixel_scaler.h"
 #include "gamepad.h"
 #include "touch_overlay.h"
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#include "app_icon_data.h"
+#endif
 #ifdef __ANDROID__
 #include "../android/touch_input.h"
 #endif
@@ -23,6 +26,41 @@
 extern "C" int gCelDrawInHalfStep;
 
 namespace {
+
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+void apply_window_icon(SDL_Window *window) {
+    constexpr int size = gex::sdl::kAppIconSize;
+    constexpr std::size_t total_pixels = static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
+    std::vector<std::uint8_t> rgba(total_pixels * 4u, 0);
+    std::size_t src = 0;
+    std::size_t dst_pixel = 0;
+    const std::size_t rle_size = sizeof(gex::sdl::kAppIconRle);
+    while (src < rle_size && dst_pixel < total_pixels) {
+        const std::uint8_t ctrl = gex::sdl::kAppIconRle[src++];
+        if (ctrl >= 128u) {
+            const std::size_t run = static_cast<std::size_t>(ctrl - 127u);
+            if (src + 4u > rle_size)
+                break;
+            const std::uint8_t *px = &gex::sdl::kAppIconRle[src];
+            src += 4u;
+            for (std::size_t k = 0; k < run && dst_pixel < total_pixels; ++k, ++dst_pixel)
+                std::memcpy(&rgba[dst_pixel * 4u], px, 4u);
+        } else {
+            const std::size_t count = static_cast<std::size_t>(ctrl) + 1u;
+            for (std::size_t k = 0; k < count && dst_pixel < total_pixels && src + 4u <= rle_size; ++k, ++dst_pixel) {
+                std::memcpy(&rgba[dst_pixel * 4u], &gex::sdl::kAppIconRle[src], 4u);
+                src += 4u;
+            }
+        }
+    }
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormatFrom(
+        rgba.data(), size, size, 32, size * 4, SDL_PIXELFORMAT_RGBA32);
+    if (surface) {
+        SDL_SetWindowIcon(window, surface);
+        SDL_FreeSurface(surface);
+    }
+}
+#endif
 
 unsigned virtual_key(SDL_Keycode symbol) {
     if (symbol >= SDLK_a && symbol <= SDLK_z)
@@ -54,6 +92,14 @@ unsigned virtual_key(SDL_Keycode symbol) {
         return 0x1b;
     case SDLK_SPACE:
         return 0x20;
+    case SDLK_PAGEUP:
+        return 0x21;
+    case SDLK_PAGEDOWN:
+        return 0x22;
+    case SDLK_END:
+        return 0x23;
+    case SDLK_HOME:
+        return 0x24;
     case SDLK_LEFT:
         return 0x25;
     case SDLK_UP:
@@ -62,6 +108,10 @@ unsigned virtual_key(SDL_Keycode symbol) {
         return 0x27;
     case SDLK_DOWN:
         return 0x28;
+    case SDLK_INSERT:
+        return 0x2d;
+    case SDLK_DELETE:
+        return 0x2e;
     default:
         return 0;
     }
@@ -76,6 +126,7 @@ class SdlWindow final : public gex::VideoWindow {
             SDL_DestroyTexture(rgb_texture);
         if (texture)
             SDL_DestroyTexture(texture);
+        gex::sdl::touch_overlay().release_textures();
         if (renderer)
             SDL_DestroyRenderer(renderer);
         if (window)
@@ -139,6 +190,7 @@ class SdlWindow final : public gex::VideoWindow {
             std::fprintf(stderr, "GEX SDL2 window creation failed: %s\n", SDL_GetError());
             return false;
         }
+        apply_window_icon(window);
         if (output_mode == GEX_OUTPUT_EXCLUSIVE_FULLSCREEN) {
             apply_native_exclusive_display_mode();
             if (SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN) != 0)
@@ -281,21 +333,8 @@ class SdlWindow final : public gex::VideoWindow {
                     continue;
                 }
                 keyboard().key(virtual_key(event.key.keysym.sym), down);
-                if (down) {
-                    switch (event.key.keysym.sym) {
-                    case SDLK_RETURN:
-                    case SDLK_KP_ENTER:
-                        keyboard().character('\r');
-                        break;
-                    case SDLK_BACKSPACE:
-                        keyboard().character('\b');
-                        break;
-                    case SDLK_ESCAPE:
-                        keyboard().character(0x1b);
-                        break;
-                    default:
-                        break;
-                    }
+                if (down && event.key.keysym.sym == SDLK_BACKSPACE) {
+                    keyboard().character('\b');
                 }
             } else if (event.type == SDL_TEXTINPUT) {
                 const auto ch = static_cast<unsigned char>(event.text.text[0]);

@@ -4,6 +4,7 @@
 #include "gex/engine/globals.h"
 #include "gex/engine/render_api.h"
 #include "gex/game/globals.h"
+#include "gex/game/input_bindings.h"
 #include "gex/game/pause_menu.h"
 #include "gex/game/settings.h"
 
@@ -19,6 +20,13 @@ bool pause_gameplay() {
     gGraphicsRedrawRequested = 1;
     gMusicPlaybackPaused = 1;
     return true;
+}
+
+unsigned pad_action_mask(const GexInputBindings &b, int action_id) {
+    unsigned mask = 0;
+    for (int s = 0; s < GEX_BIND_MAX_SLOTS; ++s)
+        mask |= b.pad[action_id][s];
+    return mask;
 }
 
 } // namespace
@@ -39,6 +47,8 @@ void GamepadActions::disconnect() {
     previous = 0;
     disconnect_pending = true;
     awaiting_replacement = true;
+    gex_input_set_live_stick(0, 0);
+    gex_input_set_live_actions(GEX_INPUT_DEVICE_CONTROLLER, 0);
 }
 
 void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primary, InputFrame &frame) {
@@ -52,18 +62,33 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
             pause_gameplay();
         disconnect_pending = false;
     }
-    if (!state)
+    if (!state) {
+        gex_input_set_live_stick(0, 0);
+        gex_input_set_live_actions(GEX_INPUT_DEVICE_CONTROLLER, 0);
         return;
+    }
+    const auto &bindings = gex_settings_get()->bindings;
     auto pad = *state;
-    constexpr int deadzone = 10000;
-    if (pad.y < -deadzone)
-        pad.buttons |= PadUp;
-    if (pad.y > deadzone)
-        pad.buttons |= PadDown;
-    if (pad.x < -deadzone)
-        pad.buttons |= PadLeft;
-    if (pad.x > deadzone)
-        pad.buttons |= PadRight;
+    gex_input_set_live_stick(pad.x, pad.y);
+
+    const int trig_thresh = (bindings.pad_trigger_threshold * 32767) / 100;
+    if (pad.lt > trig_thresh)
+        pad.buttons |= PadLT;
+    if (pad.rt > trig_thresh)
+        pad.buttons |= PadRT;
+
+    if (bindings.pad_stick_as_dpad) {
+        const int deadzone = (bindings.pad_deadzone * 32767) / 100;
+        if (pad.y < -deadzone)
+            pad.buttons |= PadUp;
+        if (pad.y > deadzone)
+            pad.buttons |= PadDown;
+        if (pad.x < -deadzone)
+            pad.buttons |= PadLeft;
+        if (pad.x > deadzone)
+            pad.buttons |= PadRight;
+    }
+
     // Buttons already held when a replacement connects are not new presses.
     const auto pressed = awaiting_replacement ? 0u : (pad.buttons & ~previous);
     awaiting_replacement = false;
@@ -71,31 +96,81 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
     if (!frame.focused)
         return;
 
-    constexpr struct {
-        unsigned mask;
+    if (gex_input_capture_active()) {
+        if (gex_input_capture_device() == GEX_INPUT_DEVICE_CONTROLLER && pressed != 0) {
+            for (unsigned bit = 0; bit < 16; ++bit) {
+                const unsigned mask = 1u << bit;
+                if (pressed & mask) {
+                    gex_input_capture_submit(GEX_INPUT_DEVICE_CONTROLLER, static_cast<uint16_t>(mask));
+                    break;
+                }
+            }
+        }
+        return;
+    }
+
+    if (pressed != 0)
+        gex_input_set_last_device(GEX_INPUT_DEVICE_CONTROLLER);
+
+    if (pressed & PadLB)
+        gex_input_signal_ui_tab(-1);
+    else if (pressed & PadRB)
+        gex_input_signal_ui_tab(1);
+    if (pressed & PadWest)
+        gex_input_signal_ui_clear();
+
+    static constexpr struct {
+        int bind_action;
         Action mapped;
-    } bindings[] = {{PadUp, Action::Up},       {PadDown, Action::Down}, {PadLeft, Action::Left},
-                    {PadRight, Action::Right}, {PadSouth, Action::Jump}, {PadWest, Action::Whip},
-                    {PadEast, Action::Lash},   {PadNorth, Action::Run}};
-    if (sample_primary)
-        for (const auto &binding : bindings)
-            if (pad.buttons & binding.mask)
-                frame.primary |= action(binding.mapped);
+    } kGameplayMap[] = {
+        {GEX_BIND_UP, Action::Up},       {GEX_BIND_DOWN, Action::Down}, {GEX_BIND_LEFT, Action::Left},
+        {GEX_BIND_RIGHT, Action::Right}, {GEX_BIND_JUMP, Action::Jump}, {GEX_BIND_WHIP, Action::Whip},
+        {GEX_BIND_LASH, Action::Lash},   {GEX_BIND_RUN, Action::Run},
+    };
+
+    uint32_t live_mask = 0;
+    for (int a = 0; a < GEX_BIND_ACTION_COUNT; ++a) {
+        if (pad.buttons & pad_action_mask(bindings, a))
+            live_mask |= (1u << a);
+    }
+    gex_input_set_live_actions(GEX_INPUT_DEVICE_CONTROLLER, live_mask);
+
+    if (sample_primary) {
+        for (const auto &entry : kGameplayMap) {
+            if (pad.buttons & pad_action_mask(bindings, entry.bind_action))
+                frame.primary |= action(entry.mapped);
+        }
+    }
 
     if (frame.direction == MenuDirection::None && !frame.character) {
-        if (pressed & PadUp)
+        if (pressed & pad_action_mask(bindings, GEX_BIND_MENU_UP))
             frame.direction = MenuDirection::Up;
-        else if (pressed & PadDown)
+        else if (pressed & pad_action_mask(bindings, GEX_BIND_MENU_DOWN))
             frame.direction = MenuDirection::Down;
-        else if (pressed & PadLeft)
+        else if (pressed & pad_action_mask(bindings, GEX_BIND_MENU_LEFT))
             frame.direction = MenuDirection::Left;
-        else if (pressed & PadRight)
+        else if (pressed & pad_action_mask(bindings, GEX_BIND_MENU_RIGHT))
             frame.direction = MenuDirection::Right;
     }
-    if (pressed & PadStart)
+
+    const unsigned pause_mask = pad_action_mask(bindings, GEX_BIND_PAUSE);
+    const unsigned confirm_mask = pad_action_mask(bindings, GEX_BIND_MENU_CONFIRM);
+    const unsigned back_mask = pad_action_mask(bindings, GEX_BIND_MENU_BACK);
+
+    const bool in_gameplay = gGameLevelFlowState == 1 && !gDemoShowing && !gex_pause_menu_active() &&
+                             !(gCurrentLevelIndex >= 63 && gCurrentLevelIndex <= 69);
+    if (in_gameplay && (pressed & pause_mask)) {
         apply_pause_input(frame);
-    else if (!frame.character && (pressed & (PadBack | PadSouth)))
-        frame.character = (pressed & PadBack) ? 0x1b : '\r';
+    } else if (gGraphicsRedrawRequested && gMusicPlaybackPaused && (pressed & pause_mask)) {
+        apply_pause_input(frame);
+    } else if (!frame.character) {
+        if (pressed & back_mask)
+            frame.character = 0x1b;
+        else if (pressed & confirm_mask)
+            frame.character = '\r';
+        else if (pressed & pause_mask)
+            apply_pause_input(frame);
+    }
 }
 
 } // namespace gex

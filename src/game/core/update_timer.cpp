@@ -2,6 +2,9 @@
 #include "gex/platform/timer.h"
 #include "gex/platform/fs.h"
 #include "gex/platform/renderer.h"
+#ifdef __DREAMCAST__
+#include "gex/platform/dreamcast_video.h"
+#endif
 
 // --- update_timer ---
 extern "C" {
@@ -9,6 +12,13 @@ extern "C" {
 extern int gTimerCurrentFrameCount;
 extern int gCelDrawDirectHalfStepPresented;
 int UpdateTimer(void) {
+#ifdef __DREAMCAST__
+    if (gex::dc::finish_paced_frame()) {
+        gCelDrawDirectHalfStepPresented = 0;
+        gTimerCurrentFrameCount = gex_milliseconds();
+        return 1;
+    }
+#endif
     int currentTime;
     int scheduleLateness;
     currentTime = gex_milliseconds();

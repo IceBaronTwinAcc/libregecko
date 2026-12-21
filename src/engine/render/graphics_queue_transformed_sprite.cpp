@@ -1,6 +1,7 @@
 #include "gex/engine/globals.h"
 #include "gex/engine/image_cache.h"
 #include "gex/engine/render_api.h"
+#include "gex/engine/render_commands.h"
 #include "gex/engine/render_records.h"
 #include "gex/engine/unaligned.h"
 #include "gex/game/gob.h"
@@ -30,6 +31,8 @@ struct M1TileTable {
 };
 static_assert(sizeof(M1TileTable) == 16, "fixed scaled-sprite packet layout");
 extern "C" {
+
+unsigned char gGraphicsTexturedQuadAlpha = 255;
 
 GXObFrame *GOB_GetCurrentFrameOrReset(GXObject *);
 uint graphics_resolve_sprite_modulation_color(uint);
@@ -77,6 +80,8 @@ void graphics_operation_secondary(GXObject *object) {
     [[maybe_unused]] int *unusedHeightPointer;
     uint drawColor;
 
+    if (gGraphicsTexturedQuadAlpha == 0)
+        return;
     scaleX = object->gob_xScale;
     scaleY = object->gob_yScale;
     if ((scaleX == 0x10000) && (scaleY == 0x10000)) {
@@ -345,6 +350,9 @@ void graphics_operation_secondary(GXObject *object) {
                                 ((byte *)tileCommand)[37] = bottom;
                                 textureRecordCursor += 4;
                             }
+                            gex::store_native_u16(reinterpret_cast<unsigned char *>(tileCommand) +
+                                                      gex::kTexturedQuadOpacityOffset,
+                                                  gGraphicsTexturedQuadAlpha < 255 ? gGraphicsTexturedQuadAlpha : 0);
                             packetPointer = &tileCommand[2].mtt_tile.mt_plut;
                             *(QuadPacket *)packetPointer = *(const QuadPacket *)tileCommand;
                             if (cameraOffsetX) {

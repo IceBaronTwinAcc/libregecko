@@ -23,6 +23,7 @@ constexpr std::uint32_t kSettingsVersionV7 = 7u;
 constexpr std::uint32_t kSettingsVersionV8 = 8u;
 constexpr std::uint32_t kSettingsVersionV9 = 9u;
 constexpr std::uint32_t kSettingsVersionV10 = 10u;
+constexpr std::uint32_t kSettingsVersionV11 = 11u;
 constexpr std::size_t kSettingsFileSizeV1 = 4 + 4 + 10 * 4 + 4; // 52 bytes
 constexpr std::size_t kSettingsFileSizeV2 = 4 + 4 + 11 * 4 + 4; // 56 bytes
 constexpr std::size_t kSettingsFileSizeV3 = 4 + 4 + 12 * 4 + 4; // 60 bytes
@@ -33,6 +34,10 @@ constexpr std::size_t kSettingsFileSizeV7 = 4 + 4 + 21 * 4 + 4; // 96 bytes
 constexpr std::size_t kSettingsFileSizeV8 = 4 + 4 + 22 * 4 + 4; // 100 bytes
 constexpr std::size_t kSettingsFileSizeV9 = 4 + 4 + 23 * 4 + 4; // 104 bytes
 constexpr std::size_t kSettingsFileSizeV10 = 4 + 4 + 24 * 4 + 4; // 108 bytes
+constexpr std::size_t kSettingsBindingsPayloadSize =
+    static_cast<std::size_t>(GEX_BIND_ACTION_COUNT) * GEX_BIND_MAX_SLOTS * 2 * 2 + 3 * 4; // 252 bytes
+constexpr std::size_t kSettingsFileSizeV11 = kSettingsFileSizeV10 + kSettingsBindingsPayloadSize; // 360 bytes
+static_assert(kSettingsFileSizeV11 == GEX_SETTINGS_FILE_SIZE);
 
 int default_aspect_ratio() {
 #ifdef __DREAMCAST__
@@ -71,7 +76,18 @@ GexSettings g_settings = {
     0,                            // deband
     1,                            // pause_on_controller_disconnect
     0,                            // performance_overlay
+    {},                           // bindings (populated by set_defaults)
+    60,                           // dreamcast_refresh_hz
 };
+
+void write_u16(std::uint8_t *dst, std::uint16_t v) {
+    dst[0] = static_cast<std::uint8_t>(v & 0xffu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8) & 0xffu);
+}
+
+std::uint16_t read_u16(const std::uint8_t *src) {
+    return static_cast<std::uint16_t>(src[0]) | static_cast<std::uint16_t>(static_cast<std::uint16_t>(src[1]) << 8);
+}
 
 void write_u32(std::uint8_t *dst, std::uint32_t v) {
     dst[0] = static_cast<std::uint8_t>(v & 0xffu);
@@ -129,6 +145,8 @@ void clamp_settings(GexSettings &s) {
     s.deband = s.deband ? 1 : 0;
     s.pause_on_controller_disconnect = s.pause_on_controller_disconnect ? 1 : 0;
     s.performance_overlay = s.performance_overlay ? 1 : 0;
+    s.dreamcast_refresh_hz = s.dreamcast_refresh_hz == 50 ? 50 : 60;
+    gex_input_bindings_clamp(&s.bindings);
 }
 
 void set_defaults(GexSettings &s) {
@@ -155,6 +173,8 @@ void set_defaults(GexSettings &s) {
     s.deband = 0;
     s.pause_on_controller_disconnect = 1;
     s.performance_overlay = 0;
+    s.dreamcast_refresh_hz = 60;
+    gex_input_bindings_set_defaults(&s.bindings);
 }
 
 bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings &out) {
@@ -331,10 +351,13 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
         clamp_settings(out);
         return true;
     }
-    if (version == kSettingsVersionV8 || version == kSettingsVersionV9 || version == kSettingsVersionV10) {
-        const auto size = version == kSettingsVersionV10
-                              ? kSettingsFileSizeV10
-                              : (version == kSettingsVersionV9 ? kSettingsFileSizeV9 : kSettingsFileSizeV8);
+    if (version == kSettingsVersionV8 || version == kSettingsVersionV9 || version == kSettingsVersionV10 ||
+        version == kSettingsVersionV11) {
+        const auto size = version == kSettingsVersionV11
+                              ? kSettingsFileSizeV11
+                              : (version == kSettingsVersionV10
+                                     ? kSettingsFileSizeV10
+                                     : (version == kSettingsVersionV9 ? kSettingsFileSizeV9 : kSettingsFileSizeV8));
         if (len < size || fnv1a_32(buf, size - 4) != read_u32(buf + size - 4))
             return false;
         const std::uint8_t *p = buf + 8;
@@ -364,6 +387,26 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
             out.pause_on_controller_disconnect = read_u32(p + 88) != 0;
         if (version >= kSettingsVersionV10)
             out.performance_overlay = read_u32(p + 92) != 0;
+        if (version >= kSettingsVersionV11) {
+            // V11 writers zeroed this word; earlier formats may contain a touch setting.
+            out.dreamcast_refresh_hz = read_u32(p + 48) == 50u ? 50 : 60;
+            const std::uint8_t *bp = p + 96;
+            for (int a = 0; a < GEX_BIND_ACTION_COUNT; ++a) {
+                for (int s = 0; s < GEX_BIND_MAX_SLOTS; ++s) {
+                    out.bindings.kb[a][s] = read_u16(bp);
+                    bp += 2;
+                }
+            }
+            for (int a = 0; a < GEX_BIND_ACTION_COUNT; ++a) {
+                for (int s = 0; s < GEX_BIND_MAX_SLOTS; ++s) {
+                    out.bindings.pad[a][s] = read_u16(bp);
+                    bp += 2;
+                }
+            }
+            out.bindings.pad_deadzone = static_cast<int>(static_cast<std::int32_t>(read_u32(bp + 0)));
+            out.bindings.pad_stick_as_dpad = static_cast<int>(static_cast<std::int32_t>(read_u32(bp + 4)));
+            out.bindings.pad_trigger_threshold = static_cast<int>(static_cast<std::int32_t>(read_u32(bp + 8)));
+        }
         clamp_settings(out);
         return true;
     }
@@ -375,7 +418,7 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     buf[1] = 'E';
     buf[2] = 'X';
     buf[3] = 'O';
-    write_u32(buf + 4, kSettingsVersionV10);
+    write_u32(buf + 4, kSettingsVersionV11);
     std::uint8_t *p = buf + 8;
     write_u32(p + 0, static_cast<std::uint32_t>(s.output_mode));
     write_u32(p + 4, static_cast<std::uint32_t>(s.aspect_ratio));
@@ -389,7 +432,7 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     write_u32(p + 36, static_cast<std::uint32_t>(s.intro));
     write_u32(p + 40, static_cast<std::uint32_t>(s.hints_in_levels));
     write_u32(p + 44, static_cast<std::uint32_t>(s.hints_on_level_map));
-    write_u32(p + 48, 0u); // reserved
+    write_u32(p + 48, s.dreamcast_refresh_hz == 50 ? 50u : 0u);
     write_u32(p + 52, static_cast<std::uint32_t>(s.touch_dpad_style));
     write_u32(p + 56, static_cast<std::uint32_t>(s.touch_opacity));
     write_u32(p + 60, static_cast<std::uint32_t>(s.touch_scale));
@@ -401,7 +444,23 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     write_u32(p + 84, static_cast<std::uint32_t>(s.deband));
     write_u32(p + 88, static_cast<std::uint32_t>(s.pause_on_controller_disconnect));
     write_u32(p + 92, static_cast<std::uint32_t>(s.performance_overlay));
-    write_u32(buf + kSettingsFileSizeV10 - 4, fnv1a_32(buf, kSettingsFileSizeV10 - 4));
+    std::uint8_t *bp = p + 96;
+    for (int a = 0; a < GEX_BIND_ACTION_COUNT; ++a) {
+        for (int slot = 0; slot < GEX_BIND_MAX_SLOTS; ++slot) {
+            write_u16(bp, s.bindings.kb[a][slot]);
+            bp += 2;
+        }
+    }
+    for (int a = 0; a < GEX_BIND_ACTION_COUNT; ++a) {
+        for (int slot = 0; slot < GEX_BIND_MAX_SLOTS; ++slot) {
+            write_u16(bp, s.bindings.pad[a][slot]);
+            bp += 2;
+        }
+    }
+    write_u32(bp + 0, static_cast<std::uint32_t>(s.bindings.pad_deadzone));
+    write_u32(bp + 4, static_cast<std::uint32_t>(s.bindings.pad_stick_as_dpad));
+    write_u32(bp + 8, static_cast<std::uint32_t>(s.bindings.pad_trigger_threshold));
+    write_u32(buf + kSettingsFileSizeV11 - 4, fnv1a_32(buf, kSettingsFileSizeV11 - 4));
 }
 
 } // namespace
@@ -424,7 +483,7 @@ int gex_settings_reload(void) {
     set_defaults(g_settings);
 
     int loaded_from_storage = 0;
-    std::uint8_t raw[kSettingsFileSizeV10]{};
+    std::uint8_t raw[kSettingsFileSizeV11]{};
     std::size_t got = 0;
     if (gex_platform_settings_read(raw, sizeof(raw), &got)) {
         GexSettings loaded{};
@@ -501,7 +560,7 @@ void gex_settings_apply_all(void) {
 
 int gex_settings_save(void) {
     clamp_settings(g_settings);
-    std::uint8_t raw[kSettingsFileSizeV10]{};
+    std::uint8_t raw[kSettingsFileSizeV11]{};
     serialize_settings(g_settings, raw);
     return gex_platform_settings_write(raw, sizeof(raw));
 }

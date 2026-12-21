@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Gex</string>
-    <string name="setup_title">Gex Setup</string>
-    <string name="setup_description">Select the original Gex installation folder</string>
     <string name="setup_prompt_message">Select the original Gex installation folder</string>
-    <string name="setup_pick_button">Select Gex Folder</string>
     <string name="setup_scanning">Checking selected folder…</string>
 </resources>

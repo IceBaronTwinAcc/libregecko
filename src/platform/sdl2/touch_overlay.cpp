@@ -1,5 +1,6 @@
 #include "touch_overlay.h"
 
+#include "touch_icons_data.h"
 #include "../gamepad.h"
 #include "gex/game/settings.h"
 
@@ -340,9 +341,9 @@ void TouchOverlay::init() {
     initialized_ = true;
     const GexSettings *s = gex_settings_get();
     if (s) {
-        dpad_style_ = s->touch_dpad_style;
+        dpad_style_ = GEX_TOUCH_PAD_DPAD;
         opacity_ = std::clamp(s->touch_opacity, 10, 100);
-        global_scale_ = std::clamp(s->touch_scale, 70, 130);
+        global_scale_ = 100;
         haptics_ = s->touch_haptics;
     }
     load_layout();
@@ -466,18 +467,15 @@ void TouchOverlay::refresh_device_state() {
 }
 
 void TouchOverlay::apply_settings(int dpad_style, int opacity, int scale, int haptics) {
+    (void)dpad_style;
+    (void)scale;
     if (!initialized_)
         init();
-    const bool style_changed = settings_initialized_ && (dpad_style != dpad_style_);
-    dpad_style_ = (dpad_style == GEX_TOUCH_PAD_STICK) ? GEX_TOUCH_PAD_STICK : GEX_TOUCH_PAD_DPAD;
+    dpad_style_ = GEX_TOUCH_PAD_DPAD;
     opacity_ = std::clamp(opacity, 10, 100);
-    global_scale_ = std::clamp(scale, 70, 130);
+    global_scale_ = 100;
     haptics_ = std::clamp<int>(haptics, GEX_TOUCH_HAPTICS_OFF, GEX_TOUCH_HAPTICS_BOTH);
     settings_initialized_ = true;
-    if (style_changed) {
-        swap_dpad_style(dpad_style_);
-        save_layout();
-    }
 }
 
 void TouchOverlay::set_safe_area(int left, int top, int right, int bottom) {
@@ -1048,6 +1046,10 @@ bool TouchOverlay::handle_editor_pointer_up(std::int64_t pointer_id, float, floa
 }
 
 bool TouchOverlay::handle_event(const SDL_Event &event, int win_w, int win_h, int out_w, int out_h) {
+    if (event.type == SDL_RENDER_DEVICE_RESET) {
+        release_textures();
+        return false;
+    }
     if (!initialized_)
         init();
     if (out_w <= 0 || out_h <= 0)
@@ -1235,6 +1237,91 @@ void TouchOverlay::merge_input(bool sample_primary, InputFrame &frame) {
     }
 }
 
+void TouchOverlay::release_textures() {
+    for (SDL_Texture *&tex : action_icons_) {
+        if (tex) {
+            SDL_DestroyTexture(tex);
+            tex = nullptr;
+        }
+    }
+    icon_renderer_ = nullptr;
+}
+
+SDL_Texture *TouchOverlay::get_action_icon(SDL_Renderer *r, TouchControlType type) {
+    int idx = -1;
+    const std::uint8_t *rle = nullptr;
+    std::size_t rle_len = 0;
+    switch (type) {
+    case TouchControlType::Jump:
+        idx = 0;
+        rle = kTouchIconJumpRle;
+        rle_len = sizeof(kTouchIconJumpRle);
+        break;
+    case TouchControlType::Whip:
+        idx = 1;
+        rle = kTouchIconWhipRle;
+        rle_len = sizeof(kTouchIconWhipRle);
+        break;
+    case TouchControlType::Lash:
+        idx = 2;
+        rle = kTouchIconLashRle;
+        rle_len = sizeof(kTouchIconLashRle);
+        break;
+    case TouchControlType::Run:
+        idx = 3;
+        rle = kTouchIconRunRle;
+        rle_len = sizeof(kTouchIconRunRle);
+        break;
+    default:
+        return nullptr;
+    }
+
+    if (icon_renderer_ != r) {
+        release_textures();
+        icon_renderer_ = r;
+    }
+    if (action_icons_[idx])
+        return action_icons_[idx];
+
+    constexpr std::size_t kPixels = static_cast<std::size_t>(kTouchIconSize) * static_cast<std::size_t>(kTouchIconSize);
+    std::vector<std::uint8_t> rgba(kPixels * 4u, 0u);
+    std::size_t out_px = 0;
+    std::size_t i = 0;
+    while (i < rle_len && out_px < kPixels) {
+        const std::uint8_t c = rle[i++];
+        if (c < 128u) {
+            const std::size_t count = static_cast<std::size_t>(c) + 1u;
+            for (std::size_t k = 0; k < count && i < rle_len && out_px < kPixels; ++k, ++i, ++out_px) {
+                rgba[out_px * 4u + 0u] = 255u;
+                rgba[out_px * 4u + 1u] = 255u;
+                rgba[out_px * 4u + 2u] = 255u;
+                rgba[out_px * 4u + 3u] = rle[i];
+            }
+        } else {
+            if (i >= rle_len)
+                break;
+            const std::size_t count = static_cast<std::size_t>(c - 128u) + 2u;
+            const std::uint8_t a = rle[i++];
+            for (std::size_t k = 0; k < count && out_px < kPixels; ++k, ++out_px) {
+                rgba[out_px * 4u + 0u] = 255u;
+                rgba[out_px * 4u + 1u] = 255u;
+                rgba[out_px * 4u + 2u] = 255u;
+                rgba[out_px * 4u + 3u] = a;
+            }
+        }
+    }
+
+    SDL_Texture *tex =
+        SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kTouchIconSize, kTouchIconSize);
+    if (!tex)
+        return nullptr;
+    SDL_UpdateTexture(tex, nullptr, rgba.data(), kTouchIconSize * 4);
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
+    action_icons_[idx] = tex;
+    return tex;
+}
+
 void TouchOverlay::render(SDL_Renderer *r, int out_w, int out_h) {
     if (!r || out_w <= 0 || out_h <= 0 || !visible())
         return;
@@ -1342,9 +1429,17 @@ void TouchOverlay::render(SDL_Renderer *r, int out_w, int out_h) {
         } else {
             draw_filled_circle(r, cx, cy, rad, scale_alpha(base_fill, alpha_factor), 28);
             draw_ring(r, cx, cy, rad - std::max(1.5f, rad * 0.075f), rad, scale_alpha(stroke_col, alpha_factor), 28);
-            const float px_sz = std::max(1.5f, rad * 0.075f);
-            draw_text_centered(r, control_label(item.type), cx, cy, px_sz,
-                               scale_alpha({242, 250, 244, 245}, alpha_factor));
+            const SDL_Color icon_col = scale_alpha({242, 250, 244, 245}, alpha_factor);
+            if (SDL_Texture *tex = get_action_icon(r, item.type)) {
+                SDL_SetTextureColorMod(tex, icon_col.r, icon_col.g, icon_col.b);
+                SDL_SetTextureAlphaMod(tex, icon_col.a);
+                const float icon_sz = rad * 1.40f;
+                const SDL_FRect dst{cx - icon_sz * 0.5f, cy - icon_sz * 0.5f, icon_sz, icon_sz};
+                SDL_RenderCopyF(r, tex, nullptr, &dst);
+            } else {
+                const float px_sz = std::max(1.5f, rad * 0.075f);
+                draw_text_centered(r, control_label(item.type), cx, cy, px_sz, icon_col);
+            }
         }
 
         if (selected) {

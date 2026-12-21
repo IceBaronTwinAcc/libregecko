@@ -65,8 +65,10 @@ std::optional<GamepadState> SdlGamepad::read() const {
                     {SDL_CONTROLLER_BUTTON_X, PadWest},
                     {SDL_CONTROLLER_BUTTON_B, PadEast},
                     {SDL_CONTROLLER_BUTTON_Y, PadNorth},
-                    {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PadNorth},
-                    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PadEast},
+                    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PadLB},
+                    {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PadRB},
+                    {SDL_CONTROLLER_BUTTON_LEFTSTICK, PadL3},
+                    {SDL_CONTROLLER_BUTTON_RIGHTSTICK, PadR3},
                     {SDL_CONTROLLER_BUTTON_START, PadStart},
                     {SDL_CONTROLLER_BUTTON_BACK, PadBack}};
     GamepadState state{};
@@ -75,10 +77,8 @@ std::optional<GamepadState> SdlGamepad::read() const {
             state.buttons |= binding.mapped;
     state.x = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX);
     state.y = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY);
-    if (SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8192)
-        state.buttons |= PadNorth;
-    if (SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8192)
-        state.buttons |= PadEast;
+    state.lt = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+    state.rt = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
     return state;
 }
 

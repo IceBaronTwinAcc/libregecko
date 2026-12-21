@@ -263,25 +263,28 @@ bool test_textured_quad_rasterizers() {
         for (int row = 0; row < 8; ++row)
             std::fill_n(vram.data() + row * vram_pitch + texture, 16, texel);
         vram[palette + 1] = foreground;
-        for (bool blend : {false, true}) {
+        for (unsigned style = 0; style < 3; ++style) {
+            const bool blend = style == 1;
+            const unsigned opacity = style == 2 ? 128 : 0;
             for (int row = -1; row <= 2; ++row)
                 std::fill_n(vram.data() + (y + row) * vram_pitch + x - 1, 4, background);
             const uint32_t packet[]{
                 0xaaffffff,       blend ? 0x2e808080u : 0x2c808080u,
                 xy(x, y),         xy(0x0101, palette / 16),
                 xy(x + 2, y),     xy(0x0103, 4 | (mode << 7)),
-                xy(x, y + 2),     0x0301,
+                xy(x, y + 2),     xy(0x0301, opacity),
                 xy(x + 2, y + 2), 0x0303,
             };
             std::memcpy(gex::draw_packets, packet, sizeof(packet));
             tile_draw_packet_chain(0);
-            const uint16_t drawn = blend ? ((foreground >> 1) & 0x3def) + ((background >> 1) & 0x3def) : foreground;
+            const uint16_t drawn =
+                opacity ? 0x0a42 : blend ? ((foreground >> 1) & 0x3def) + ((background >> 1) & 0x3def) : foreground;
             for (int row = -1; row <= 2; ++row) {
                 for (int col = -1; col <= 2; ++col) {
                     const auto expected = row >= 0 && row < 2 && col >= 0 && col < 2 ? drawn : background;
                     const auto actual = vram[(y + row) * vram_pitch + x + col];
                     if (actual != expected) {
-                        std::fprintf(stderr, "quad mode %u blend %d (%d, %d): %04x != %04x\n", mode, blend, col, row,
+                        std::fprintf(stderr, "quad mode %u style %u (%d, %d): %04x != %04x\n", mode, style, col, row,
                                      actual, expected);
                         return false;
                     }

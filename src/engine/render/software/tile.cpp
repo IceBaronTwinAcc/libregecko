@@ -20,6 +20,7 @@ extern "C" {
 
 extern unsigned char gTileDrawMode;
 extern unsigned char gTileDrawModeFlags;
+extern unsigned int gTileQuadAlpha;
 extern TileDraw gGraphicsOpaqueTileDrawHandlers[4], gGraphicsTransparentTileDrawHandlers[4];
 void draw_tile_layer_one_inner(const void *, int);
 void draw_tile_layer_two_inner(const void *, int);
@@ -41,20 +42,22 @@ extern "C" void inner_graphics_tiles(TileCommand *command) {
             gTileSourcePalette = palette + 0x80000;
         unsigned char mode = (unsigned char)((texture >> 7) & 3);
         gTileDrawMode = mode;
+        gTileQuadAlpha = (quad->opacity != 0 && quad->opacity < 255) ? quad->opacity : 255;
         switch (mode) {
         case 0:
             draw_tile_layer_one_inner(command, transparency);
-            return;
+            break;
         case 1:
             draw_tile_layer_two_inner(command, transparency);
-            return;
+            break;
         case 2:
             draw_tile_layer_three_inner(command, transparency);
-            return;
+            break;
         case 3:
             // The original executes INT3 here.
-            return;
+            break;
         }
+        gTileQuadAlpha = 255;
         return;
     }
     case gex::kOpcodeAlphaRect: {

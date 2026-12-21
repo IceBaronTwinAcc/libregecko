@@ -1,12 +1,19 @@
 #include "gex/engine/audio_api.h"
+#include "gex/engine/glob_runtime.h"
 #include "gex/engine/quarter_sine.h"
+#include "gex/engine/render_api.h"
+#include "gex/engine/render_records.h"
 #include "gex/game/globals.h"
 #include "gex/game/input_api.h"
+#include "gex/game/input_bindings.h"
 #include "gex/game/level_api.h"
 #include "gex/game/object.h"
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
 #include "menu_text.h"
+#ifdef __DREAMCAST__
+#include "gex/platform/dreamcast_video.h"
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -19,9 +26,11 @@ extern int gMenuHelpBoxTextOriginX;
 extern int gMenuHelpBoxTextOriginY;
 extern int gObjectPalWaitFadeStateFlag;
 extern int gTimerCurrentFrameCount;
+extern unsigned char gGraphicsTexturedQuadAlpha;
 
 void MainMenuButtonDraw(GXObject *);
 GXObject *GOB_FindWithWork0(int, int);
+GXObFrame *GOB_GetCurrentFrameOrReset(GXObject *);
 void graphics_operation_secondary(GXObject *);
 void menu_advance_text_wave_phase(int);
 void GFX_DrawRectHelper(int, int, int, int, unsigned int, unsigned int);
@@ -70,11 +79,109 @@ int g_options_cursor = 0;
 int g_root_cursor = 0;
 int g_video_scroll = 0;
 int g_video_scroll_y_fp = 0;
+
+enum ControlsTab {
+    kControlsTabKeyboard = 0,
+    kControlsTabController = 1,
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+    kControlsTabTouch = 2,
+    kControlsTabCount = 3,
+#else
+    kControlsTabCount = 2,
+#endif
+};
+
+enum ControlsModalMode {
+    kControlsModalNone = 0,
+    kControlsModalCapture = 1,
+    kControlsModalOverlap = 2,
+};
+
+enum ControlsItemKind {
+    kCtrlItemAction = 0,
+    kCtrlItemPreset = 1,
+    kCtrlItemDeadzone = 2,
+    kCtrlItemStickDpad = 3,
+    kCtrlItemTrigger = 4,
+    kCtrlItemPauseDisconnect = 5,
+    kCtrlItemReset = 6,
+};
+
+struct ControlsRowDef {
+    ControlsItemKind kind;
+    int action; // GexBindAction when kind == kCtrlItemAction
+};
+
+constexpr ControlsRowDef kKeyboardRows[] = {
+    {kCtrlItemAction, GEX_BIND_UP},           {kCtrlItemAction, GEX_BIND_DOWN},
+    {kCtrlItemAction, GEX_BIND_LEFT},         {kCtrlItemAction, GEX_BIND_RIGHT},
+    {kCtrlItemAction, GEX_BIND_JUMP},         {kCtrlItemAction, GEX_BIND_WHIP},
+    {kCtrlItemAction, GEX_BIND_LASH},         {kCtrlItemAction, GEX_BIND_RUN},
+    {kCtrlItemAction, GEX_BIND_PAUSE},        {kCtrlItemAction, GEX_BIND_MENU_UP},
+    {kCtrlItemAction, GEX_BIND_MENU_DOWN},    {kCtrlItemAction, GEX_BIND_MENU_LEFT},
+    {kCtrlItemAction, GEX_BIND_MENU_RIGHT},   {kCtrlItemAction, GEX_BIND_MENU_CONFIRM},
+    {kCtrlItemAction, GEX_BIND_MENU_BACK},    {kCtrlItemReset, -1},
+};
+
+constexpr ControlsRowDef kControllerRows[] = {
+    {kCtrlItemPreset, -1},
+#ifndef __DREAMCAST__
+    {kCtrlItemPauseDisconnect, -1},
+#endif
+    {kCtrlItemAction, GEX_BIND_UP},
+    {kCtrlItemAction, GEX_BIND_DOWN},         {kCtrlItemAction, GEX_BIND_LEFT},
+    {kCtrlItemAction, GEX_BIND_RIGHT},        {kCtrlItemAction, GEX_BIND_JUMP},
+    {kCtrlItemAction, GEX_BIND_WHIP},         {kCtrlItemAction, GEX_BIND_LASH},
+    {kCtrlItemAction, GEX_BIND_RUN},          {kCtrlItemAction, GEX_BIND_PAUSE},
+    {kCtrlItemAction, GEX_BIND_MENU_UP},      {kCtrlItemAction, GEX_BIND_MENU_DOWN},
+    {kCtrlItemAction, GEX_BIND_MENU_LEFT},    {kCtrlItemAction, GEX_BIND_MENU_RIGHT},
+    {kCtrlItemAction, GEX_BIND_MENU_CONFIRM}, {kCtrlItemAction, GEX_BIND_MENU_BACK},
+    {kCtrlItemDeadzone, -1},                  {kCtrlItemStickDpad, -1},
+    {kCtrlItemTrigger, -1},                   {kCtrlItemReset, -1},
+};
+
+constexpr int kKeyboardRowCount = static_cast<int>(sizeof(kKeyboardRows) / sizeof(kKeyboardRows[0]));
+constexpr int kControllerRowCount = static_cast<int>(sizeof(kControllerRows) / sizeof(kControllerRows[0]));
+
+enum ControlsTabFadeState {
+    kTabFadeIdle = 0,
+    kTabFadeOut = 1,
+    kTabFadeIn = 2,
+};
+
+constexpr int kCtrlTabInactiveScaleFp = (6 * 0x10000) / 10;
+constexpr int kCtrlTabActiveScaleFp = (8 * 0x10000) / 10;
+
+int g_controls_tab = kControlsTabKeyboard;
+int g_controls_pending_tab = kControlsTabKeyboard;
+ControlsTabFadeState g_controls_tab_fade_state = kTabFadeIdle;
+int g_controls_tab_fade = 0x80;
+int g_controls_tab_scale_fp[kControlsTabCount]{};
+int g_controls_scroll = 0;
+int g_controls_scroll_y_fp = 0;
+bool g_controls_chip_editing = false;
+int g_controls_chip_cursor = 0;
+ControlsModalMode g_controls_modal = kControlsModalNone;
+int g_controls_capture_frames = 0;
+int g_controls_pending_action = 0;
+int g_controls_pending_slot = 0;
+uint16_t g_controls_pending_code = 0;
+int g_controls_conflict_action = -1;
+int g_controls_overlap_cursor = 0;
+char g_controls_status_msg[32]{};
+int g_controls_status_frames = 0;
+
 bool g_options_dirty = false;
 bool g_options_from_pause = false;
 FadeState g_fade_state = kFadeIdle;
 int g_pending_page = kPageRoot;
 int g_pending_cursor = 0;
+
+int scaled_advance_from_scale_fp(int scale_fp) {
+    if (scale_fp > 0 && scale_fp != 0x10000)
+        return static_cast<int>((static_cast<std::int64_t>(scale_fp) * kBaseAdvanceFp) >> 16);
+    return kBaseAdvanceFp;
+}
 
 int scaled_advance_fp(int scale10) {
     if (scale10 != 0 && scale10 != 10)
@@ -82,18 +189,34 @@ int scaled_advance_fp(int scale10) {
     return kBaseAdvanceFp;
 }
 
-int measure_text_fp(const char *text, int scale10) {
+int measure_text_scale_fp(const char *text, int scale_fp, int extra_gap_fp = kExtraGapFp) {
+    if (!text)
+        return 0;
+    const int adv = scaled_advance_from_scale_fp(scale_fp);
+    int total = 0;
+    for (const char *p = text; *p != '\0'; ++p) {
+        if (*p == ' ')
+            total += (adv >> 1) + extra_gap_fp;
+        else if (*p == ':')
+            total += ((adv * 3) / 5) + extra_gap_fp;
+        else
+            total += adv + extra_gap_fp;
+    }
+    return total;
+}
+
+int measure_text_fp(const char *text, int scale10, int extra_gap_fp = kExtraGapFp) {
     if (!text)
         return 0;
     const int adv = scaled_advance_fp(scale10);
     int total = 0;
     for (const char *p = text; *p != '\0'; ++p) {
         if (*p == ' ')
-            total += (adv >> 1) + kExtraGapFp;
+            total += (adv >> 1) + extra_gap_fp;
         else if (*p == ':')
-            total += ((adv * 3) / 5) + kExtraGapFp;
+            total += ((adv * 3) / 5) + extra_gap_fp;
         else
-            total += adv + kExtraGapFp;
+            total += adv + extra_gap_fp;
     }
     return total;
 }
@@ -119,14 +242,26 @@ constexpr int kVideoFlattenSpanFp = 16 << 16;
 constexpr int kVideoClipMinFp = kVideoClipFullTopFp - kVideoFlattenSpanFp;
 constexpr int kVideoClipMaxFp = kVideoClipFullBotFp + kVideoFlattenSpanFp;
 
-constexpr int clipped_y_scale_fp(int line_y_fp, int base_scale_fp) {
-    if (line_y_fp <= kVideoClipMinFp || line_y_fp >= kVideoClipMaxFp)
+int g_scroll_clip_top_fp = kVideoClipFullTopFp;
+int g_scroll_clip_bot_fp = kVideoClipFullBotFp;
+int g_scroll_flatten_span_fp = kVideoFlattenSpanFp;
+
+void set_scroll_clip_bounds(int full_top_fp, int full_bot_fp, int flatten_span_fp) {
+    g_scroll_clip_top_fp = full_top_fp;
+    g_scroll_clip_bot_fp = full_bot_fp;
+    g_scroll_flatten_span_fp = flatten_span_fp;
+}
+
+int clipped_y_scale_fp(int line_y_fp, int base_scale_fp) {
+    const int clip_min = g_scroll_clip_top_fp - g_scroll_flatten_span_fp;
+    const int clip_max = g_scroll_clip_bot_fp + g_scroll_flatten_span_fp;
+    if (line_y_fp <= clip_min || line_y_fp >= clip_max)
         return 0;
-    if (line_y_fp >= kVideoClipFullTopFp && line_y_fp <= kVideoClipFullBotFp)
+    if (line_y_fp >= g_scroll_clip_top_fp && line_y_fp <= g_scroll_clip_bot_fp)
         return base_scale_fp;
-    const bool top = line_y_fp < kVideoClipFullTopFp;
-    const std::int64_t distance = top ? line_y_fp - kVideoClipMinFp : kVideoClipMaxFp - line_y_fp;
-    return static_cast<int>(base_scale_fp * distance / kVideoFlattenSpanFp);
+    const bool top = line_y_fp < g_scroll_clip_top_fp;
+    const std::int64_t distance = top ? line_y_fp - clip_min : clip_max - line_y_fp;
+    return static_cast<int>(base_scale_fp * distance / g_scroll_flatten_span_fp);
 }
 
 int glyph_wave_y(gex::menu::TextWave wave, int x_fp, int y_fp, int glyph) {
@@ -135,8 +270,42 @@ int glyph_wave_y(gex::menu::TextWave wave, int x_fp, int y_fp, int glyph) {
     return eval_wave_offset(glyph * 0xd + coord) * 3 * wave.scale20 / 20;
 }
 
-void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWave wave, const char *text,
-               bool clip_scroll = false, bool selected = false) {
+bool measure_glyph_y_bounds(GXObject *gob, int &rel_top_fp, int &rel_bot_fp) {
+    if (!gob)
+        return false;
+    const int saved_frame = gob->gob_currentFrameIndex;
+    gob->gob_currentFrameIndex = 'A' - 0x20;
+    GXObFrame *frame = GOB_GetCurrentFrameOrReset(gob);
+    gob->gob_currentFrameIndex = saved_frame;
+    if (!frame || !frame->extras || !frame->extras[0])
+        return false;
+    const auto *extra = frame->extras[0];
+    const auto *img = reinterpret_cast<const ImageStruct *>(extra->image);
+    if (!img)
+        return false;
+    unsigned int drawFlags = (gob->gob_flags >> 2) | extra->flags;
+    const int packed_dy = static_cast<int>(static_cast<std::int16_t>(extra->offset & 0xffffu)) << 16;
+    int top = ((drawFlags & 0x40000000u) == 0) ? img->y_offset : (img->height - img->y_offset);
+    if ((drawFlags & 0x10000000u) == 0)
+        top += packed_dy;
+    else
+        top = -top - packed_dy;
+    drawFlags ^= drawFlags * 4u;
+    int bot;
+    if ((drawFlags & 0x40000000u) == 0) {
+        bot = top + img->height;
+    } else {
+        bot = top;
+        top -= img->height;
+    }
+    rel_top_fp = top;
+    rel_bot_fp = bot;
+    return true;
+}
+
+void draw_text_scale_fp(GXObject *gob, int x_fp, int y_fp, int scale_fp, int adv, gex::menu::TextWave wave,
+                        const char *text, bool clip_scroll = false, bool selected = false,
+                        int extra_gap_fp = kExtraGapFp) {
     if (!text)
         return;
     if (!gob) {
@@ -144,7 +313,7 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWa
         return;
     }
 
-    const int scaleFp = (scale10 > 0 && scale10 != 10) ? ((scale10 * 0x10000) / 10) : 0x10000;
+    const int scaleFp = (scale_fp > 0) ? scale_fp : 0x10000;
     const int yScaleFp = clip_scroll ? clipped_y_scale_fp(y_fp, scaleFp) : scaleFp;
     if (yScaleFp <= 0)
         return;
@@ -157,8 +326,6 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWa
     const int savedYScale = gob->gob_yScale;
     const int savedFrame = gob->gob_currentFrameIndex;
 
-    const int adv = scaled_advance_fp(scale10);
-
     gob->gob_xScale = scaleFp;
     gob->gob_yScale = yScaleFp;
     gob->gob_xpos = x_fp;
@@ -168,7 +335,7 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWa
 
     for (const char *p = text; *p != '\0'; ++p) {
         if (*p == ' ') {
-            const int step = (adv >> 1) + kExtraGapFp;
+            const int step = (adv >> 1) + extra_gap_fp;
             gob->gob_xpos += step;
             gob->gob_lastDrawX += step;
             continue;
@@ -177,8 +344,8 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWa
         if (*p == '?') {
             // The title font has no visible question mark; use the HUD glyph in its place.
             TXT_DrawPrintFP(gob->gob_xpos - (3 << 16), y_fp - (6 << 16), "?");
-            gob->gob_xpos += adv + kExtraGapFp;
-            gob->gob_lastDrawX += adv + kExtraGapFp;
+            gob->gob_xpos += adv + extra_gap_fp;
+            gob->gob_lastDrawX += adv + extra_gap_fp;
             continue;
         }
 
@@ -198,8 +365,8 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWa
             if (wave.phase != 0xffffffffu)
                 baseY += glyph_wave_y(wave, gob->gob_xpos, y_fp, dotIdx);
 
-            const int lowDy = -(((2 * scale10) / 10) << 16);
-            const int highDy = -(((8 * scale10) / 10) << 16);
+            const int lowDy = -static_cast<int>((static_cast<std::int64_t>(2 << 16) * scaleFp) >> 16);
+            const int highDy = -static_cast<int>((static_cast<std::int64_t>(8 << 16) * scaleFp) >> 16);
 
             gob->gob_ypos = baseY + lowDy;
             gob->gob_lastDrawY = baseY + lowDy;
@@ -209,7 +376,7 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWa
             gob->gob_lastDrawY = baseY + highDy;
             graphics_operation_secondary(gob);
 
-            const int step = colonAdv + kExtraGapFp;
+            const int step = colonAdv + extra_gap_fp;
             gob->gob_xpos = savedCharX + step;
             gob->gob_lastDrawX = savedCharLastX + step;
             continue;
@@ -231,7 +398,7 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWa
 
         graphics_operation_secondary(gob);
 
-        const int step = adv + kExtraGapFp;
+        const int step = adv + extra_gap_fp;
         gob->gob_xpos += step;
         gob->gob_lastDrawX += step;
     }
@@ -245,15 +412,23 @@ void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWa
     gob->gob_currentFrameIndex = savedFrame;
 }
 
-void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool selected, const char *text,
-               bool clip_scroll = false) {
-    const gex::menu::TextWave wave{selected ? gMenuMainTextWavePhase : 0xffffffffu, 2 * scale10};
-    draw_text(gob, x_fp, y_fp, scale10, wave, text, clip_scroll, selected);
+void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, gex::menu::TextWave wave, const char *text,
+               bool clip_scroll = false, bool selected = false, int extra_gap_fp = kExtraGapFp) {
+    const int scaleFp = (scale10 > 0 && scale10 != 10) ? ((scale10 * 0x10000) / 10) : 0x10000;
+    const int adv = scaled_advance_fp(scale10);
+    draw_text_scale_fp(gob, x_fp, y_fp, scaleFp, adv, wave, text, clip_scroll, selected, extra_gap_fp);
 }
 
-void draw_centered_text(GXObject *gob, int y_fp, int scale10, bool wavy, const char *text) {
+void draw_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool selected, const char *text,
+               bool clip_scroll = false, int extra_gap_fp = kExtraGapFp) {
+    const gex::menu::TextWave wave{selected ? gMenuMainTextWavePhase : 0xffffffffu, 2 * scale10};
+    draw_text(gob, x_fp, y_fp, scale10, wave, text, clip_scroll, selected, extra_gap_fp);
+}
+
+void draw_centered_text(GXObject *gob, int y_fp, int scale10, bool wavy, const char *text,
+                        bool clip_scroll = false) {
     const int width = gob ? measure_text_fp(text, scale10) : TXT_PixelLength(const_cast<char *>(text));
-    draw_text(gob, (kScreenWidthFp - width) / 2, y_fp, scale10, wavy, text);
+    draw_text(gob, (kScreenWidthFp - width) / 2, y_fp, scale10, wavy, text, clip_scroll);
 }
 
 void draw_left_text(GXObject *gob, int x_fp, int y_fp, int scale10, bool wavy, const char *text,
@@ -425,19 +600,22 @@ constexpr VideoOptionId kVideoOptions[] = {
 
 constexpr int kVideoOptionCount = static_cast<int>(sizeof(kVideoOptions) / sizeof(kVideoOptions[0]));
 constexpr int kMaxVisibleVideoRows = 4;
+#endif
 
-void draw_scroll_arrow(int y_px, bool up) {
-    // Draw a small centered 3-row green chevron using GFX_DrawRectHelper.
+void draw_scroll_arrow(int y_px, bool up, unsigned char opacity = 255) {
+    // Draw a small centered 3-row green chevron.
     const unsigned int col = 0x0000e820u;
     for (int i = 0; i < 3; ++i) {
         const int half_w = up ? (2 + i * 3) : (8 - i * 3);
         const int x_fp = ((160 - half_w) << 16) - gLevelM1PlayLevelStateFlag;
         const int w_fp = (half_w * 2) << 16;
         const int y_fp = (y_px + i * 2) << 16;
-        GFX_DrawRectHelper(x_fp, y_fp, w_fp, 2 << 16, col, 0x1f001f00u);
+        if (opacity < 255)
+            gex::draw_alpha_rect(x_fp, y_fp, w_fp, 2 << 16, col, opacity);
+        else
+            GFX_DrawRectHelper(x_fp, y_fp, w_fp, 2 << 16, col, 0x1f001f00u);
     }
 }
-#endif
 
 const char *aspect_ratio_label(int mode) {
     switch (mode) {
@@ -462,10 +640,6 @@ const char *on_off_label(int enabled) {
 }
 
 #ifdef GEX_ENABLE_TOUCH_CONTROLS
-const char *touch_pad_style_label(int style) {
-    return (style == GEX_TOUCH_PAD_STICK) ? "Stick" : "DPad";
-}
-
 const char *touch_haptics_label(int haptics) {
     switch (haptics) {
     case GEX_TOUCH_HAPTICS_OFF:
@@ -485,24 +659,24 @@ int item_count_for_page(int page) {
         return 5; // Video, Audio, Gameplay, Controls, Exit
     case kPageVideo:
 #ifdef __DREAMCAST__
-        return 4; // Aspect ratio, Framerate, Performance overlay, Back
+        return 5; // Aspect ratio, Framerate, Performance overlay, Refresh rate, Back
 #else
         return kVideoOptionCount + 1; // Video options + Back
 #endif
     case kPageAudio:
         return 4; // Master, Music, SFX, Back
     case kPageControls:
+        if (g_controls_tab == kControlsTabKeyboard)
+            return kKeyboardRowCount + 1; // rows + Back
+        if (g_controls_tab == kControlsTabController)
+            return kControllerRowCount + 1; // rows + Back
 #ifdef GEX_ENABLE_TOUCH_CONTROLS
-        return 6; // Pad style, Opacity, Scale, Haptics, Edit layout, Back
+        return 4; // Opacity, Haptics, Edit layout, Back
 #else
-        return 1; // Back
+        return 1;
 #endif
     case kPageGameplay:
-#ifdef __DREAMCAST__
         return 5; // Company logos, Intro, Hints in levels, Hints on level map, Back
-#else
-        return 6; // Company logos, Intro, Hints in levels, Hints on level map, Disconnect pause, Back
-#endif
     default:
         return 1;
     }
@@ -519,9 +693,95 @@ void mark_dirty() {
 
 void save_if_dirty() {
     if (g_options_dirty) {
-        gex_settings_save();
+        if (!gex_settings_save())
+            std::fputs("Could not save game settings\n", stderr);
         g_options_dirty = false;
     }
+}
+
+void reset_controls_ui_state(bool select_active_device) {
+    if (select_active_device) {
+        g_controls_tab = (gex_input_last_device() == GEX_INPUT_DEVICE_CONTROLLER) ? kControlsTabController
+                                                                                  : kControlsTabKeyboard;
+        g_controls_pending_tab = g_controls_tab;
+        g_controls_tab_fade_state = kTabFadeIdle;
+        g_controls_tab_fade = 0x80;
+        for (int t = 0; t < kControlsTabCount; ++t)
+            g_controls_tab_scale_fp[t] = (t == g_controls_tab) ? kCtrlTabActiveScaleFp : kCtrlTabInactiveScaleFp;
+    }
+    g_controls_scroll = 0;
+    g_controls_scroll_y_fp = 0;
+    g_controls_chip_editing = false;
+    g_controls_chip_cursor = 0;
+    g_controls_modal = kControlsModalNone;
+    g_controls_capture_frames = 0;
+    g_controls_conflict_action = -1;
+    g_controls_overlap_cursor = 0;
+    g_controls_status_msg[0] = '\0';
+    g_controls_status_frames = 0;
+    gex_input_capture_cancel();
+    (void)gex_input_consume_ui_clear();
+    (void)gex_input_consume_ui_tab();
+}
+
+void begin_controls_tab_switch(int delta) {
+    const int base_tab = (g_controls_tab_fade_state == kTabFadeOut) ? g_controls_pending_tab : g_controls_tab;
+    const int next_tab = (base_tab + delta + kControlsTabCount) % kControlsTabCount;
+    g_controls_pending_tab = next_tab;
+    if (next_tab == g_controls_tab && g_controls_tab_fade_state == kTabFadeIdle)
+        return;
+    g_controls_tab_fade_state = kTabFadeOut;
+    g_controls_chip_editing = false;
+    SND_PlaySoundNoPosition(0x45, 0xff);
+}
+
+void step_controls_transitions() {
+    if (g_options_page != kPageControls)
+        return;
+    const bool fps60 = gex_settings_framerate_60() != 0;
+    const int fade_step = fps60 ? 22 : 43;
+
+    if (g_controls_tab_fade_state == kTabFadeOut) {
+        g_controls_tab_fade = std::max(0, g_controls_tab_fade - fade_step);
+        if (g_controls_tab_fade == 0) {
+            g_controls_tab = g_controls_pending_tab;
+            reset_controls_ui_state(false);
+            g_options_cursor = 0;
+            g_controls_tab_fade_state = kTabFadeIn;
+        }
+    } else if (g_controls_tab_fade_state == kTabFadeIn) {
+        g_controls_tab_fade = std::min(0x80, g_controls_tab_fade + fade_step);
+        if (g_controls_tab_fade == 0x80)
+            g_controls_tab_fade_state = kTabFadeIdle;
+    }
+
+    const int visual_tab = (g_controls_tab_fade_state == kTabFadeOut) ? g_controls_pending_tab : g_controls_tab;
+    for (int t = 0; t < kControlsTabCount; ++t) {
+        const int target = (t == visual_tab) ? kCtrlTabActiveScaleFp : kCtrlTabInactiveScaleFp;
+        if (g_controls_tab_scale_fp[t] <= 0) {
+            g_controls_tab_scale_fp[t] = target;
+            continue;
+        }
+        const int diff = target - g_controls_tab_scale_fp[t];
+        if (diff != 0) {
+            const int adiff = (diff < 0) ? -diff : diff;
+            if (adiff <= 0x0180) {
+                g_controls_tab_scale_fp[t] = target;
+            } else {
+                int step = fps60 ? ((diff * 3) / 8) : ((diff * 3) / 4);
+                if (step == 0)
+                    step = (diff > 0) ? 0x0180 : -0x0180;
+                g_controls_tab_scale_fp[t] += step;
+            }
+        }
+    }
+}
+
+void set_controls_status(const char *msg) {
+    if (!msg)
+        return;
+    std::snprintf(g_controls_status_msg, sizeof(g_controls_status_msg), "%s", msg);
+    g_controls_status_frames = gex_settings_framerate_60() ? 90 : 45;
 }
 
 void begin_page_transition(int page, int cursor) {
@@ -530,6 +790,8 @@ void begin_page_transition(int page, int cursor) {
     if (page == kPageVideo) {
         g_video_scroll = 0;
         g_video_scroll_y_fp = 0;
+    } else if (page == kPageControls) {
+        reset_controls_ui_state(true);
     }
     g_fade_state = kFadeOutToPage;
     SND_PlaySoundNoPosition(0x44, 0xff);
@@ -572,6 +834,10 @@ void adjust_video_option(int row, int delta) {
         SND_PlaySoundNoPosition(0x45, 0xff);
     } else if (row == 2) {
         s->performance_overlay = s->performance_overlay ? 0 : 1;
+        mark_dirty();
+        SND_PlaySoundNoPosition(0x45, 0xff);
+    } else if (row == 3 && gex::dc::supports_50hz()) {
+        s->dreamcast_refresh_hz = s->dreamcast_refresh_hz == 50 ? 60 : 50;
         mark_dirty();
         SND_PlaySoundNoPosition(0x45, 0xff);
     }
@@ -639,26 +905,13 @@ void adjust_video_option(int row, int delta) {
 void adjust_controls_option(int row, int delta) {
     GexSettings *s = gex_settings_mut();
     if (row == 0) {
-        s->touch_dpad_style = s->touch_dpad_style ? 0 : 1;
-    } else if (row == 1) {
         int next = s->touch_opacity + delta * 10;
-        if (next < 10)
-            next = 10;
         if (next > 100)
+            next = 10;
+        else if (next < 10)
             next = 100;
-        if (next == s->touch_opacity)
-            return;
         s->touch_opacity = next;
-    } else if (row == 2) {
-        int next = s->touch_scale + delta * 10;
-        if (next < 70)
-            next = 70;
-        if (next > 130)
-            next = 130;
-        if (next == s->touch_scale)
-            return;
-        s->touch_scale = next;
-    } else if (row == 3) {
+    } else if (row == 1) {
         s->touch_haptics = (s->touch_haptics + delta + 3) % 3;
     } else {
         return;
@@ -704,17 +957,284 @@ void adjust_gameplay_option(int row) {
         s->hints_in_levels = s->hints_in_levels ? 0 : 1;
     else if (row == 3)
         s->hints_on_level_map = s->hints_on_level_map ? 0 : 1;
-#ifndef __DREAMCAST__
-    else if (row == 4)
-        s->pause_on_controller_disconnect = !s->pause_on_controller_disconnect;
-#endif
     else
         return;
     mark_dirty();
     SND_PlaySoundNoPosition(0x45, 0xff);
 }
 
+void handle_controls_input(gex::menu::Keys keys) {
+    const auto [press_up, press_down, press_left, press_right, press_confirm, press_cancel] = keys;
+    GexSettings *s = gex_settings_mut();
+    const int device = (g_controls_tab == kControlsTabController) ? GEX_INPUT_DEVICE_CONTROLLER
+                                                                  : GEX_INPUT_DEVICE_KEYBOARD;
+
+    if (g_controls_status_frames > 0)
+        --g_controls_status_frames;
+
+    if (g_controls_modal == kControlsModalCapture) {
+        (void)gex_input_consume_ui_clear();
+        (void)gex_input_consume_ui_tab();
+        uint16_t captured = 0;
+        if (gex_input_capture_poll(&captured)) {
+            const int conflict =
+                gex_input_bindings_find_overlap(&s->bindings, device, g_controls_pending_action, captured);
+            if (conflict >= 0) {
+                g_controls_pending_code = captured;
+                g_controls_conflict_action = conflict;
+                g_controls_overlap_cursor = 0;
+                g_controls_modal = kControlsModalOverlap;
+                SND_PlaySoundNoPosition(0x45, 0xff);
+            } else {
+                gex_input_bindings_apply(&s->bindings, device, g_controls_pending_action, g_controls_pending_slot,
+                                         captured, GEX_OVERLAP_ALLOW);
+                gex_settings_apply_controls();
+                mark_dirty();
+                g_controls_modal = kControlsModalNone;
+                SND_PlaySoundNoPosition(0x45, 0xff);
+            }
+            return;
+        }
+        if (--g_controls_capture_frames <= 0) {
+            gex_input_capture_cancel();
+            g_controls_modal = kControlsModalNone;
+            set_controls_status("Cancelled");
+            SND_PlaySoundNoPosition(0x44, 0xff);
+        }
+        return;
+    }
+
+    if (g_controls_modal == kControlsModalOverlap) {
+        (void)gex_input_consume_ui_clear();
+        (void)gex_input_consume_ui_tab();
+        if (press_left || press_up) {
+            g_controls_overlap_cursor = (g_controls_overlap_cursor + 2) % 3;
+            SND_PlaySoundNoPosition(0x45, 0xff);
+            return;
+        }
+        if (press_right || press_down) {
+            g_controls_overlap_cursor = (g_controls_overlap_cursor + 1) % 3;
+            SND_PlaySoundNoPosition(0x45, 0xff);
+            return;
+        }
+        if (press_cancel) {
+            g_controls_modal = kControlsModalNone;
+            SND_PlaySoundNoPosition(0x44, 0xff);
+            return;
+        }
+        if (press_confirm) {
+            const int mode = (g_controls_overlap_cursor == 0)
+                                 ? GEX_OVERLAP_SWAP
+                                 : ((g_controls_overlap_cursor == 1) ? GEX_OVERLAP_REPLACE : GEX_OVERLAP_ALLOW);
+            if (gex_input_bindings_apply(&s->bindings, device, g_controls_pending_action, g_controls_pending_slot,
+                                         g_controls_pending_code, mode)) {
+                gex_settings_apply_controls();
+                mark_dirty();
+                SND_PlaySoundNoPosition(0x45, 0xff);
+            } else {
+                set_controls_status("Confirm required!");
+                SND_PlaySoundNoPosition(0x44, 0xff);
+            }
+            g_controls_modal = kControlsModalNone;
+        }
+        return;
+    }
+
+    const bool is_kb_or_pad = (g_controls_tab == kControlsTabKeyboard || g_controls_tab == kControlsTabController);
+    const ControlsRowDef *rows = (g_controls_tab == kControlsTabController) ? kControllerRows : kKeyboardRows;
+    const int row_count = (g_controls_tab == kControlsTabController) ? kControllerRowCount : kKeyboardRowCount;
+
+    if (g_controls_chip_editing && is_kb_or_pad && g_options_cursor >= 0 && g_options_cursor < row_count) {
+        (void)gex_input_consume_ui_tab();
+        const ControlsRowDef &row = rows[g_options_cursor];
+        const int bind_count = gex_input_bindings_count(&s->bindings, device, row.action);
+        const int chip_total = (bind_count < GEX_BIND_MAX_SLOTS) ? (bind_count + 1) : bind_count;
+        if (g_controls_chip_cursor >= chip_total)
+            g_controls_chip_cursor = chip_total - 1;
+        if (g_controls_chip_cursor < 0)
+            g_controls_chip_cursor = 0;
+
+        if (gex_input_consume_ui_clear()) {
+            if (g_controls_chip_cursor < bind_count) {
+                if (gex_input_bindings_remove(&s->bindings, device, row.action, g_controls_chip_cursor)) {
+                    gex_settings_apply_controls();
+                    mark_dirty();
+                    SND_PlaySoundNoPosition(0x45, 0xff);
+                } else {
+                    set_controls_status("Confirm required!");
+                    SND_PlaySoundNoPosition(0x44, 0xff);
+                }
+            }
+            return;
+        }
+        if (press_left) {
+            g_controls_chip_cursor = (g_controls_chip_cursor + chip_total - 1) % chip_total;
+            SND_PlaySoundNoPosition(0x45, 0xff);
+            return;
+        }
+        if (press_right) {
+            g_controls_chip_cursor = (g_controls_chip_cursor + 1) % chip_total;
+            SND_PlaySoundNoPosition(0x45, 0xff);
+            return;
+        }
+        if (press_confirm) {
+            g_controls_pending_action = row.action;
+            g_controls_pending_slot = g_controls_chip_cursor;
+            g_controls_capture_frames = gex_settings_framerate_60() ? 180 : 90;
+            g_controls_modal = kControlsModalCapture;
+            gex_input_capture_begin(device);
+            SND_PlaySoundNoPosition(0x45, 0xff);
+            return;
+        }
+        if (press_cancel || press_up || press_down) {
+            g_controls_chip_editing = false;
+            SND_PlaySoundNoPosition(0x45, 0xff);
+        }
+        return;
+    }
+
+    (void)gex_input_consume_ui_clear();
+    const int tab_shortcut = gex_input_consume_ui_tab();
+    if (tab_shortcut != 0) {
+        begin_controls_tab_switch(tab_shortcut);
+        return;
+    }
+    if (press_left || press_right) {
+        begin_controls_tab_switch(press_left ? -1 : 1);
+        return;
+    }
+
+    if (g_controls_tab_fade_state == kTabFadeOut) {
+        if (press_cancel) {
+            reset_controls_ui_state(false);
+            begin_page_transition(kPageRoot, g_root_cursor);
+        }
+        return;
+    }
+
+    const int count = item_count_for_page(kPageControls);
+    if (press_up) {
+        g_options_cursor = (g_options_cursor + count - 1) % count;
+        SND_PlaySoundNoPosition(0x45, 0xff);
+        return;
+    }
+    if (press_down) {
+        g_options_cursor = (g_options_cursor + 1) % count;
+        SND_PlaySoundNoPosition(0x45, 0xff);
+        return;
+    }
+    if (press_cancel) {
+        reset_controls_ui_state(false);
+        begin_page_transition(kPageRoot, g_root_cursor);
+        return;
+    }
+
+    // Last row: Back
+    if (g_options_cursor == count - 1) {
+        if (press_confirm) {
+            reset_controls_ui_state(false);
+            begin_page_transition(kPageRoot, g_root_cursor);
+        }
+        return;
+    }
+
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+    if (g_controls_tab == kControlsTabTouch) {
+        const int touch_row = g_options_cursor;
+        if (touch_row == 2) {
+            if (press_confirm) {
+                SND_PlaySoundNoPosition(0x45, 0xff);
+                gex_touch_open_editor();
+            }
+        } else if (press_confirm) {
+            adjust_controls_option(touch_row, 1);
+        }
+        return;
+    }
+#endif
+
+    const int idx = g_options_cursor;
+    if (idx < 0 || idx >= row_count)
+        return;
+    const ControlsRowDef &row = rows[idx];
+
+    switch (row.kind) {
+    case kCtrlItemAction:
+        if (press_confirm) {
+            g_controls_chip_editing = true;
+            g_controls_chip_cursor = 0;
+            SND_PlaySoundNoPosition(0x45, 0xff);
+        }
+        break;
+    case kCtrlItemPreset:
+        if (press_confirm) {
+            const int cur = gex_input_bindings_detect_pad_preset(&s->bindings);
+            const int next = (cur < 0) ? GEX_PAD_PRESET_DEFAULT
+                                       : ((cur + 1) % GEX_PAD_PRESET_COUNT);
+            gex_input_bindings_set_pad_preset(&s->bindings, next);
+            gex_settings_apply_controls();
+            mark_dirty();
+            SND_PlaySoundNoPosition(0x45, 0xff);
+        }
+        break;
+    case kCtrlItemDeadzone:
+        if (press_confirm) {
+            int next = s->bindings.pad_deadzone + 5;
+            if (next > 80)
+                next = 10;
+            s->bindings.pad_deadzone = next;
+            mark_dirty();
+            SND_PlaySoundNoPosition(0x45, 0xff);
+        }
+        break;
+    case kCtrlItemStickDpad:
+        if (press_confirm) {
+            s->bindings.pad_stick_as_dpad = s->bindings.pad_stick_as_dpad ? 0 : 1;
+            mark_dirty();
+            SND_PlaySoundNoPosition(0x45, 0xff);
+        }
+        break;
+    case kCtrlItemTrigger:
+        if (press_confirm) {
+            int next = s->bindings.pad_trigger_threshold + 5;
+            if (next > 90)
+                next = 10;
+            s->bindings.pad_trigger_threshold = next;
+            mark_dirty();
+            SND_PlaySoundNoPosition(0x45, 0xff);
+        }
+        break;
+    case kCtrlItemPauseDisconnect:
+        if (press_confirm) {
+            s->pause_on_controller_disconnect = !s->pause_on_controller_disconnect;
+            mark_dirty();
+            SND_PlaySoundNoPosition(0x45, 0xff);
+        }
+        break;
+    case kCtrlItemReset:
+        if (press_confirm) {
+            if (g_controls_tab == kControlsTabController) {
+                gex_input_bindings_set_pad_preset(&s->bindings, GEX_PAD_PRESET_DEFAULT);
+                s->bindings.pad_deadzone = 30;
+                s->bindings.pad_stick_as_dpad = 1;
+                s->bindings.pad_trigger_threshold = 25;
+            } else {
+                gex_input_bindings_set_kb_defaults(&s->bindings);
+            }
+            gex_settings_apply_controls();
+            mark_dirty();
+            set_controls_status("Defaults restored");
+            SND_PlaySoundNoPosition(0x45, 0xff);
+        }
+        break;
+    }
+}
+
 void handle_input(gex::menu::Keys keys) {
+    if (g_options_page == kPageControls) {
+        handle_controls_input(keys);
+        return;
+    }
     const auto [press_up, press_down, press_left, press_right, press_confirm, press_cancel] = keys;
     const int count = item_count_for_page(g_options_page);
 
@@ -748,10 +1268,10 @@ void handle_input(gex::menu::Keys keys) {
                 begin_page_transition(kPageAudio, 0);
             } else if (g_options_cursor == 2) {
                 g_root_cursor = 2;
-                begin_page_transition(kPageGameplay, 0);
+                begin_page_transition(kPageControls, 0);
             } else if (g_options_cursor == 3) {
                 g_root_cursor = 3;
-                begin_page_transition(kPageControls, 0);
+                begin_page_transition(kPageGameplay, 0);
             } else {
                 begin_exit_transition();
             }
@@ -777,19 +1297,6 @@ void handle_input(gex::menu::Keys keys) {
             adjust_audio_option(g_options_cursor, -1);
         else if (press_right)
             adjust_audio_option(g_options_cursor, 1);
-#ifdef GEX_ENABLE_TOUCH_CONTROLS
-    } else if (g_options_page == kPageControls) {
-        if (g_options_cursor == 4) {
-            if (press_confirm) {
-                SND_PlaySoundNoPosition(0x45, 0xff);
-                gex_touch_open_editor();
-            }
-        } else if (press_left) {
-            adjust_controls_option(g_options_cursor, -1);
-        } else if (press_right || press_confirm) {
-            adjust_controls_option(g_options_cursor, 1);
-        }
-#endif
     } else if (g_options_page == kPageGameplay) {
         if (press_left || press_right || press_confirm)
             adjust_gameplay_option(g_options_cursor);
@@ -803,7 +1310,7 @@ void render_page(GXObject *gob) {
 
     if (g_options_page == kPageRoot) {
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Options");
-        static const char *const kLabels[5] = {"Video", "Audio", "Gameplay", "Controls", "Exit"};
+        static const char *const kLabels[5] = {"Video", "Audio", "Controls", "Misc.", "Exit"};
         static const int kYs[5] = {66 << 16, 92 << 16, 118 << 16, 144 << 16, 182 << 16};
         for (int i = 0; i < 5; ++i)
             draw_centered_text(gob, kYs[i], kRootItemScale10, g_options_cursor == i, kLabels[i]);
@@ -813,13 +1320,16 @@ void render_page(GXObject *gob) {
     if (g_options_page == kPageVideo) {
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Video");
 #ifdef __DREAMCAST__
-        draw_option_row(gob, 70 << 16, g_options_cursor == 0, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
-        draw_option_row(gob, 110 << 16, g_options_cursor == 1, "Framerate", framerate_label(s->framerate_60));
-        draw_option_row(gob, 144 << 16, g_options_cursor == 2, "Performance\noverlay",
+        draw_option_row(gob, 64 << 16, g_options_cursor == 0, "Aspect\nratio", aspect_ratio_label(s->aspect_ratio));
+        draw_option_row(gob, 99 << 16, g_options_cursor == 1, "Framerate", framerate_label(s->framerate_60));
+        draw_option_row(gob, 124 << 16, g_options_cursor == 2, "Performance\noverlay",
                         on_off_label(s->performance_overlay));
+        draw_option_row(gob, 165 << 16, g_options_cursor == 3, "Refresh rate",
+                        gex::dc::supports_50hz() && s->dreamcast_refresh_hz == 50 ? "50Hz" : "60Hz");
 
-        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 3, "Back");
+        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == 4, "Back");
 #else
+        set_scroll_clip_bounds(kVideoClipFullTopFp, kVideoClipFullBotFp, kVideoFlattenSpanFp);
         const int max_scroll = std::max(0, kVideoOptionCount - kMaxVisibleVideoRows);
         // Center on a whole row so the resting view never ends on a partially flattened label.
         if (g_options_cursor < kVideoOptionCount)
@@ -898,21 +1408,377 @@ void render_page(GXObject *gob) {
     }
 
     if (g_options_page == kPageControls) {
-        draw_centered_text(gob, kTitleY, kTitleScale10, false, "Controls");
-#ifdef GEX_ENABLE_TOUCH_CONTROLS
-        char opacity_buf[8];
-        char scale_buf[8];
-        std::snprintf(opacity_buf, sizeof(opacity_buf), "%d", s->touch_opacity);
-        std::snprintf(scale_buf, sizeof(scale_buf), "%d", s->touch_scale);
+        constexpr int kCtrlYShiftPx = 10;
+        constexpr int kCtrlTabMidY = (56 + kCtrlYShiftPx) << 16;
+        constexpr int kCtrlTabExtraGapFp = 0;
+        constexpr int kCtrlRowScale10 = kSubItemScale10;
+        constexpr int kCtrlChipScale10 = 6;
+        constexpr int kCtrlChipExtraGapFp = 0;
+        constexpr int kCtrlRowStepFp = 22 << 16;
+        constexpr int kCtrlMaxVisible = 5;
+        constexpr int kCtrlFirstRowY = (74 + kCtrlYShiftPx) << 16;
+        constexpr int kCtrlClipFullTopFp = kCtrlFirstRowY;
+        constexpr int kCtrlClipFullBotFp = kCtrlFirstRowY + (kCtrlMaxVisible - 1) * kCtrlRowStepFp;
+        constexpr int kCtrlFlattenSpanFp = 14 << 16;
+        constexpr int kCtrlClipMinFp = kCtrlClipFullTopFp - kCtrlFlattenSpanFp;
+        constexpr int kCtrlClipMaxFp = kCtrlClipFullBotFp + kCtrlFlattenSpanFp;
+        constexpr int kCtrlFooterY = (184 + kCtrlYShiftPx - 2) << 16;
+        constexpr int kCtrlBackY = kBackY + (kCtrlYShiftPx << 16);
 
-        draw_option_row(gob, 62 << 16, g_options_cursor == 0, "Pad style", touch_pad_style_label(s->touch_dpad_style));
-        draw_option_row(gob, 86 << 16, g_options_cursor == 1, "Opacity", opacity_buf);
-        draw_option_row(gob, 110 << 16, g_options_cursor == 2, "Scale", scale_buf);
-        draw_option_row(gob, 134 << 16, g_options_cursor == 3, "Haptics", touch_haptics_label(s->touch_haptics));
-        draw_centered_text(gob, 164 << 16, kSubItemScale10, g_options_cursor == 4, "Edit layout");
+        draw_centered_text(gob, kTitleY, kTitleScale10, false, "Controls");
+
+        // Tab bar (Keyboard | Controller [| Touch]); active tab smoothly enlarges.
+        static const char *const kTabLabels[kControlsTabCount] = {
+            "Keyboard",
+            "Controller",
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+            "Touch",
 #endif
+        };
+        const int visual_tab = (g_controls_tab_fade_state == kTabFadeOut) ? g_controls_pending_tab : g_controls_tab;
+        int tab_widths[kControlsTabCount]{};
+        int total_tab_w = 0;
+        for (int t = 0; t < kControlsTabCount; ++t) {
+            const int scale_fp =
+                (g_controls_tab_scale_fp[t] > 0)
+                    ? g_controls_tab_scale_fp[t]
+                    : ((visual_tab == t) ? kCtrlTabActiveScaleFp : kCtrlTabInactiveScaleFp);
+            tab_widths[t] = measure_text_scale_fp(kTabLabels[t], scale_fp, kCtrlTabExtraGapFp);
+            total_tab_w += tab_widths[t];
+        }
+        const int tab_gap_fp = (kControlsTabCount == 3) ? (14 << 16) : (24 << 16);
+        const int bar_total_w = total_tab_w + tab_gap_fp * (kControlsTabCount - 1);
+        int tab_x = (kScreenWidthFp - bar_total_w) / 2;
+
+        for (int t = 0; t < kControlsTabCount; ++t) {
+            const int scale_fp =
+                (g_controls_tab_scale_fp[t] > 0)
+                    ? g_controls_tab_scale_fp[t]
+                    : ((visual_tab == t) ? kCtrlTabActiveScaleFp : kCtrlTabInactiveScaleFp);
+            const int adv = scaled_advance_from_scale_fp(scale_fp);
+            const int tab_y = kCtrlTabMidY - static_cast<int>((static_cast<std::int64_t>(scale_fp) * 0x88000) >> 16);
+            const int wave_scale20 = static_cast<int>((static_cast<std::int64_t>(scale_fp) * 20) >> 16);
+            const gex::menu::TextWave wave{0xffffffffu, wave_scale20};
+            draw_text_scale_fp(gob, tab_x + adv / 2, tab_y, scale_fp, adv, wave, kTabLabels[t], false, false,
+                               kCtrlTabExtraGapFp);
+            tab_x += tab_widths[t] + tab_gap_fp;
+        }
+
         const int back_row = item_count_for_page(kPageControls) - 1;
-        draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == back_row, "Back");
+
+        // Transparent alpha fade scoped to tab content so "Controls", tabs, and "Back" stay unaffected.
+        if (g_controls_tab_fade > 0) {
+            const unsigned char tab_alpha =
+                (g_controls_tab_fade >= 0x80) ? 255 : static_cast<unsigned char>((g_controls_tab_fade * 255) / 0x80);
+            const unsigned char saved_quad_alpha = gGraphicsTexturedQuadAlpha;
+            gGraphicsTexturedQuadAlpha = tab_alpha;
+
+            const auto draw_tab_rect = [&](int x, int y, int w, int h, unsigned int color, unsigned int flags) {
+                if (tab_alpha >= 255) {
+                    GFX_DrawRectHelper(x, y, w, h, color, flags);
+                    return;
+                }
+                const unsigned int base_alpha = (flags & 0x8080u) ? 128u : 255u;
+                const auto opacity = static_cast<std::uint8_t>((base_alpha * tab_alpha) / 255u);
+                if (opacity > 0)
+                    gex::draw_alpha_rect(x, y, w, h, color, opacity);
+            };
+
+            bool rendered_touch = false;
+#ifdef GEX_ENABLE_TOUCH_CONTROLS
+            if (g_controls_tab == kControlsTabTouch) {
+                rendered_touch = true;
+                char opacity_buf[8];
+                std::snprintf(opacity_buf, sizeof(opacity_buf), "%d", s->touch_opacity);
+
+                draw_option_row(gob, (86 + kCtrlYShiftPx) << 16, g_options_cursor == 0, "Opacity", opacity_buf);
+                draw_option_row(gob, (114 + kCtrlYShiftPx) << 16, g_options_cursor == 1, "Haptics",
+                                touch_haptics_label(s->touch_haptics));
+                draw_centered_text(gob, (146 + kCtrlYShiftPx) << 16, kSubItemScale10, g_options_cursor == 2,
+                                   "Edit layout");
+            }
+#endif
+
+            if (!rendered_touch) {
+                const int device = (g_controls_tab == kControlsTabController) ? GEX_INPUT_DEVICE_CONTROLLER
+                                                                              : GEX_INPUT_DEVICE_KEYBOARD;
+                const ControlsRowDef *rows =
+                    (g_controls_tab == kControlsTabController) ? kControllerRows : kKeyboardRows;
+                const int row_count =
+                    (g_controls_tab == kControlsTabController) ? kControllerRowCount : kKeyboardRowCount;
+                const int max_scroll = std::max(0, row_count - kCtrlMaxVisible);
+
+                if (g_options_cursor >= 0 && g_options_cursor < row_count)
+                    g_controls_scroll = std::clamp(g_options_cursor - kCtrlMaxVisible / 2, 0, max_scroll);
+
+                const int target_y_fp = g_controls_scroll * kCtrlRowStepFp;
+                const int diff_fp = target_y_fp - g_controls_scroll_y_fp;
+                if (diff_fp != 0) {
+                    const int adiff = (diff_fp < 0) ? -diff_fp : diff_fp;
+                    if (adiff <= (1 << 15)) {
+                        g_controls_scroll_y_fp = target_y_fp;
+                    } else {
+                        int step = s->framerate_60 ? ((diff_fp * 3) / 16) : ((diff_fp * 3) / 8);
+                        if (step == 0)
+                            step = (diff_fp > 0) ? (1 << 15) : -(1 << 15);
+                        g_controls_scroll_y_fp += step;
+                    }
+                }
+
+                set_scroll_clip_bounds(kCtrlClipFullTopFp, kCtrlClipFullBotFp, kCtrlFlattenSpanFp);
+
+                if (g_controls_scroll_y_fp > (1 << 15))
+                    draw_scroll_arrow(63 + kCtrlYShiftPx, true, tab_alpha);
+
+                int ctrl_glyph_rel_top = -(8 << 16);
+                int ctrl_glyph_rel_bot = 8 << 16;
+                measure_glyph_y_bounds(gob, ctrl_glyph_rel_top, ctrl_glyph_rel_bot);
+                const auto row_ink_center_y = [&](int y_fp, int scale10) {
+                    const int scale_fp = (scale10 * 0x10000) / 10;
+                    const int y_scale_fp = clipped_y_scale_fp(y_fp, scale_fp);
+                    const int origin_y = static_cast<int>(
+                        static_cast<unsigned>((y_fp - gLevelM1PlayLevelStateFlagSlot3) + 0x8000) & ~0xffffu);
+                    const int top = origin_y +
+                                    static_cast<int>((static_cast<std::int64_t>(ctrl_glyph_rel_top) * y_scale_fp) >> 16);
+                    const int bot = origin_y +
+                                    static_cast<int>((static_cast<std::int64_t>(ctrl_glyph_rel_bot) * y_scale_fp) >> 16);
+                    return (top + bot) / 2;
+                };
+
+                const auto draw_mini_slider = [&](int y_fp, bool selected, int pct, int right_px, int squish_fp) {
+                    constexpr int kBarW = 72 << 16;
+                    const int bar_h = static_cast<int>((static_cast<std::int64_t>(10 << 16) * squish_fp) >> 16);
+                    if (bar_h < (2 << 16))
+                        return;
+                    const int bar_x = ((right_px - 72) << 16) - gLevelM1PlayLevelStateFlag;
+                    const int center_y = row_ink_center_y(y_fp, kCtrlRowScale10);
+                    const int bar_y = center_y - bar_h / 2;
+                    draw_tab_rect(bar_x, bar_y, kBarW, bar_h,
+                                  static_cast<unsigned int>(gMenuHelpBoxTextOriginX),
+                                  static_cast<unsigned int>(gMenuHelpBoxTextOriginY));
+                    constexpr int kInset = 2 << 16;
+                    const int fill_w = static_cast<int>((static_cast<std::int64_t>(kBarW - kInset * 2) * pct) / 100);
+                    const int fill_h = bar_h - kInset * 2;
+                    if (fill_w > 0 && fill_h > 0) {
+                        const unsigned int col = selected ? 0x0000e820u : 0x00008818u;
+                        draw_tab_rect(bar_x + kInset, bar_y + kInset, fill_w, fill_h, col, 0x1f001f00u);
+                    }
+                };
+
+                for (int idx = 0; idx < row_count; ++idx) {
+                    const int row_y = kCtrlFirstRowY + idx * kCtrlRowStepFp - g_controls_scroll_y_fp;
+                    if (row_y <= kCtrlClipMinFp || row_y >= kCtrlClipMaxFp)
+                        continue;
+                    const int row_squish_fp = clipped_y_scale_fp(row_y, 0x10000);
+                    if (row_squish_fp <= 0)
+                        continue;
+                    const bool row_sel = (g_options_cursor == idx && g_controls_modal == kControlsModalNone);
+                    const ControlsRowDef &row = rows[idx];
+
+                    switch (row.kind) {
+                    case kCtrlItemAction: {
+                        const bool label_wave = row_sel && !g_controls_chip_editing;
+                        draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, label_wave,
+                                  gex_input_action_name(row.action), true);
+
+                        const uint16_t *slots = (device == GEX_INPUT_DEVICE_CONTROLLER)
+                                                    ? s->bindings.pad[row.action]
+                                                    : s->bindings.kb[row.action];
+                        const int bind_count = gex_input_bindings_count(&s->bindings, device, row.action);
+                        const bool show_add = row_sel && g_controls_chip_editing && bind_count < GEX_BIND_MAX_SLOTS;
+                        const int chip_count = bind_count + (show_add ? 1 : 0);
+
+                        if (chip_count == 0) {
+                            draw_right_text(gob, kRightEdgeFp, row_y + (1 << 16), kCtrlChipScale10, row_sel, "None",
+                                            true);
+                        } else {
+                            int cursor_x = kRightEdgeFp;
+                            constexpr int kChipPadFp = 4 << 16;
+                            constexpr int kChipGapFp = 4 << 16;
+                            const int chip_adv = scaled_advance_fp(kCtrlChipScale10);
+                            const int chip_text_y = row_y + (1 << 16);
+                            const int chip_squish_fp = clipped_y_scale_fp(chip_text_y, 0x10000);
+                            const int chip_scale_fp = (kCtrlChipScale10 * 0x10000) / 10;
+                            const int chip_y_scale_fp = clipped_y_scale_fp(chip_text_y, chip_scale_fp);
+                            int glyph_rel_top = -(8 << 16);
+                            int glyph_rel_bot = 8 << 16;
+                            measure_glyph_y_bounds(gob, glyph_rel_top, glyph_rel_bot);
+                            const int chip_origin_y = static_cast<int>(
+                                static_cast<unsigned>((chip_text_y - gLevelM1PlayLevelStateFlagSlot3) + 0x8000) &
+                                ~0xffffu);
+                            const int glyph_top =
+                                chip_origin_y +
+                                static_cast<int>((static_cast<std::int64_t>(glyph_rel_top) * chip_y_scale_fp) >> 16);
+                            const int glyph_bot =
+                                chip_origin_y +
+                                static_cast<int>((static_cast<std::int64_t>(glyph_rel_bot) * chip_y_scale_fp) >> 16);
+                            const int pad_y =
+                                static_cast<int>((static_cast<std::int64_t>(2 << 16) * chip_squish_fp) >> 16);
+                            const int box_y = glyph_top - pad_y;
+                            const int box_h = (glyph_bot - glyph_top) + pad_y * 2;
+                            for (int c = chip_count - 1; c >= 0; --c) {
+                                const char *chip_txt =
+                                    (c < bind_count) ? gex_input_code_name(device, slots[c]) : "+";
+                                const int tw = measure_text_fp(chip_txt, kCtrlChipScale10, kCtrlChipExtraGapFp);
+                                const int box_w = tw + kChipPadFp * 2;
+                                const int box_x = cursor_x - box_w;
+                                const bool chip_sel = row_sel && g_controls_chip_editing && g_controls_chip_cursor == c;
+
+                                const int rx = box_x - gLevelM1PlayLevelStateFlag;
+                                const unsigned int bg_col = chip_sel ? 0x00008818u
+                                                                     : static_cast<unsigned int>(gMenuHelpBoxTextOriginX);
+                                const unsigned int fg_col = chip_sel ? 0x1f001f00u
+                                                                     : static_cast<unsigned int>(gMenuHelpBoxTextOriginY);
+                                if (box_h >= (2 << 16)) {
+                                    draw_tab_rect(rx, box_y, box_w, box_h, bg_col, fg_col);
+                                    if (chip_sel) {
+                                        draw_tab_rect(rx, box_y + box_h - (2 << 16), box_w, 2 << 16, 0x0000e820u,
+                                                      0x1f001f00u);
+                                    }
+                                }
+                                draw_text(gob, box_x + kChipPadFp + chip_adv / 2, chip_text_y, kCtrlChipScale10,
+                                          chip_sel, chip_txt, true, kCtrlChipExtraGapFp);
+                                cursor_x = box_x - kChipGapFp;
+                            }
+                        }
+                        break;
+                    }
+                    case kCtrlItemPreset: {
+                        const int preset = gex_input_bindings_detect_pad_preset(&s->bindings);
+                        draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Preset", true);
+                        draw_right_text(gob, kRightEdgeFp, row_y, kCtrlRowScale10, row_sel,
+                                        gex_input_pad_preset_name(preset), true);
+                        break;
+                    }
+                    case kCtrlItemDeadzone: {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "%d", s->bindings.pad_deadzone);
+                        draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Deadzone", true);
+                        draw_mini_slider(row_y, row_sel, s->bindings.pad_deadzone, 244, row_squish_fp);
+                        draw_right_text(gob, 286 << 16, row_y + (1 << 16), kCtrlChipScale10, row_sel, buf, true);
+
+                        // Live analog stick dot-in-box preview (14x14, squished with scroll)
+                        const int box_h =
+                            static_cast<int>((static_cast<std::int64_t>(14 << 16) * row_squish_fp) >> 16);
+                        if (box_h >= (4 << 16)) {
+                            const int sx_box = (292 << 16) - gLevelM1PlayLevelStateFlag;
+                            const int center_y = row_ink_center_y(row_y, kCtrlRowScale10);
+                            const int sy_box = center_y - box_h / 2;
+                            draw_tab_rect(sx_box, sy_box, 14 << 16, box_h,
+                                          static_cast<unsigned int>(gMenuHelpBoxTextOriginX),
+                                          static_cast<unsigned int>(gMenuHelpBoxTextOriginY));
+                            int lx = 0, ly = 0;
+                            gex_input_get_live_stick(&lx, &ly);
+                            const int dz_px = std::max(2, (s->bindings.pad_deadzone * 12) / 100);
+                            const int dz_h =
+                                static_cast<int>((static_cast<std::int64_t>(dz_px << 16) * row_squish_fp) >> 16);
+                            if (dz_h > 0) {
+                                draw_tab_rect(sx_box + ((7 - dz_px / 2) << 16), sy_box + (box_h - dz_h) / 2,
+                                              dz_px << 16, dz_h, 0x00004410u, 0x1f001f00u);
+                            }
+                            const int dot_dx = std::clamp((lx * 5) / 32767, -5, 5);
+                            const int dot_dy_fp = static_cast<int>(
+                                (static_cast<std::int64_t>(std::clamp((ly * 5) / 32767, -5, 5) << 16) * row_squish_fp) >>
+                                16);
+                            draw_tab_rect(sx_box + ((6 + dot_dx) << 16),
+                                          sy_box + box_h / 2 + dot_dy_fp - (1 << 16), 2 << 16, 2 << 16,
+                                          0x0000e820u, 0x1f001f00u);
+                        }
+                        break;
+                    }
+                    case kCtrlItemStickDpad:
+                        draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Stick DPad", true);
+                        draw_right_text(gob, kRightEdgeFp, row_y, kCtrlRowScale10, row_sel,
+                                        on_off_label(s->bindings.pad_stick_as_dpad), true);
+                        break;
+                    case kCtrlItemTrigger: {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "%d", s->bindings.pad_trigger_threshold);
+                        draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Trigger", true);
+                        draw_mini_slider(row_y, row_sel, s->bindings.pad_trigger_threshold, 262, row_squish_fp);
+                        draw_right_text(gob, kRightEdgeFp, row_y + (1 << 16), kCtrlChipScale10, row_sel, buf, true);
+                        break;
+                    }
+                    case kCtrlItemPauseDisconnect:
+                        draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Pause on disconnect", true,
+                                  kCtrlChipExtraGapFp);
+                        draw_right_text(gob, kRightEdgeFp, row_y, kCtrlRowScale10, row_sel,
+                                        on_off_label(s->pause_on_controller_disconnect), true);
+                        break;
+                    case kCtrlItemReset:
+                        draw_centered_text(gob, row_y, kCtrlRowScale10, row_sel, "Reset defaults", true);
+                        break;
+                    }
+                }
+
+                if (g_controls_scroll_y_fp < max_scroll * kCtrlRowStepFp - (1 << 15))
+                    draw_scroll_arrow(172 + kCtrlYShiftPx, false, tab_alpha);
+
+                // Footer: transient status or chip-edit hint
+                if (g_controls_status_frames > 0 && g_controls_status_msg[0] != '\0') {
+                    draw_centered_text(gob, kCtrlFooterY, kCtrlChipScale10, true, g_controls_status_msg);
+                } else if (g_controls_chip_editing) {
+                    const char *hint =
+                        (device == GEX_INPUT_DEVICE_CONTROLLER) ? "A:Bind  X:Clear" : "Enter:Bind Del:Clear";
+                    draw_centered_text(gob, kCtrlFooterY, kCtrlChipScale10, false, hint);
+                }
+            }
+
+            gGraphicsTexturedQuadAlpha = saved_quad_alpha;
+        }
+
+        draw_centered_text(gob, kCtrlBackY, kSubItemScale10,
+                           g_options_cursor == back_row && g_controls_modal == kControlsModalNone, "Back");
+
+        const int device = (g_controls_tab == kControlsTabController) ? GEX_INPUT_DEVICE_CONTROLLER
+                                                                      : GEX_INPUT_DEVICE_KEYBOARD;
+        // Modal overlays (Capture / Overlap confirmation)
+        if (g_controls_modal == kControlsModalCapture) {
+            const int mx = (42 << 16) - gLevelM1PlayLevelStateFlag;
+            const int my = (74 << 16) - gLevelM1PlayLevelStateFlagSlot3;
+            GFX_DrawRectHelper(mx, my, 236 << 16, 76 << 16,
+                               static_cast<unsigned int>(gMenuHelpBoxTextOriginX),
+                               static_cast<unsigned int>(gMenuHelpBoxTextOriginY));
+            GFX_DrawRectHelper(mx, my, 236 << 16, 2 << 16, 0x0000e820u, 0x1f001f00u);
+            GFX_DrawRectHelper(mx, my + (74 << 16), 236 << 16, 2 << 16, 0x0000e820u, 0x1f001f00u);
+
+            char title_buf[32];
+            std::snprintf(title_buf, sizeof(title_buf), "Bind %s", gex_input_action_name(g_controls_pending_action));
+            draw_centered_text(gob, 86 << 16, kSubItemScale10, false, title_buf);
+
+            const char *prompt =
+                (device == GEX_INPUT_DEVICE_CONTROLLER) ? "Press button..." : "Press key...";
+            draw_centered_text(gob, 110 << 16, kCtrlRowScale10, true, prompt);
+
+            const int fps = s->framerate_60 ? 60 : 30;
+            const int secs = std::max(1, (g_controls_capture_frames + fps - 1) / fps);
+            char timer_buf[16];
+            std::snprintf(timer_buf, sizeof(timer_buf), "Cancel in %ds", secs);
+            draw_centered_text(gob, 130 << 16, kCtrlChipScale10, false, timer_buf);
+        } else if (g_controls_modal == kControlsModalOverlap) {
+            const int mx = (30 << 16) - gLevelM1PlayLevelStateFlag;
+            const int my = (66 << 16) - gLevelM1PlayLevelStateFlagSlot3;
+            GFX_DrawRectHelper(mx, my, 260 << 16, 94 << 16,
+                               static_cast<unsigned int>(gMenuHelpBoxTextOriginX),
+                               static_cast<unsigned int>(gMenuHelpBoxTextOriginY));
+            GFX_DrawRectHelper(mx, my, 260 << 16, 2 << 16, 0x0000e820u, 0x1f001f00u);
+            GFX_DrawRectHelper(mx, my + (92 << 16), 260 << 16, 2 << 16, 0x0000e820u, 0x1f001f00u);
+
+            char line1[32];
+            std::snprintf(line1, sizeof(line1), "%s is bound to",
+                          gex_input_code_name(device, g_controls_pending_code));
+            draw_centered_text(gob, 78 << 16, kCtrlChipScale10, false, line1);
+            draw_centered_text(gob, 96 << 16, kSubItemScale10, false,
+                               gex_input_action_name(g_controls_conflict_action));
+
+            static const char *const kChoices[3] = {"Swap", "Replace", "Allow"};
+            for (int c = 0; c < 3; ++c) {
+                const int cx = (72 + c * 88) << 16;
+                const int cw = measure_text_fp(kChoices[c], kCtrlRowScale10);
+                draw_text(gob, cx - cw / 2, 126 << 16, kCtrlRowScale10, g_controls_overlap_cursor == c, kChoices[c]);
+            }
+            draw_centered_text(gob, 144 << 16, kCtrlChipScale10, false, "Back to cancel");
+        }
         return;
     }
 
@@ -935,22 +1801,14 @@ void render_page(GXObject *gob) {
     }
 
     if (g_options_page == kPageGameplay) {
-        draw_centered_text(gob, kTitleY, kTitleScale10, false, "Gameplay");
+        draw_centered_text(gob, kTitleY, kTitleScale10, false, "Misc.");
 
-#ifdef __DREAMCAST__
         constexpr int row_y[] = {56, 94, 118, 156};
-#else
-        constexpr int row_y[] = {52, 82, 104, 134};
-#endif
         draw_option_row(gob, row_y[0] << 16, g_options_cursor == 0, "Company\nlogos", on_off_label(s->company_logos));
         draw_option_row(gob, row_y[1] << 16, g_options_cursor == 1, "Intro", on_off_label(s->intro));
         draw_option_row(gob, row_y[2] << 16, g_options_cursor == 2, "Hints in\nlevels", on_off_label(s->hints_in_levels));
         draw_option_row(gob, row_y[3] << 16, g_options_cursor == 3, "Hints on\nlevel map",
                         on_off_label(s->hints_on_level_map));
-#ifndef __DREAMCAST__
-        draw_option_row(gob, 164 << 16, g_options_cursor == 4, "Pause on controller\ndisconnect",
-                        on_off_label(s->pause_on_controller_disconnect));
-#endif
 
         const int back_row = item_count_for_page(kPageGameplay) - 1;
         draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == back_row, "Back");
@@ -960,12 +1818,13 @@ void render_page(GXObject *gob) {
 } // namespace
 
 void gex::menu::centered_text(GXObject *font, int center, int y, int scale, bool selected, const char *label) {
-    const int width = font ? measure_text_fp(label, scale) : TXT_PixelLength(const_cast<char *>(label));
+    const int width = font ? std::max(0, measure_text_fp(label, scale) - (scaled_advance_fp(scale) + kExtraGapFp))
+                           : TXT_PixelLength(const_cast<char *>(label));
     draw_text(font, center - width / 2, y, scale, selected, label);
 }
 
 void gex::menu::centered_text(GXObject *font, int center, int y, int scale, TextWave wave, const char *label) {
-    const int width = font ? measure_text_fp(label, scale) - (scaled_advance_fp(scale) + kExtraGapFp)
+    const int width = font ? std::max(0, measure_text_fp(label, scale) - (scaled_advance_fp(scale) + kExtraGapFp))
                            : TXT_PixelLength(const_cast<char *>(label));
     draw_text(font, center - width / 2, y, scale, wave, label);
 }
@@ -996,6 +1855,7 @@ void gex_options_menu_enter(void) {
     g_root_cursor = 0;
     g_video_scroll = 0;
     g_video_scroll_y_fp = 0;
+    reset_controls_ui_state(false);
     g_options_dirty = false;
     g_fade_state = kFadeInPending;
     g_pending_page = kPageRoot;
@@ -1018,6 +1878,7 @@ void show_title_buttons() {
 
 bool update_options(gex::menu::Keys keys) {
     menu_advance_text_wave_phase(0x10000);
+    step_controls_transitions();
 
     if (g_fade_state == kFadeInPending) {
         gInputCharacterCode = 0;

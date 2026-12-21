@@ -1,53 +1,25 @@
 # LibreGecko
 
-LibreGecko is a self-contained C++17 source port of Gex (Windows 95), organized into clean domain modules with native typed structs, zero MSVC ABI shims, and no external decomp-checkout dependency.
+A modern multiplatform port of the PC version of Gex (1995) based on the [decompilation project](https://github.com/IceBaronTwinAcc/gex-decomp)
 
-## Directory Layout
-
-- `include/gex/` — Shared types (`types.h`), engine headers (`engine/`), game headers (`game/`), and platform headers (`platform/`).
-- `src/engine/` — Architecture-independent runtime (`archive/`, `audio/`, `glob/`, `math/`, `render/`, `render/software/`, `script/`).
-- `src/game/` — Decompiled game logic organized by domain (`collision/`, `core/`, `input/`, `level/`, `objects/`, `player/`, `ui/`).
-- `src/platform/` — Host connectors for Linux/SDL2 (`sdl2/`), Windows/Win32 (`win32/`), UWP (`uwp/`), macOS (`macos/`), Android (`android/`), Dreamcast (`dreamcast/`), headless operation (`null/`), and archived legacy Win32 UI/DirectDraw routines (`win32/legacy/`).
-- `tools/` — Runtime table loader generator (`generate_runtime_table.py`, `functions.tsv`, `audit.py`) so no copyrighted retail tables are committed or embedded in compiled binaries.
-- `tests/` — Unit, native-component (ASan+UBSan), and headless retail boot fixtures.
-- `docs/` — Project documentation.
-
-## Quick Start
-
-```sh
-cmake --preset linux-native
-cmake --build --preset linux-native
-ctest --preset linux-native
-```
-
-## Documentation
-
-- [Building & Running](docs/building.md) — Prerequisites, backend options, CMake presets, runtime asset setup, and launching `Gex`.
-- [Architecture & Portability](docs/architecture.md) — Platform/engine boundaries, native-width & alignment portability notes, remaining legacy areas, and snapshot substitutions.
-- [Testing & Verification](docs/testing.md) — Native component checks, retail resource/terrain/input/sound/boot fixtures, and silent/headless test setup.
-
-## Third-Party Software & Licenses
-
-### Libraries & Platform Dependencies
+## Third-Party Software & Assets
 
 | Software | Purpose | License |
 | --- | --- | --- |
-| [SDL2](https://www.libsdl.org/) | Windowing, 2D rendering, audio, and input (Linux, Windows, macOS, Android, WebAssembly; cloned separately into `third_party/SDL2` for source builds) | zlib License |
-| [FFmpeg](https://ffmpeg.org/) (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`) | Optional static FMV playback (Linux, Windows, UWP, macOS, Android, WebAssembly) | LGPLv2.1-or-later (or GPLv2-or-later depending on build configuration) |
-| [libmpeg2](https://libmpeg2.sourceforge.net/) | MPEG-1/MPEG-2 FMV video decoding on Sega Dreamcast (vendored in `third_party/libmpeg2`) | GPLv2-or-later |
+| [SDL2](https://www.libsdl.org/) | Windowing, 2D rendering, audio, and input | zlib License |
+| [FFmpeg](https://ffmpeg.org/) (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`) | Video playback on most platforms | LGPLv2.1-or-later|
+| [libmpeg2](https://libmpeg2.sourceforge.net/) | Video decoding on Sega Dreamcast | GPLv2-or-later |
 | [KallistiOS (KOS)](https://github.com/KallistiOS/KallistiOS) | Sega Dreamcast platform SDK and toolchain | KOS License (BSD-like) |
-| [Emscripten](https://emscripten.org/) | C++ to WebAssembly compiler and runtime for the Web build | MIT / University of Illinois/NCSA Open Source License |
+| [Emscripten](https://emscripten.org/) | WebAssembly toolchain | MIT / University of Illinois/NCSA Open Source License |
 | [X11 (libX11)](https://www.x.org/) | Native Linux display integration | MIT License |
+| Scale2x / EPX adapted from [MMPX](https://jcgt.org/published/0010/02/04/) | Scaling filter | MIT License |
+| xBRZ 2x (adapted from DeSmuME / libretro `xbrz-freescale`, with Hyllian's xBR texel mapping) | Scaling filter | GPLv2-or-later (xBR texel mapping: MIT License) |
+| `bilateral-2p` (guest(r), ported from [libretro/slang-shaders](https://github.com/libretro/slang-shaders)) | Debanding filter | GPLv2-or-later |
 
-### Embedded Scaling & Filtering Algorithms (`src/platform/pixel_scaler.cpp`)
-
-| Algorithm | Purpose | License |
+| Asset | Author |
 | --- | --- | --- |
-| Scale2x / EPX (Eric Johnston & Andrea Mazzoleni; rules adapted from the [MMPX](https://jcgt.org/published/0010/02/04/) C++ supplement by Morgan McGuire & Mara Gagiu) | 2× pixel-art upscaling filter | MIT License |
-| 2xSaI (Derek Liauw Kie Fa) | 2× pixel-art upscaling filter | GPLv2-or-later |
-| xBRZ 2x (adapted from DeSmuME / libretro `xbrz-freescale`, with Hyllian's xBR texel mapping) | 2× pixel-art upscaling filter | GPLv2-or-later (xBR texel mapping: MIT License) |
-| Super-xBR 2x (Hyllian) | 2× pixel-art upscaling filter | MIT License |
-| `bilateral-2p` (guest(r), ported from [libretro/slang-shaders](https://github.com/libretro/slang-shaders)) | 2-pass Smart Bilateral debanding filter | GPLv2-or-later |
+| [Logo for Gex](https://www.steamgriddb.com/logo/165746) | MOAKESY82 (SteamGridDB) |
+| [TV noise](https://commons.wikimedia.org/wiki/File:TV_noise.jpg) | Mysid (Wikimedia Commons — Public Domain) |
 
 ## License
 

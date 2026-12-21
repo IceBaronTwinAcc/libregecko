@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -103,7 +104,7 @@ struct IFolderPicker : public IInspectable {
 const IID kIidMessageDialogFactory = {
     0x2d161777, 0xa66f, 0x4ea5, {0xbb, 0x87, 0x79, 0x3f, 0xfa, 0x49, 0x41, 0xf2}};
 const IID kIidUICommandFactory = {
-    0xa21a8182, 0x26b0, 0x4676, {0xae, 0x94, 0x54, 0x04, 0x1b, 0xc1, 0x25, 0xe8}};
+    0xa21a8189, 0x26b0, 0x4676, {0xae, 0x94, 0x54, 0x04, 0x1b, 0xc1, 0x25, 0xe8}};
 const IID kIidFolderPicker = {
     0x084f7799, 0xf3fb, 0x400a, {0x99, 0xb1, 0x7b, 0x4a, 0x77, 0x2f, 0xd6, 0x0d}};
 
@@ -203,77 +204,179 @@ ComPtr<ABI::Windows::Storage::IStorageFolder> resolve_source_folder(ABI::Windows
     return {};
 }
 
-bool copy_folder_recursive(ABI::Windows::Storage::IStorageFolder *src, ABI::Windows::Storage::IStorageFolder *dst) {
+struct AssetFolder {
+    std::wstring name;
+    std::vector<ComPtr<ABI::Windows::Storage::IStorageFile>> files;
+    std::vector<AssetFolder> children;
+};
+
+ComPtr<IMessageDialog> create_message_dialog(const std::wstring &title, const std::wstring &content) {
+    HString class_name(L"Windows.UI.Popups.MessageDialog");
+    ComPtr<IMessageDialogFactory> factory;
+    ComPtr<IMessageDialog> dialog;
+    if (SUCCEEDED(RoGetActivationFactory(class_name.get(), kIidMessageDialogFactory, factory.put_void())) && factory) {
+        HString htitle(title);
+        HString hcontent(content);
+        if (FAILED(factory->CreateWithTitle(hcontent.get(), htitle.get(), dialog.put())))
+            dialog.reset();
+    }
+    return dialog;
+}
+
+bool add_dialog_command(IMessageDialog *dialog, const wchar_t *label, ComPtr<IUICommand> &command) {
+    HString class_name(L"Windows.UI.Popups.UICommand");
+    HString text(label);
+    ComPtr<IUICommandFactory> factory;
+    ComPtr<IUICommandVector> commands;
+    return SUCCEEDED(RoGetActivationFactory(class_name.get(), kIidUICommandFactory, factory.put_void())) && factory &&
+           SUCCEEDED(factory->Create(text.get(), command.put())) && command &&
+           SUCCEEDED(dialog->get_Commands(commands.put())) && commands &&
+           SUCCEEDED(commands->Append(command.get()));
+}
+
+class CopyProgress {
+  public:
+    bool show() {
+        dialog_ = create_message_dialog(L"Gex", L"Copying game files, this may take a while...");
+        ComPtr<IUICommand> cancel;
+        if (!dialog_ || !add_dialog_command(dialog_.get(), L"Cancel", cancel) ||
+            FAILED(dialog_->put_CancelCommandIndex(0)) ||
+            FAILED(dialog_->ShowAsync(operation_.put())) || !operation_ ||
+            FAILED(operation_->QueryInterface(IID_PPV_ARGS(info_.put())))) {
+            OutputDebugStringW(L"Gex: could not open the system setup dialog.\n");
+            return false;
+        }
+        return true;
+    }
+
+    ~CopyProgress() {
+        close();
+    }
+
+    bool close() {
+        bool closed = true;
+        if (info_) {
+            if (running())
+                info_->Cancel();
+            const auto deadline = GetTickCount64() + 1000;
+            while (running() && GetTickCount64() < deadline) {
+                pump();
+                Sleep(10);
+            }
+            closed = !running();
+            info_.reset();
+        }
+        operation_.reset();
+        dialog_.reset();
+        if (!closed)
+            OutputDebugStringW(L"Gex: the system setup dialog did not close.\n");
+        return closed;
+    }
+
+    bool poll() {
+        pump();
+        return !interrupted();
+    }
+
+    bool interrupted() const {
+        return gex::uwp::window_closed() || !running();
+    }
+
+    template <typename Op, typename Result>
+    bool wait(Op *op, Result *result) {
+        ComPtr<IAsyncInfo> info;
+        if (FAILED(op->QueryInterface(IID_PPV_ARGS(info.put()))))
+            return false;
+        AsyncStatus status{};
+        while (SUCCEEDED(info->get_Status(&status))) {
+            if (!poll()) {
+                info->Cancel();
+                return false;
+            }
+            if (status != AsyncStatus::Started)
+                return status == AsyncStatus::Completed && SUCCEEDED(op->GetResults(result));
+            Sleep(10);
+        }
+        return false;
+    }
+
+  private:
+    static void pump() {
+        if (auto *dispatcher = gex::uwp::core_dispatcher())
+            dispatcher->ProcessEvents(ABI::Windows::UI::Core::CoreProcessEventsOption_ProcessAllIfPresent);
+    }
+
+    bool running() const {
+        AsyncStatus status{};
+        return info_ && SUCCEEDED(info_->get_Status(&status)) && status == AsyncStatus::Started;
+    }
+
+    ComPtr<IMessageDialog> dialog_;
+    ComPtr<IAsyncOperation_IUICommand> operation_;
+    ComPtr<IAsyncInfo> info_;
+};
+
+bool scan_folder(ABI::Windows::Storage::IStorageFolder *src, AssetFolder &folder, bool &has_files,
+                 CopyProgress &progress) {
     using FileVec = ABI::Windows::Foundation::Collections::IVectorView<ABI::Windows::Storage::StorageFile *>;
     using FolderVec = ABI::Windows::Foundation::Collections::IVectorView<ABI::Windows::Storage::StorageFolder *>;
-    auto *disp = gex::uwp::core_dispatcher();
-
-    // Copy all files in this directory.
-    {
-        ComPtr<ABI::Windows::Foundation::IAsyncOperation<FileVec *>> op;
-        if (FAILED(src->GetFilesAsyncOverloadDefaultOptionsStartAndCount(op.put())) || !op)
+    if (!progress.poll())
+        return false;
+    ComPtr<ABI::Windows::Foundation::IAsyncOperation<FileVec *>> files_op;
+    ComPtr<FileVec> files;
+    UINT32 count = 0;
+    if (FAILED(src->GetFilesAsyncOverloadDefaultOptionsStartAndCount(files_op.put())) || !files_op ||
+        !progress.wait(files_op.get(), files.put()) || !files || FAILED(files->get_Size(&count)))
+        return false;
+    folder.files.resize(count);
+    for (UINT32 i = 0; i < count; ++i) {
+        if (FAILED(files->GetAt(i, folder.files[i].put())) || !folder.files[i])
             return false;
-        ComPtr<FileVec> files;
-        if (!gex::uwp::await_async(op.get(), disp, files.put()) || !files)
-            return false;
-
-        UINT32 count = 0;
-        if (FAILED(files->get_Size(&count)))
-            return false;
-        for (UINT32 i = 0; i < count; ++i) {
-            ComPtr<ABI::Windows::Storage::IStorageFile> f;
-            if (FAILED(files->GetAt(i, f.put())) || !f)
-                continue;
-            const std::wstring name = storage_item_name(f.get());
-            if (name.empty())
-                continue;
-            HString hname(name);
-            ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFile *>> copy_op;
-            if (FAILED(f->CopyOverload(dst, hname.get(),
-                                       ABI::Windows::Storage::NameCollisionOption_ReplaceExisting, copy_op.put())) ||
-                !copy_op) {
-                return false;
-            }
-            ComPtr<ABI::Windows::Storage::IStorageFile> copied;
-            if (!gex::uwp::await_async(copy_op.get(), disp, copied.put()))
-                return false;
-        }
     }
+    has_files = has_files || count != 0;
 
-    // Recurse into subdirectories.
-    {
-        ComPtr<ABI::Windows::Foundation::IAsyncOperation<FolderVec *>> op;
-        if (FAILED(src->GetFoldersAsyncOverloadDefaultOptionsStartAndCount(op.put())) || !op)
+    ComPtr<ABI::Windows::Foundation::IAsyncOperation<FolderVec *>> folders_op;
+    ComPtr<FolderVec> folders;
+    if (FAILED(src->GetFoldersAsyncOverloadDefaultOptionsStartAndCount(folders_op.put())) || !folders_op ||
+        !progress.wait(folders_op.get(), folders.put()) || !folders || FAILED(folders->get_Size(&count)))
+        return false;
+    folder.children.resize(count);
+    for (UINT32 i = 0; i < count; ++i) {
+        ComPtr<ABI::Windows::Storage::IStorageFolder> sub;
+        if (FAILED(folders->GetAt(i, sub.put())) || !sub)
             return false;
-        ComPtr<FolderVec> folders;
-        if (!gex::uwp::await_async(op.get(), disp, folders.put()) || !folders)
+        auto &child = folder.children[i];
+        child.name = storage_item_name(sub.get());
+        if (child.name.empty() || !scan_folder(sub.get(), child, has_files, progress))
             return false;
-
-        UINT32 count = 0;
-        if (FAILED(folders->get_Size(&count)))
-            return false;
-        for (UINT32 i = 0; i < count; ++i) {
-            ComPtr<ABI::Windows::Storage::IStorageFolder> sub;
-            if (FAILED(folders->GetAt(i, sub.put())) || !sub)
-                continue;
-            const std::wstring name = storage_item_name(sub.get());
-            if (name.empty())
-                continue;
-            HString hname(name);
-            ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFolder *>> mk_op;
-            if (FAILED(dst->CreateFolderAsync(
-                    hname.get(), ABI::Windows::Storage::CreationCollisionOption_OpenIfExists, mk_op.put())) ||
-                !mk_op) {
-                return false;
-            }
-            ComPtr<ABI::Windows::Storage::IStorageFolder> dst_sub;
-            if (!gex::uwp::await_async(mk_op.get(), disp, dst_sub.put()) || !dst_sub)
-                return false;
-            if (!copy_folder_recursive(sub.get(), dst_sub.get()))
-                return false;
-        }
     }
+    return true;
+}
 
+bool copy_folder_recursive(const AssetFolder &source, ABI::Windows::Storage::IStorageFolder *dst,
+                           CopyProgress &progress) {
+    using namespace ABI::Windows::Storage;
+    for (const auto &file : source.files) {
+        const auto name = storage_item_name(file.get());
+        if (name.empty() || gex::uwp::window_closed())
+            return false;
+        HString hname(name);
+        ComPtr<ABI::Windows::Foundation::IAsyncOperation<StorageFile *>> op;
+        ComPtr<IStorageFile> result;
+        if (FAILED(file->CopyOverload(dst, hname.get(), NameCollisionOption_ReplaceExisting, op.put())) || !op ||
+            !progress.wait(op.get(), result.put()))
+            return false;
+    }
+    for (const auto &child : source.children) {
+        HString name(child.name);
+        ComPtr<ABI::Windows::Foundation::IAsyncOperation<StorageFolder *>> op;
+        ComPtr<IStorageFolder> sub;
+        if (gex::uwp::window_closed() ||
+            FAILED(dst->CreateFolderAsync(name.get(), CreationCollisionOption_OpenIfExists, op.put())) || !op ||
+            !progress.wait(op.get(), sub.put()) || !sub ||
+            !copy_folder_recursive(child, sub.get(), progress))
+            return false;
+    }
     return true;
 }
 
@@ -287,8 +390,8 @@ ComPtr<ABI::Windows::Storage::IStorageFolder> pick_single_folder() {
     if (FAILED(insp->QueryInterface(kIidFolderPicker, picker.put_void())) || !picker)
         return {};
 
-    // PickerLocationId::ComputerFolder = 4
-    picker->put_SuggestedStartLocation(4);
+    // PickerLocationId::ComputerFolder = 1
+    picker->put_SuggestedStartLocation(1);
 
     ComPtr<IHStringVector> filter;
     if (SUCCEEDED(picker->get_FileTypeFilter(filter.put())) && filter) {
@@ -311,35 +414,18 @@ ComPtr<ABI::Windows::Storage::IStorageFolder> pick_single_folder() {
 namespace gex::uwp {
 
 bool show_message_dialog(const std::wstring &title, const std::wstring &content, bool ok_cancel) {
-    HString dlg_class(L"Windows.UI.Popups.MessageDialog");
-    ComPtr<IMessageDialogFactory> factory;
-    if (FAILED(RoGetActivationFactory(dlg_class.get(), kIidMessageDialogFactory, factory.put_void())) || !factory)
-        return false;
-
-    HString hcontent(content);
-    HString htitle(title);
-    ComPtr<IMessageDialog> dlg;
-    if (FAILED(factory->CreateWithTitle(hcontent.get(), htitle.get(), dlg.put())) || !dlg)
+    auto dlg = create_message_dialog(title, content);
+    if (!dlg)
         return false;
 
     ComPtr<IUICommand> ok_cmd;
     ComPtr<IUICommand> cancel_cmd;
     if (ok_cancel) {
-        HString cmd_class(L"Windows.UI.Popups.UICommand");
-        ComPtr<IUICommandFactory> cmd_factory;
-        if (SUCCEEDED(RoGetActivationFactory(cmd_class.get(), kIidUICommandFactory, cmd_factory.put_void())) &&
-            cmd_factory) {
-            HString hok(L"OK");
-            HString hcancel(L"Cancel");
-            cmd_factory->Create(hok.get(), ok_cmd.put());
-            cmd_factory->Create(hcancel.get(), cancel_cmd.put());
-            ComPtr<IUICommandVector> cmds;
-            if (SUCCEEDED(dlg->get_Commands(cmds.put())) && cmds && ok_cmd && cancel_cmd) {
-                cmds->Append(ok_cmd.get());
-                cmds->Append(cancel_cmd.get());
-                dlg->put_DefaultCommandIndex(0);
-                dlg->put_CancelCommandIndex(1);
-            }
+        if (!add_dialog_command(dlg.get(), L"OK", ok_cmd) ||
+            !add_dialog_command(dlg.get(), L"Cancel", cancel_cmd) || FAILED(dlg->put_DefaultCommandIndex(0)) ||
+            FAILED(dlg->put_CancelCommandIndex(1))) {
+            OutputDebugStringW(L"Gex: could not configure the setup dialog commands.\n");
+            return false;
         }
     }
 
@@ -355,7 +441,11 @@ bool show_message_dialog(const std::wstring &title, const std::wstring &content,
         return true;
     if (!chosen || !ok_cmd)
         return false;
-    return chosen.get() == ok_cmd.get();
+    ComPtr<IUnknown> chosen_identity;
+    ComPtr<IUnknown> ok_identity;
+    return SUCCEEDED(chosen->QueryInterface(IID_PPV_ARGS(chosen_identity.put()))) &&
+           SUCCEEDED(ok_cmd->QueryInterface(IID_PPV_ARGS(ok_identity.put()))) &&
+           chosen_identity.get() == ok_identity.get();
 }
 
 std::filesystem::path run_asset_setup() {
@@ -383,22 +473,35 @@ std::filesystem::path run_asset_setup() {
         if (!src)
             continue; // Invalid folder: reopen the picker, matching other platforms.
 
-        HString gex_name(L"Gex");
-        ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFolder *>> mk_op;
-        if (FAILED(root_folder->CreateFolderAsync(
-                gex_name.get(), ABI::Windows::Storage::CreationCollisionOption_OpenIfExists, mk_op.put())) ||
-            !mk_op) {
+        CopyProgress progress;
+        if (!progress.show())
+            return {};
+        AssetFolder source;
+        bool has_files = false;
+        if (!scan_folder(src.get(), source, has_files, progress) || !has_files) {
+            const bool interrupted = progress.interrupted();
+            progress.close();
+            if (!interrupted)
+                show_message_dialog(L"Gex", L"Failed to copy GEX assets.", false);
             return {};
         }
+
+        HString gex_name(L"Gex");
+        ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFolder *>> mk_op;
         ComPtr<ABI::Windows::Storage::IStorageFolder> dst_folder;
-        if (!await_async(mk_op.get(), core_dispatcher(), dst_folder.put()) || !dst_folder)
+        if (FAILED(root_folder->CreateFolderAsync(
+                gex_name.get(), ABI::Windows::Storage::CreationCollisionOption_OpenIfExists, mk_op.put())) ||
+            !mk_op || !progress.wait(mk_op.get(), dst_folder.put()) || !dst_folder ||
+            !copy_folder_recursive(source, dst_folder.get(), progress) ||
+            !gex::has_required_assets(dest)) {
+            const bool interrupted = progress.interrupted();
+            progress.close();
+            if (!interrupted)
+                show_message_dialog(L"Gex", L"Failed to copy GEX assets.", false);
             return {};
+        }
 
-        if (!copy_folder_recursive(src.get(), dst_folder.get()))
-            return {};
-
-        if (gex::has_required_assets(dest))
-            return dest;
+        return dest;
     }
 
     return {};

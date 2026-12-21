@@ -1,5 +1,6 @@
 #include "dc_platform.h"
 #include "gex/game/save.h"
+#include "gex/game/settings.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -110,12 +111,13 @@ void update_vmu_lcd() {
 namespace {
 
 constexpr std::size_t kProgressPayloadSize = 1852u;
-constexpr std::size_t kMaxSettingsPayloadSize = 128u;
+constexpr std::size_t kMaxSettingsPayloadSize = GEX_SETTINGS_FILE_SIZE;
 constexpr std::size_t kMaxCombinedPayloadSize = kProgressPayloadSize + kMaxSettingsPayloadSize;
 
 maple_device_t *g_cached_dev = nullptr;
 uint8_t g_cached_progress[kProgressPayloadSize]{};
 bool g_progress_cached = false;
+bool g_cached_save_exists = false;
 uint8_t g_cached_settings[kMaxSettingsPayloadSize]{};
 std::size_t g_cached_settings_len = 0;
 bool g_settings_cached = false;
@@ -132,6 +134,7 @@ void cache_progress(maple_device_t *dev, const uint8_t *data, std::size_t len) {
     if (copy_len < kProgressPayloadSize)
         std::memset(g_cached_progress + copy_len, 0, kProgressPayloadSize - copy_len);
     g_progress_cached = true;
+    g_cached_save_exists = copy_len > 0;
 }
 
 void cache_settings(maple_device_t *dev, const uint8_t *data, std::size_t len) {
@@ -198,6 +201,10 @@ bool write_vmu_save_payload(maple_device_t *dev, const uint8_t *data, std::size_
 }
 
 } // namespace
+
+bool gex::dc::has_loaded_vmu_save() {
+    return g_progress_cached && g_cached_save_exists && g_cached_dev == find_vmu_device();
+}
 
 extern "C" int gex_platform_save_available(void) {
     return maple_enum_type(0, MAPLE_FUNC_MEMCARD) != nullptr ? 1 : 0;
@@ -333,6 +340,7 @@ extern "C" int gex_platform_settings_write(const void *buffer, std::size_t bytes
     if (!write_vmu_save_payload(dev, combined, kProgressPayloadSize + bytes))
         return 0;
 
+    g_cached_save_exists = true;
     cache_settings(dev, static_cast<const uint8_t *>(buffer), bytes);
     return 1;
 }

@@ -5,6 +5,7 @@
 #include "gex/game/gob.h"
 #include "gex/game/object.h"
 #include "gex/engine/render_api.h"
+#include "gex/engine/render_commands.h"
 #include "gex/game/globals.h"
 #include "gex/engine/image_cache.h"
 #include "gex/engine/direct_draw.h"
@@ -949,6 +950,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                             linkedTextureCursor = linkedTextureCursor->prev;
                         }
 
+                        gex::store_native_u16(command + gex::kTexturedQuadOpacityOffset, 0);
                         *(QuadCommand *)(tileCommand + 10) = *(QuadCommand *)tileCommand;
                         command += 40;
                         if (cameraOffsetX != 0) {

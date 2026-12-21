@@ -78,6 +78,11 @@ void poll_keyboard(gex::Keyboard &keyboard) {
             keyboard.character(ch);
     });
     keyboard.key(0x1b, state->key_states[KBD_KEY_ESCAPE].is_down);
+    keyboard.key(0x0d, state->key_states[KBD_KEY_ENTER].is_down || state->key_states[KBD_KEY_PAD_ENTER].is_down);
+    keyboard.key(0x20, state->key_states[KBD_KEY_SPACE].is_down);
+    keyboard.key(0x08, state->key_states[KBD_KEY_BACKSPACE].is_down);
+    keyboard.key(0x09, state->key_states[KBD_KEY_TAB].is_down);
+    keyboard.key(0x2e, state->key_states[KBD_KEY_DEL].is_down);
     for (unsigned key = KBD_KEY_RIGHT; key <= KBD_KEY_UP; ++key)
         keyboard.key(arrow_key(static_cast<kbd_key_t>(key)), state->key_states[key].is_down);
     for (unsigned key = KBD_KEY_A; key <= KBD_KEY_Z; ++key) {
@@ -90,6 +95,11 @@ void poll_keyboard(gex::Keyboard &keyboard) {
 } // namespace
 
 namespace gex::dc {
+
+unsigned startup_controller_buttons() {
+    const auto *state = read_controller_state(0);
+    return state ? state->buttons : 0;
+}
 
 unsigned poll_keyboard_movie_keys() {
     auto *device = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
@@ -131,10 +141,8 @@ InputFrame DreamcastInputBackend::poll(bool sample_primary) {
                 pad->buttons |= binding.mapped;
         pad->x = state->joyx * 256;
         pad->y = state->joyy * 256;
-        if (state->rtrig > 64)
-            pad->buttons |= PadNorth;
-        if (state->ltrig > 64)
-            pad->buttons |= PadEast;
+        pad->lt = static_cast<int>(state->ltrig) * 128;
+        pad->rt = static_cast<int>(state->rtrig) * 128;
     }
     gamepad_.merge(pad, sample_primary, frame);
     return frame;

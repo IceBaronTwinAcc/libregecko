@@ -11,12 +11,14 @@
 
 namespace gex::dc {
 
-void init_vblank();
+void init_vblank(bool pal);
 void shutdown_vblank();
 void wait_vblank();
 std::uint32_t vblank_count();
 void update_vmu_lcd();
+bool has_loaded_vmu_save();
 unsigned poll_keyboard_movie_keys();
+unsigned startup_controller_buttons();
 
 class DreamcastInputBackend final : public InputBackend {
   public:

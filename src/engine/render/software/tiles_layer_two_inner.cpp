@@ -9,8 +9,17 @@
 
 extern "C" {
 
+extern unsigned int gTileQuadAlpha;
 unsigned short *inner_graphics_tiles_most_inner(unsigned char, unsigned char, unsigned char, int, int);
 void draw_tile_layer_two_tiles(int, int, int, int, int, int, unsigned int, int);
+}
+
+static inline unsigned short blend_rgb555_alpha(unsigned short src, unsigned short dst, unsigned int alpha) {
+    const unsigned int inv = 255u - alpha;
+    const unsigned int r = ((src & 31u) * alpha + (dst & 31u) * inv + 127u) / 255u;
+    const unsigned int g = (((src >> 5) & 31u) * alpha + ((dst >> 5) & 31u) * inv + 127u) / 255u;
+    const unsigned int b = (((src >> 10) & 31u) * alpha + ((dst >> 10) & 31u) * inv + 127u) / 255u;
+    return static_cast<unsigned short>(r | (g << 5) | (b << 10));
 }
 
 static int CARRY4(unsigned int left, unsigned int right) {
@@ -550,6 +559,37 @@ extern "C" void draw_tile_layer_two_inner(const void *command, int blendEnabled)
     sourcePixel = gTileSourcePalette + gGraphicsTilesTableSlot7;
     destinationPixel = reinterpret_cast<unsigned char *>(gTilePixelBufferPointer);
     gGraphicsTilesTableSlot4 = tilePalette;
+    if (gTileQuadAlpha < 255) {
+        const unsigned int alpha = gTileQuadAlpha;
+        do {
+            do {
+                destinationCoordinate = gGraphicsTilesPointerSlot4;
+                boolean_2 = CARRY4(gGraphicsTilesStateValueSlot3, gGraphicsTilesStateValue);
+                gGraphicsTilesStateValueSlot3 = gGraphicsTilesStateValueSlot3 + gGraphicsTilesStateValue;
+                destinationBottom = (unsigned int)boolean_2 + gGraphicsTilesPointerSlot2;
+                vertexIndex = tilePalette[*sourcePixel];
+                if (vertexIndex != 0) {
+                    gex::store_native_u16(
+                        destinationPixel,
+                        blend_rgb555_alpha(static_cast<unsigned short>(vertexIndex),
+                                           gex::load_native_u16(destinationPixel), alpha));
+                }
+                destinationPixel = destinationPixel + destinationCoordinate;
+                destinationX = destinationX + -1;
+                sourcePixel = sourcePixel + destinationBottom;
+            } while (destinationX != 0);
+            boolean_2 = CARRY4(gGraphicsTilesPointerSlot5, gGraphicsTilesStateValueSlot2);
+            gGraphicsTilesPointerSlot5 = gGraphicsTilesPointerSlot5 + gGraphicsTilesStateValueSlot2;
+            gGraphicsTilesStateValueSlot3 = gGraphicsTilesPointerSlot3;
+            gGraphicsTilesTableSlot7 =
+                gGraphicsTilesTableSlot7 + gQuadCarry8And16[!boolean_2] + gGraphicsTilesTableSlot6;
+            gTileDrawHeight = gTileDrawHeight + -1;
+            destinationX = gTileDrawWidth;
+            sourcePixel = gTileSourcePalette + gGraphicsTilesTableSlot7;
+            destinationPixel = destinationPixel + gGraphicsTilesPointer;
+        } while (gTileDrawHeight != 0);
+        return;
+    }
     if (blendEnabled != 0) {
         do {
             do {

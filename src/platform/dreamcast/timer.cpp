@@ -1,13 +1,17 @@
 #include "dc_platform.h"
+#include "pal_frame_pacer.h"
 
+#include "gex/engine/perf_overlay.h"
+#include "gex/platform/dreamcast_video.h"
 #include "gex/platform/timer.h"
 
 #include <arch/irq.h>
+#include <arch/timer.h>
 #include <dc/vblank.h>
 #include <kos/genwait.h>
 #include <kos/thread.h>
 
-#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 
 namespace {
@@ -15,6 +19,9 @@ namespace {
 volatile std::uint32_t g_vblank_ticks = 0;
 int g_vblank_handle = -1;
 int g_vblank_wait_obj = 0;
+bool g_pal = false;
+bool g_pal_frame_pending = false;
+gex::dc::PalFramePacer g_pal_pacer;
 
 void vblank_callback(std::uint32_t /*code*/, void * /*data*/) {
     g_vblank_ticks = g_vblank_ticks + 1;
@@ -25,9 +32,13 @@ void vblank_callback(std::uint32_t /*code*/, void * /*data*/) {
 
 namespace gex::dc {
 
-void init_vblank() {
+void init_vblank(bool pal) {
+    g_pal = pal;
+    g_pal_pacer = {};
+    g_pal_frame_pending = false;
+    g_vblank_handle = vblank_handler_add(vblank_callback, nullptr);
     if (g_vblank_handle < 0)
-        g_vblank_handle = vblank_handler_add(vblank_callback, nullptr);
+        std::fputs("[GEX DC] Could not register the VBlank timer\n", stderr);
 }
 
 void shutdown_vblank() {
@@ -53,10 +64,39 @@ std::uint32_t vblank_count() {
     return g_vblank_ticks;
 }
 
+bool begin_paced_frame() {
+    if (!g_pal)
+        return true;
+    if (g_vblank_handle < 0)
+        return false;
+    g_pal_frame_pending = true;
+    return g_pal_pacer.begin(g_vblank_ticks);
+}
+
+bool finish_paced_frame() {
+    if (!g_pal_frame_pending)
+        return false;
+    g_pal_frame_pending = false;
+    gex::PerfWaitScope wait_scope;
+    const int old = irq_disable();
+    while (g_pal_pacer.waiting(g_vblank_ticks)) {
+        if (genwait_wait(&g_vblank_wait_obj, "gex_pal_frame", 50, nullptr) < 0) {
+            g_pal_pacer = {};
+            irq_restore(old);
+            std::fputs("[GEX DC] PAL frame wait timed out\n", stderr);
+            return false;
+        }
+    }
+    irq_restore(old);
+    return true;
+}
+
 } // namespace gex::dc
 
-// Avoid KOS timer_ms_gettime* in hot paths (JM-15); derive ms from 60 Hz vblank ticks.
 std::uint32_t gex_milliseconds() {
+    if (g_pal || g_vblank_handle < 0)
+        return static_cast<std::uint32_t>(timer_ms_gettime64());
+    // Keep the inexpensive VBlank-derived clock in the existing 60 Hz path.
     const std::uint32_t ticks = g_vblank_ticks;
     return static_cast<std::uint32_t>((static_cast<std::uint64_t>(ticks) * 1000u) / 60u);
 }

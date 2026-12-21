@@ -54,7 +54,8 @@ extern "C" void OBI_IntroduceObjects(ObjectIntroTracker *tracker, int camera_x, 
                 break;
             --index;
         }
-        if (index < last)
+        // If the window is left of every entry, the next rightward scan must start at zero.
+        if (index < last && gex::intro_x(gex::intro_entry(*tracker, index)) <= right)
             ++index;
         tracker->xLast = index;
     } else if (delta_x > 0) {

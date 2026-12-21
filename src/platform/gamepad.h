@@ -17,15 +17,24 @@ enum PadButton : unsigned {
     PadNorth = 1u << 7,
     PadStart = 1u << 8,
     PadBack = 1u << 9,
+    PadLB = 1u << 10,
+    PadRB = 1u << 11,
+    PadLT = 1u << 12,
+    PadRT = 1u << 13,
+    PadL3 = 1u << 14,
+    PadR3 = 1u << 15,
 };
 
 struct GamepadState {
     unsigned buttons{};
-    int x{}; // Signed 16-bit range, positive right.
-    int y{}; // Signed 16-bit range, positive down.
+    int x{};  // Signed 16-bit range, positive right.
+    int y{};  // Signed 16-bit range, positive down.
+    int lt{}; // 0..32767 analog left trigger.
+    int rt{}; // 0..32767 analog right trigger.
 
     bool skip_pressed() const {
-        return (buttons & (PadSouth | PadWest | PadEast | PadNorth | PadStart | PadBack)) != 0;
+        return (buttons & (PadSouth | PadWest | PadEast | PadNorth | PadStart | PadBack | PadLB | PadRB | PadLT |
+                           PadRT)) != 0;
     }
 };
 

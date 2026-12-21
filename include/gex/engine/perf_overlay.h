@@ -12,7 +12,7 @@ namespace gex {
 constexpr int kPerfOverlayGlyphWidth = 5;
 constexpr int kPerfOverlayGlyphHeight = 7;
 constexpr int kPerfOverlayCharStep = 7;
-constexpr char kPerfOverlayGlyphChars[] = "0123456789.FPSmsLXY-%";
+constexpr char kPerfOverlayGlyphChars[] = "0123456789.FPSmsLXY-%C";
 constexpr std::size_t kPerfOverlayGlyphCount = sizeof(kPerfOverlayGlyphChars) - 1;
 
 extern const std::uint8_t kPerfOverlayGlyphs[kPerfOverlayGlyphCount][kPerfOverlayGlyphHeight];
@@ -20,7 +20,7 @@ extern const std::uint8_t kPerfOverlayGlyphs[kPerfOverlayGlyphCount][kPerfOverla
 struct PerfOverlaySnapshot {
     bool enabled{false};
     char line1[40]{};
-    char line2[32]{};
+    char line2[40]{};
     std::uint32_t line1_argb{0xFFFFFFFFu};
     std::uint32_t fps_x10{0};
     std::uint32_t frame_time_x10{0};

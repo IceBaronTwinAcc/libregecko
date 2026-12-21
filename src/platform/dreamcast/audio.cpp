@@ -55,6 +55,8 @@ constexpr unsigned max_direct_samples = 65504;
 constexpr unsigned stream_half = 16384;
 constexpr unsigned stream_length = 2 * stream_half;
 constexpr unsigned command_grace_ms = 25;
+constexpr int music_voice_gain = 65;
+constexpr int one_shot_voice_gain = 56;
 
 std::mutex audio_mutex;
 std::condition_variable stream_changed;
@@ -103,7 +105,8 @@ void send_voice_command(const AudioBuffer &buffer, unsigned command) {
     channel->loop = buffer.loop || buffer.streamed;
     channel->loopend = buffer.length;
     channel->freq = buffer.rate;
-    const int base_volume = buffer.loop ? 150 : 130;
+    // AICA sums hardware voices before clipping. Leave room for music and overlapping full-scale effects.
+    const int base_volume = buffer.loop ? music_voice_gain : one_shot_voice_gain;
     if (buffer.level > -10000 && master_volume)
         channel->vol = std::lround(base_volume * (master_volume / 100.0) * std::pow(10.0, buffer.level / 2000.0));
     channel->pan = std::clamp(128 + buffer.pan * 8 / 300, 0, 255);

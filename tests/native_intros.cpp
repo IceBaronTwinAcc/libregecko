@@ -70,6 +70,24 @@ void traversal(unsigned parity) {
     }
     std::free(tracker);
 }
+
+void approach_after_retreat() {
+    unsigned char entries[32]{};
+    record(entries, 700u << 16 | 80, 0);
+    record(entries + 16, 780u << 16 | 90, 1u << 16 | 1);
+    auto *tracker = OBI_NewObjectIntroTracker(entries, 2, introduced, 320 << 16, 240 << 16, 0, 0, 0, 640 << 16);
+    reset();
+    OBI_IntroduceObjects(tracker, 100 << 16, 300 << 16, 1);
+    OBI_IntroduceObjects(tracker, 90 << 16, 300 << 16, 0);
+    OBI_IntroduceObjects(tracker, 90 << 16, 0, 0);
+    assert(calls == 0);
+
+    OBI_IntroduceObjects(tracker, 380 << 16, 0, 0);
+    assert(mask == 1 && calls == 1);
+    OBI_IntroduceObjects(tracker, 460 << 16, 0, 0);
+    assert(mask == 3 && calls == 2);
+    std::free(tracker);
+}
 } // namespace
 
 extern "C" {
@@ -86,6 +104,7 @@ void assert_fail(const char *, ...) {
 int main() {
     traversal(0);
     traversal(1);
+    approach_after_retreat();
     auto *empty = OBI_NewObjectIntroTracker(nullptr, 0, nullptr, 0, 0, 0, 0, 0, 0);
     OBI_IntroduceAllImmediate(empty);
     OBI_IntroduceObjects(empty, INT32_MAX, INT32_MIN, 1);

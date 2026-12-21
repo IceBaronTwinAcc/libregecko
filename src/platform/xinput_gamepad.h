@@ -54,8 +54,10 @@ class XInputGamepad {
                         {XINPUT_GAMEPAD_X, PadWest},
                         {XINPUT_GAMEPAD_B, PadEast},
                         {XINPUT_GAMEPAD_Y, PadNorth},
-                        {XINPUT_GAMEPAD_RIGHT_SHOULDER, PadNorth},
-                        {XINPUT_GAMEPAD_LEFT_SHOULDER, PadEast},
+                        {XINPUT_GAMEPAD_LEFT_SHOULDER, PadLB},
+                        {XINPUT_GAMEPAD_RIGHT_SHOULDER, PadRB},
+                        {XINPUT_GAMEPAD_LEFT_THUMB, PadL3},
+                        {XINPUT_GAMEPAD_RIGHT_THUMB, PadR3},
                         {XINPUT_GAMEPAD_START, PadStart},
                         {XINPUT_GAMEPAD_BACK, PadBack}};
         GamepadState result{};
@@ -64,10 +66,8 @@ class XInputGamepad {
                 result.buttons |= binding.mapped;
         result.x = pad.sThumbLX;
         result.y = std::clamp(-static_cast<int>(pad.sThumbLY), -32768, 32767);
-        if (pad.bRightTrigger > 64)
-            result.buttons |= PadNorth;
-        if (pad.bLeftTrigger > 64)
-            result.buttons |= PadEast;
+        result.lt = static_cast<int>(pad.bLeftTrigger) * 128;
+        result.rt = static_cast<int>(pad.bRightTrigger) * 128;
         return result;
     }
 

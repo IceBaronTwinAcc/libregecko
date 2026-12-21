@@ -1090,10 +1090,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
             pvr_list_begin(PVR_LIST_TR_POLY);
             if (has_pt_overbright)
                 submit_overbright_pt_list(pt, sx, sy, y_off, full_step);
-            if (has_pt_bilinear_tr_)
-                submit_bilinear_pt_list(pt, sx, sy, y_off, full_step);
-            if (!tr.empty())
-                submit_translucent_list(tr, sx, sy, y_off, full_step);
+            if (!tr.empty() || has_pt_bilinear_tr_)
+                submit_translucent_list(tr, pt, sx, sy, y_off, full_step);
             if (draw_pause_overlay)
                 submit_pause_overlay();
             if (crossfade)
@@ -2399,50 +2397,46 @@ class DreamcastPvrRenderer final : public RendererBackend {
         pvr_dr_finish();
     }
 
-    void submit_bilinear_pt_list(const std::vector<DrawCmd> &cmds, float sx, float sy, float y_off, bool full_step) {
+    void submit_translucent_list(const std::vector<DrawCmd> &cmds, const std::vector<DrawCmd> &pt,
+                                 float sx, float sy, float y_off, bool full_step) {
         pvr_dr_state_t dr;
         pvr_dr_init(&dr);
+        std::uint32_t last_cmd = 0xFFFFFFFFu;
         std::uint32_t last_m2 = 0xFFFFFFFFu;
         std::uint32_t last_m3 = 0xFFFFFFFFu;
-        for (std::size_t i = 0; i < cmds.size(); ++i) {
-            const AtlasRemap *remap = (i < pt_remap_.size() && pt_remap_[i].bilinear_tr) ? &pt_remap_[i] : nullptr;
-            if (!remap)
-                continue;
-            const auto &cmd = cmds[i];
-            const pvr_poly_hdr_t &atlas_hdr = atlas_tr_.hdr_bilinear[remap->buf];
-            if (atlas_hdr.mode2 != last_m2 || atlas_hdr.mode3 != last_m3) {
-                auto *hdr = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
-                *hdr = atlas_hdr;
-                pvr_dr_commit(hdr);
-                last_m2 = atlas_hdr.mode2;
-                last_m3 = atlas_hdr.mode3;
-            }
-            const float z = 1.0f + static_cast<float>(cmd.order_index) * 0.001f;
-            emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, remap);
-            if (cmd.oargb) {
-                const pvr_poly_hdr_t &ob_hdr = atlas_tr_.overbright_hdr_bilinear[remap->buf];
-                if (ob_hdr.mode2 != last_m2 || ob_hdr.mode3 != last_m3) {
-                    auto *hdr = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
-                    *hdr = ob_hdr;
-                    pvr_dr_commit(hdr);
-                    last_m2 = ob_hdr.mode2;
-                    last_m3 = ob_hdr.mode3;
+
+        const auto set_header = [&](const pvr_poly_hdr_t &header) {
+            if (header.cmd == last_cmd && header.mode2 == last_m2 && header.mode3 == last_m3)
+                return;
+            auto *hdr = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
+            *hdr = header;
+            pvr_dr_commit(hdr);
+            last_cmd = header.cmd;
+            last_m2 = header.mode2;
+            last_m3 = header.mode3;
+        };
+
+        std::size_t pt_index = has_pt_bilinear_tr_ ? 0 : pt.size();
+        const auto submit_bilinear_before = [&](std::uint32_t order) {
+            // With autosort disabled, filtered glyphs and translucent panels must share painter order.
+            while (pt_index < pt.size() && pt[pt_index].order_index < order) {
+                const auto &cmd = pt[pt_index];
+                const auto &remap = pt_remap_[pt_index++];
+                if (!remap.bilinear_tr)
+                    continue;
+                const float z = 1.0f + static_cast<float>(cmd.order_index) * 0.001f;
+                set_header(atlas_tr_.hdr_bilinear[remap.buf]);
+                emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, &remap);
+                if (cmd.oargb) {
+                    set_header(atlas_tr_.overbright_hdr_bilinear[remap.buf]);
+                    emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, &remap, 0xFF000000u | cmd.oargb);
                 }
-                emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, remap, 0xFF000000u | cmd.oargb);
             }
-        }
-        pvr_dr_finish();
-    }
-
-    void submit_translucent_list(const std::vector<DrawCmd> &cmds, float sx, float sy, float y_off, bool full_step) {
-        pvr_dr_state_t dr;
-        pvr_dr_init(&dr);
-        int last_state = -1; // 0 = untex, 1 = tex, 2 = atlas
-        std::uint32_t last_m2 = 0xFFFFFFFFu;
-        std::uint32_t last_m3 = 0xFFFFFFFFu;
+        };
 
         for (std::size_t i = 0; i < cmds.size(); ++i) {
             const auto &cmd = cmds[i];
+            submit_bilinear_before(cmd.order_index);
             const bool tex = (cmd.flags & kFlagTextured) != 0;
             const AtlasRemap *entry = (tex && i < tr_remap_.size()) ? &tr_remap_[i] : nullptr;
             const AtlasRemap *remap = (entry && entry->active) ? entry : nullptr;
@@ -2461,28 +2455,18 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 cur.mode3 = m3;
             }
 
-            const int state = remap ? 2 : (tex ? 1 : 0);
-            if (state != last_state || cur.mode2 != last_m2 || (tex && m3 != last_m3)) {
-                auto *hdr = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
-                *hdr = cur;
-                pvr_dr_commit(hdr);
-                last_state = state;
-                last_m2 = cur.mode2;
-                last_m3 = m3;
-            }
+            set_header(cur);
             const float z = 1.0f + static_cast<float>(cmd.order_index) * 0.001f;
             emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, remap);
 
             if (tex && cmd.oargb) {
                 cur.m2.blend_src = PVR_BLEND_SRCALPHA;
                 cur.m2.blend_dst = PVR_BLEND_ONE;
-                auto *hdr = reinterpret_cast<pvr_poly_hdr_t *>(pvr_dr_target(dr));
-                *hdr = cur;
-                pvr_dr_commit(hdr);
-                last_m2 = cur.mode2;
+                set_header(cur);
                 emit_quad_dr(dr, cmd, sx, sy, y_off, z, full_step, remap, (cmd.argb & 0xFF000000u) | cmd.oargb);
             }
         }
+        submit_bilinear_before(UINT32_MAX);
         pvr_dr_finish();
     }
 

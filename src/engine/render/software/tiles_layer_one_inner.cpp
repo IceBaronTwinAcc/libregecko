@@ -17,9 +17,18 @@ extern "C" int abs(int);
 /* Extern declarations */
 extern "C" {
 extern const int gQuadCarry4[2];
+extern unsigned int gTileQuadAlpha;
 
 extern unsigned short *inner_graphics_tiles_most_inner(unsigned char, unsigned char, unsigned char, int, int);
 extern void draw_tile_layer_one_tiles(int, int, unsigned int, unsigned int, int, int, unsigned int, int);
+}
+
+static inline unsigned short blend_rgb555_alpha(unsigned short src, unsigned short dst, unsigned int alpha) {
+    const unsigned int inv = 255u - alpha;
+    const unsigned int r = ((src & 31u) * alpha + (dst & 31u) * inv + 127u) / 255u;
+    const unsigned int g = (((src >> 5) & 31u) * alpha + ((dst >> 5) & 31u) * inv + 127u) / 255u;
+    const unsigned int b = (((src >> 10) & 31u) * alpha + ((dst >> 10) & 31u) * inv + 127u) / 255u;
+    return static_cast<unsigned short>(r | (g << 5) | (b << 10));
 }
 
 static __inline unsigned int TileStepNext(unsigned int cursor) {
@@ -544,6 +553,39 @@ extern "C" void draw_tile_layer_one_inner(const void *command, int blendMode) {
     vertexIndexOrTextureStep = gGraphicsTilesTableSlot7;
     destinationPixel = reinterpret_cast<unsigned char *>(gTilePixelBufferPointer);
     gGraphicsTilesTableSlot4 = paletteEntries;
+    if (gTileQuadAlpha < 255) {
+        const unsigned int alpha = gTileQuadAlpha;
+        do {
+            do {
+                clipTopAdjustment = gGraphicsTilesPointerSlot4;
+                boolean_1 = gTileSourcePalette[vertexIndexOrTextureStep >> 1];
+                if ((vertexIndexOrTextureStep & 1) != 0) {
+                    boolean_1 = boolean_1 >> 4;
+                }
+                textureRowStep = TileStepNext(vertexIndexOrTextureStep);
+                vertexIndexOrTextureStep = paletteEntries[boolean_1 & 0xf];
+                if (vertexIndexOrTextureStep != 0) {
+                    gex::store_native_u16(
+                        destinationPixel,
+                        blend_rgb555_alpha(static_cast<unsigned short>(vertexIndexOrTextureStep),
+                                           gex::load_native_u16(destinationPixel), alpha));
+                }
+                destinationPixel = destinationPixel + clipTopAdjustment;
+                vertexYOrRowCount = vertexYOrRowCount + -1;
+                vertexIndexOrTextureStep = textureRowStep;
+            } while (vertexYOrRowCount != 0);
+            boolean_2 = ((unsigned int)(gGraphicsTilesPointerSlot5) + (unsigned int)(gGraphicsTilesStateValueSlot2) <
+                         (unsigned int)(gGraphicsTilesPointerSlot5));
+            gGraphicsTilesPointerSlot5 = gGraphicsTilesPointerSlot5 + gGraphicsTilesStateValueSlot2;
+            gGraphicsTilesStateValueSlot3 = gGraphicsTilesPointerSlot3;
+            gGraphicsTilesTableSlot7 = gGraphicsTilesTableSlot7 + gGraphicsTilesTableSlot6 + gQuadCarry4[!boolean_2];
+            gTileDrawHeight = gTileDrawHeight + -1;
+            vertexYOrRowCount = gTileDrawWidth;
+            vertexIndexOrTextureStep = gGraphicsTilesTableSlot7;
+            destinationPixel = destinationPixel + gGraphicsTilesPointer;
+        } while (gTileDrawHeight != 0);
+        return;
+    }
     if (blendMode != 0) {
         do {
             do {

@@ -1,5 +1,7 @@
 #include "gex/game/globals.h"
 #include "gex/engine/render_records.h"
+#include "gex/engine/render_commands.h"
+#include "gex/engine/unaligned.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -429,6 +431,7 @@ extern "C" void GOB_DisplayCelToQuad(GXObject *object, int index, uint x1, uint 
         command[29] = (byte)(v + ((byte *)imageSegmentCursor)[3] - 1);
         command[36] = command[20];
         command[37] = command[29];
+        gex::store_native_u16(command + gex::kTexturedQuadOpacityOffset, 0);
         *(QuadPacket *)(command + 40) = *(const QuadPacket *)command;
         *gGraphicsGraphicsQueueSpriteDrawPacketsTable = tile_packet_link(command + 40);
         gGraphicsGraphicsQueueSpriteDrawPacketsTable = (int *)(command + 40);

@@ -140,6 +140,18 @@ To include converted movies, pass `-d /path/to/converted/AVI`. The original
 `GEX.exe` must be on the disc; old `DATA/*.BIN` extracts do not replace it.
 Keep this disc private because it contains retail assets.
 
+Dreamcast's **Video > Refresh rate** defaults to **60Hz**. On RGB/SCART and
+composite/RF, **50Hz** selects the PAL low-resolution mode. The change is
+saved to the VMU when leaving Options and takes effect when the game
+restarts. On TV cables, hold **Y** on the first controller while the game
+starts to force **50Hz**, or **X** to force **60Hz**. If both are held, **X**
+wins. If a Gex save file already exists on the active VMU, the shortcut
+updates its saved refresh rate. Otherwise it applies only to that boot and
+does not create a save file. VGA stays at 60Hz and already
+outputs a hardware line-doubled 480p signal from the 320x240 framebuffer.
+Interlaced TV modes instead need a different framebuffer and renderer setup;
+there is no TV line-doubling toggle.
+
 ## Required Retail Game Files
 
 Supply your own legal copy of the Windows 95 release of **Gex**. The

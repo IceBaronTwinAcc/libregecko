@@ -1,6 +1,7 @@
 #include "gex/engine/globals.h"
 #include "gex/engine/level_api.h"
 #include "gex/engine/render_api.h"
+#include "gex/engine/render_commands.h"
 #include "gex/engine/render_records.h"
 #include "gex/engine/unaligned.h"
 #include "gex/engine/debug.h"
@@ -683,6 +684,9 @@ extern "C" void draw_tiles_inner(const unsigned char *tileData, const gex::Level
                                 *(unsigned char *)(packetWords + 9) = (char)uv + boolean_1 + -1;
                                 gex::byte_offset_ref<char>((char *)packetWords + 0x25) =
                                     static_cast<char>(row) + (char)spriteHeight + -1;
+                                gex::store_native_u16(reinterpret_cast<unsigned char *>(packetWords) +
+                                                          gex::kTexturedQuadOpacityOffset,
+                                                      0);
                                 packetHeader = packetWords + 10;
                                 packetTail = packetWords;
                                 quadPacketTail = packetHeader;

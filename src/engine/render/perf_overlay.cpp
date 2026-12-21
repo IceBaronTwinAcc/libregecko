@@ -1,5 +1,6 @@
 #include "gex/engine/perf_overlay.h"
 
+#include "gex/game/globals.h"
 #include "gex/game/level_api.h"
 #include "gex/game/object.h"
 #include "gex/game/player_api.h"
@@ -39,6 +40,7 @@ const std::uint8_t kPerfOverlayGlyphs[kPerfOverlayGlyphCount][kPerfOverlayGlyphH
     {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}, // Y
     {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}, // -
     {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}, // %
+    {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}, // C
 };
 
 namespace {
@@ -148,9 +150,10 @@ void format_location(char *out, std::size_t cap) {
     out[0] = '\0';
     if (gLevelLoadedLevelIndex >= 0 && gLevelLoadedLevelIndex == gCurrentLevelIndex && gLevelTileDrawingEnabled &&
         gBlockAnims && gBlockAnims->map && gPlayerObject) {
-        std::snprintf(out, cap, "L%d X%d Y%d", gLevelLoadedLevelIndex,
+        std::snprintf(out, cap, "L%d X%d Y%d CX%d CY%d", gLevelLoadedLevelIndex,
                       static_cast<int>(gPlayerObject->gob_xpos >> 16),
-                      static_cast<int>(gPlayerObject->gob_ypos >> 16));
+                      static_cast<int>(gPlayerObject->gob_ypos >> 16), gLevelM1PlayLevelStateFlag >> 16,
+                      gLevelM1PlayLevelStateFlagSlot3 >> 16);
     }
 }
 

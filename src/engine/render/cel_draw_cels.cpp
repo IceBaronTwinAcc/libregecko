@@ -4,6 +4,9 @@
 #include "gex/platform/fs.h"
 #include "gex/platform/renderer.h"
 #include "gex/platform/timer.h"
+#ifdef __DREAMCAST__
+#include "gex/platform/dreamcast_video.h"
+#endif
 
 namespace {
 bool gex_60hz_enabled() {
@@ -27,6 +30,10 @@ void GFX_Flush(void);
 int CEL_PresentInterpolatedHalfStep(void) {
     gCelDrawUseFullStepNext = 0;
     gCelDrawDirectHalfStepPresented = 0;
+#ifdef __DREAMCAST__
+    if (!gex::dc::begin_paced_frame())
+        return 0;
+#endif
     if (!gex_60hz_enabled())
         return 0;
     const bool direct = gex_renderer_uses_direct_submission();
@@ -38,7 +45,7 @@ int CEL_PresentInterpolatedHalfStep(void) {
 
     if (direct) {
         // Direct VSync-paced backends (e.g. Dreamcast PVR) pace half-step and full-step
-        // submissions directly on hardware VBlank (2 VBlanks = 33.33ms = 30Hz game logic).
+        // submissions directly on hardware VBlank. PAL schedules the available half-steps above.
         // Never software-sleep right up to the VBlank edge or skip half-steps on timer drift,
         // which otherwise phase-locks the loop at 30 FPS after a single frame hitch.
         submit_vram_uploads();

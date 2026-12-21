@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gex/game/input_bindings.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -80,7 +82,11 @@ struct GexSettings {
     int deband;             // 0 = Off, 1 = On (non-DC; edge-stopping deband before upscaling)
     int pause_on_controller_disconnect; // 0 = Off, 1 = On
     int performance_overlay; // 0 = Off, 1 = On
+    GexInputBindings bindings;
+    int dreamcast_refresh_hz; // 60 or 50 (Dreamcast only)
 };
+
+inline constexpr std::size_t GEX_SETTINGS_FILE_SIZE = 360;
 
 extern "C" {
 void gex_settings_init(void);

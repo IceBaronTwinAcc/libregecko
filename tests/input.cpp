@@ -369,12 +369,99 @@ int test_gamepad() {
 }
 #endif
 
+bool test_input_remapping() {
+    GexInputBindings b{};
+    gex_input_bindings_set_defaults(&b);
+    bool ok = true;
+
+    // Default preset detection and switching
+    ok &= gex_input_bindings_detect_pad_preset(&b) == GEX_PAD_PRESET_DEFAULT;
+    gex_input_bindings_set_pad_preset(&b, GEX_PAD_PRESET_CLASSIC_3DO);
+    ok &= gex_input_bindings_detect_pad_preset(&b) == GEX_PAD_PRESET_CLASSIC_3DO;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_CONTROLLER, GEX_BIND_WHIP, GEX_PAD_EAST) == 1;
+    gex_input_bindings_set_pad_preset(&b, GEX_PAD_PRESET_MODERN);
+    ok &= gex_input_bindings_detect_pad_preset(&b) == GEX_PAD_PRESET_MODERN;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_CONTROLLER, GEX_BIND_RUN, GEX_PAD_RB) == 1;
+
+    // Scoped overlap: Gameplay vs Menu do not conflict with each other
+    gex_input_bindings_set_defaults(&b);
+    ok &= gex_input_bindings_find_overlap(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_JUMP, 'Z') == GEX_BIND_WHIP;
+    ok &= gex_input_bindings_find_overlap(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_CONFIRM, 'X') == -1;
+
+    // Swap resolution exchanges bindings
+    ok &= gex_input_bindings_apply(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_JUMP, 0, 'Z', GEX_OVERLAP_SWAP) == 1;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_JUMP, 'Z') == 1;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_WHIP, 'X') == 1;
+
+    // Replace resolution removes conflicting binding
+    ok &= gex_input_bindings_apply(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_LASH, 0, 'X', GEX_OVERLAP_REPLACE) == 1;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_LASH, 'X') == 1;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_WHIP, 'X') == 0;
+
+    // Allow resolution permits overlap
+    ok &= gex_input_bindings_apply(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_RUN, 1, 'Z', GEX_OVERLAP_ALLOW) == 1;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_JUMP, 'Z') == 1;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_RUN, 'Z') == 1;
+
+    // Menu Confirm last-binding deletion guard (Requirement #6)
+    gex_input_bindings_set_defaults(&b);
+    ok &= gex_input_bindings_count(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_CONFIRM) == 2; // Enter, Space
+    ok &= gex_input_bindings_remove(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_CONFIRM, 1) == 1;
+    ok &= gex_input_bindings_count(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_CONFIRM) == 1;
+    ok &= gex_input_bindings_can_remove(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_CONFIRM, 0) == 0;
+    ok &= gex_input_bindings_remove(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_CONFIRM, 0) == 0;
+    ok &= gex_input_bindings_count(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_CONFIRM) == 1;
+
+    // Replacing the last Menu Confirm binding from an empty slot must be blocked
+    ok &= gex_input_bindings_apply(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_BACK, 1, 0x0D, GEX_OVERLAP_REPLACE) ==
+          0;
+    ok &= gex_input_bindings_has(&b, GEX_INPUT_DEVICE_KEYBOARD, GEX_BIND_MENU_CONFIRM, 0x0D) == 1;
+
+    // Raw capture suppresses normal input and returns the pressed key/button
+    gex::Keyboard kb;
+    kb.focus(true);
+    gex_input_capture_begin(GEX_INPUT_DEVICE_KEYBOARD);
+    kb.key('Q', true);
+    auto cap_frame = kb.read_actions(true);
+    uint16_t captured = 0;
+    ok &= cap_frame.primary == 0 && cap_frame.character == 0;
+    ok &= gex_input_capture_poll(&captured) == 1 && captured == 'Q';
+    ok &= gex_input_capture_active() == 0;
+
+    // Analog deadzone, stick-as-dpad, and trigger threshold
+    GexSettings *s = gex_settings_mut();
+    const GexInputBindings saved_bindings = s->bindings;
+    gex_input_bindings_set_defaults(&s->bindings);
+    s->bindings.pad_deadzone = 50;
+    s->bindings.pad_trigger_threshold = 60;
+    gex::GamepadActions pad;
+    gex::InputFrame pf{};
+    pf.focused = true;
+    pad.merge(gex::GamepadState{0, 12000, 0, 0, 15000}, true, pf); // Below 50% stick & 60% trigger
+    ok &= pf.primary == 0;
+    pf = {};
+    pf.focused = true;
+    pad.merge(gex::GamepadState{0, 20000, 0, 0, 25000}, true, pf); // Above 50% stick & 60% trigger
+    ok &= (pf.primary & gex::action(gex::Action::Right)) != 0;
+    ok &= (pf.primary & gex::action(gex::Action::Run)) != 0;
+    s->bindings.pad_stick_as_dpad = 0;
+    pf = {};
+    pf.focused = true;
+    pad.merge(gex::GamepadState{0, 30000, 0, 0, 0}, true, pf);
+    ok &= (pf.primary & gex::action(gex::Action::Right)) == 0;
+    s->bindings = saved_bindings;
+
+    if (!ok)
+        std::fputs("input remapping test failed\n", stderr);
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     if (argc == 1)
         return test_menu_bindings() && test_actions() && test_input() && test_unavailable_intro_video() &&
-                       test_gamepad_disconnect_pause()
+                       test_gamepad_disconnect_pause() && test_input_remapping()
                    ? 0
                    : 1;
     if (argc == 2 && std::strcmp(argv[1], "--window") == 0)

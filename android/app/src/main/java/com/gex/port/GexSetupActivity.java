@@ -12,9 +12,8 @@ import android.provider.DocumentsContract;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ProgressBar;
-import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -28,10 +27,8 @@ public class GexSetupActivity extends Activity {
 
     private static final int REQUEST_OPEN_TREE = 1001;
 
-    private Button pickButton;
+    private AlertDialog activeDialog;
     private ProgressBar progressBar;
-    private TextView statusText;
-    private boolean launchedPickerOnce = false;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     private static final class DocEntry {
@@ -66,37 +63,75 @@ public class GexSetupActivity extends Activity {
             return;
         }
 
-        setContentView(R.layout.activity_setup);
         hideSystemBars();
-
-        pickButton = findViewById(R.id.pick_folder_button);
-        progressBar = findViewById(R.id.copy_progress);
-        statusText = findViewById(R.id.status_text);
-
-        pickButton.setOnClickListener(v -> showPromptAndPick());
-
-        if (!launchedPickerOnce) {
-            launchedPickerOnce = true;
-            showPromptAndPick();
-        }
+        showPromptAndPick();
     }
 
     @Override
     protected void onDestroy() {
+        dismissActiveDialog();
         executor.shutdownNow();
         super.onDestroy();
     }
 
+    private void dismissActiveDialog() {
+        if (activeDialog != null) {
+            if (activeDialog.isShowing()) {
+                activeDialog.dismiss();
+            }
+            activeDialog = null;
+        }
+        progressBar = null;
+    }
+
     private void showPromptAndPick() {
-        pickButton.setEnabled(false);
-        new AlertDialog.Builder(this)
+        dismissActiveDialog();
+        activeDialog = newSetupDialog()
             .setTitle(R.string.app_name)
             .setMessage(R.string.setup_prompt_message)
             .setCancelable(true)
             .setPositiveButton(android.R.string.ok, (dialog, which) -> launchTreePicker())
-            .setNegativeButton(android.R.string.cancel, (dialog, which) -> pickButton.setEnabled(true))
-            .setOnCancelListener(dialog -> pickButton.setEnabled(true))
+            .setNegativeButton(android.R.string.cancel, (dialog, which) -> finish())
+            .setOnCancelListener(dialog -> finish())
             .show();
+    }
+
+    private void showProgressDialog() {
+        dismissActiveDialog();
+        int padH = Math.round(24f * getResources().getDisplayMetrics().density);
+        int padV = Math.round(12f * getResources().getDisplayMetrics().density);
+        FrameLayout container = new FrameLayout(this);
+        container.setPadding(padH, padV, padH, padV);
+        AlertDialog.Builder builder = newSetupDialog();
+        progressBar = new ProgressBar(builder.getContext(), null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setIndeterminate(true);
+        container.addView(progressBar, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        activeDialog = builder
+            .setTitle(R.string.app_name)
+            .setMessage(R.string.setup_scanning)
+            .setView(container)
+            .setCancelable(false)
+            .show();
+    }
+
+    private void showErrorDialog(String message) {
+        dismissActiveDialog();
+        activeDialog = newSetupDialog()
+            .setTitle(R.string.app_name)
+            .setMessage(message)
+            .setCancelable(true)
+            .setPositiveButton(android.R.string.ok, (dialog, which) -> showPromptAndPick())
+            .setNegativeButton(android.R.string.cancel, (dialog, which) -> finish())
+            .setOnCancelListener(dialog -> finish())
+            .show();
+    }
+
+    private AlertDialog.Builder newSetupDialog() {
+        return new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert);
     }
 
     @SuppressWarnings("deprecation")
@@ -114,7 +149,7 @@ public class GexSetupActivity extends Activity {
             if (uri != null) {
                 startAssetCopy(uri);
             } else {
-                pickButton.setEnabled(true);
+                showPromptAndPick();
             }
         }
     }
@@ -282,11 +317,7 @@ public class GexSetupActivity extends Activity {
     }
 
     private void startAssetCopy(final Uri treeUri) {
-        pickButton.setEnabled(false);
-        progressBar.setVisibility(View.VISIBLE);
-        progressBar.setIndeterminate(true);
-        statusText.setVisibility(View.VISIBLE);
-        statusText.setText(R.string.setup_scanning);
+        showProgressDialog();
 
         executor.execute(() -> {
             boolean invalidSelection = false;
@@ -310,9 +341,11 @@ public class GexSetupActivity extends Activity {
 
                         final int total = entries.size();
                         runOnUiThread(() -> {
-                            progressBar.setIndeterminate(false);
-                            progressBar.setMax(total);
-                            progressBar.setProgress(0);
+                            if (progressBar != null) {
+                                progressBar.setIndeterminate(false);
+                                progressBar.setMax(total);
+                                progressBar.setProgress(0);
+                            }
                         });
 
                         byte[] buffer = new byte[64 * 1024];
@@ -327,8 +360,12 @@ public class GexSetupActivity extends Activity {
 
                             final int idx = i;
                             runOnUiThread(() -> {
-                                progressBar.setProgress(idx);
-                                statusText.setText("Setting up (" + (idx + 1) + "/" + total + ")…");
+                                if (progressBar != null) {
+                                    progressBar.setProgress(idx);
+                                }
+                                if (activeDialog != null) {
+                                    activeDialog.setMessage("Setting up (" + (idx + 1) + "/" + total + ")…");
+                                }
                             });
 
                             try (InputStream input = getContentResolver().openInputStream(entry.uri)) {
@@ -358,17 +395,13 @@ public class GexSetupActivity extends Activity {
             final String finalError = error;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
+                dismissActiveDialog();
                 if (finalInvalid) {
-                    progressBar.setVisibility(View.GONE);
-                    statusText.setVisibility(View.GONE);
                     launchTreePicker();
                 } else if (finalError == null) {
-                    progressBar.setProgress(progressBar.getMax());
                     launchGame();
                 } else {
-                    progressBar.setVisibility(View.GONE);
-                    statusText.setText(finalError);
-                    pickButton.setEnabled(true);
+                    showErrorDialog(finalError);
                 }
             });
         });

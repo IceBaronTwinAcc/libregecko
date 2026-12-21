@@ -1,5 +1,9 @@
 #include "gex/platform/video.h"
 #include "gamepad.h"
+#include "gex/game/globals.h"
+#include "gex/game/input_bindings.h"
+#include "gex/game/pause_menu.h"
+#include "gex/game/settings.h"
 
 struct GexKeyBinding {
     char saved[16], name[16];
@@ -27,27 +31,104 @@ gex::InputFrame gex::Keyboard::read_actions(bool sample_primary) {
     frame.focused = focused();
     if (!frame.focused)
         return frame;
+
+    if (gex_input_capture_active()) {
+        (void)take_character();
+        if (gex_input_capture_device() == GEX_INPUT_DEVICE_KEYBOARD) {
+            for (unsigned code = 1; code < keys.size(); ++code) {
+                if (async_state(code) & 1) {
+                    gex_input_capture_submit(GEX_INPUT_DEVICE_KEYBOARD, static_cast<uint16_t>(code));
+                    break;
+                }
+            }
+        }
+        return frame;
+    }
+
+    const auto &bindings = gex_settings_get()->bindings;
+
+    // Snapshot & consume edge-triggered presses once per frame across all keys.
+    bool edge[256]{};
+    bool held[256]{};
+    bool any_edge = false;
+    for (unsigned code = 1; code < keys.size(); ++code) {
+        const short st = async_state(code);
+        edge[code] = (st & 1) != 0;
+        held[code] = st < 0;
+        if (edge[code])
+            any_edge = true;
+    }
+    if (any_edge)
+        gex_input_set_last_device(GEX_INPUT_DEVICE_KEYBOARD);
+
+    if (edge[0x2E] || edge[0x08])
+        gex_input_signal_ui_clear();
+
+    const auto action_pressed = [&](int a) -> bool {
+        for (int s = 0; s < GEX_BIND_MAX_SLOTS; ++s) {
+            const uint16_t k = bindings.kb[a][s];
+            if (k > 0 && k < 256 && edge[k])
+                return true;
+        }
+        return false;
+    };
+    const auto action_held = [&](int a) -> bool {
+        for (int s = 0; s < GEX_BIND_MAX_SLOTS; ++s) {
+            const uint16_t k = bindings.kb[a][s];
+            if (k > 0 && k < 256 && held[k])
+                return true;
+        }
+        return false;
+    };
+
+    uint32_t live_mask = 0;
+    for (int a = 0; a < GEX_BIND_ACTION_COUNT; ++a) {
+        if (action_held(a))
+            live_mask |= (1u << a);
+    }
+    gex_input_set_live_actions(GEX_INPUT_DEVICE_KEYBOARD, live_mask);
+
     frame.character = take_character();
     if (frame.character == 0x1b)
         frame.character = 0;
-    if (async_state(0x1b) & 1) {
+
+    const bool pause_hit = action_pressed(GEX_BIND_PAUSE);
+    const bool back_hit = action_pressed(GEX_BIND_MENU_BACK);
+    const bool confirm_hit = action_pressed(GEX_BIND_MENU_CONFIRM);
+
+    if (pause_hit) {
         frame.character = 0;
         apply_pause_input(frame);
+    } else if (back_hit) {
+        frame.character = 0x1b;
+    } else if (confirm_hit && (!frame.character || frame.character == ' ')) {
+        frame.character = '\r';
     }
+
     if (!frame.character) {
-        if (async_state(0x25) & 1)
+        if (action_pressed(GEX_BIND_MENU_LEFT))
             frame.direction = MenuDirection::Left;
-        else if (async_state(0x27) & 1)
+        else if (action_pressed(GEX_BIND_MENU_RIGHT))
             frame.direction = MenuDirection::Right;
-        else if (async_state(0x26) & 1)
+        else if (action_pressed(GEX_BIND_MENU_UP))
             frame.direction = MenuDirection::Up;
-        else if (async_state(0x28) & 1)
+        else if (action_pressed(GEX_BIND_MENU_DOWN))
             frame.direction = MenuDirection::Down;
     }
+
     if (sample_primary) {
-        for (unsigned i = 0; i < 8; ++i)
-            if (async_state(uint8_t(gKeyBindings[i].key)) < 0)
-                frame.primary |= action(static_cast<Action>(i));
+        static constexpr struct {
+            int bind_action;
+            Action mapped;
+        } kGameplayMap[] = {
+            {GEX_BIND_UP, Action::Up},       {GEX_BIND_DOWN, Action::Down}, {GEX_BIND_LEFT, Action::Left},
+            {GEX_BIND_RIGHT, Action::Right}, {GEX_BIND_JUMP, Action::Jump}, {GEX_BIND_WHIP, Action::Whip},
+            {GEX_BIND_LASH, Action::Lash},   {GEX_BIND_RUN, Action::Run},
+        };
+        for (const auto &entry : kGameplayMap) {
+            if (action_held(entry.bind_action))
+                frame.primary |= action(entry.mapped);
+        }
     }
     return frame;
 }

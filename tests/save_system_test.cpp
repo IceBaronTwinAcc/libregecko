@@ -1,4 +1,6 @@
 #include "gex/engine/perf_overlay.h"
+#include "gex/game/level_state.h"
+#include "gex/game/object.h"
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
 #include "gex/platform/pixel_scaler.h"
@@ -14,6 +16,11 @@
 extern "C" {
 extern int gCurrentLevelIndex;
 extern int gCurrentLevelId;
+extern int gLevelLoadedLevelIndex;
+extern int gLevelM1PlayLevelStateFlag, gLevelM1PlayLevelStateFlagSlot3;
+extern GXObject *gPlayerObject;
+extern gex::LevelState *gBlockAnims;
+extern volatile int gLevelTileDrawingEnabled;
 extern unsigned char gLevelRemoteCollectionFlags[0x90];
 extern unsigned char gLevelRemoteDiscoveryFlags[0x90];
 extern unsigned char gRemotesGained[0x90];
@@ -165,6 +172,7 @@ int main() {
     opt->pause_on_controller_disconnect = 0;
     opt->performance_overlay = 1;
     opt->avoid_notch = 0;
+    opt->dreamcast_refresh_hz = 50;
     assert(gex_settings_save() == 1);
 
     /* Clobber in-memory settings, reload from disk, and verify all fields. */
@@ -186,6 +194,7 @@ int main() {
     opt->pause_on_controller_disconnect = 1;
     opt->performance_overlay = 0;
     opt->avoid_notch = 1;
+    opt->dreamcast_refresh_hz = 60;
 
     assert(gex_settings_reload() == 1);
     const GexSettings *reloaded = gex_settings_get();
@@ -207,10 +216,11 @@ int main() {
     assert(reloaded->pause_on_controller_disconnect == 0);
     assert(reloaded->performance_overlay == 1);
     assert(reloaded->avoid_notch == 0);
+    assert(reloaded->dreamcast_refresh_hz == 50);
 
     // Load checksum-valid settings with retired Super-xBR, 2xSaI, and MMPX IDs.
     constexpr int kRetiredFilters[] = {2, 3, 4};
-    std::uint8_t raw[108]{};
+    std::uint8_t raw[360]{};
     std::size_t bytes = 0;
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
     constexpr std::size_t kFilterOffset = 8 + 76;
@@ -232,12 +242,42 @@ int main() {
     }
 
     opt->upscale_filter = GEX_UPSCALE_SCALE2X;
+    opt->bindings.kb[GEX_BIND_JUMP][0] = 'K';
+    opt->bindings.pad_deadzone = 45;
+    opt->bindings.pad_stick_as_dpad = 0;
+    opt->bindings.pad_trigger_threshold = 55;
     assert(gex_settings_save() == 1);
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
     assert(raw[kFilterOffset] == 5); // Historical Scale2x ID.
     opt->upscale_filter = GEX_UPSCALE_NONE;
+    gex_input_bindings_set_defaults(&opt->bindings);
     assert(gex_settings_reload() == 1);
     assert(reloaded->upscale_filter == GEX_UPSCALE_SCALE2X);
+    assert(reloaded->bindings.kb[GEX_BIND_JUMP][0] == 'K');
+    assert(reloaded->bindings.pad_deadzone == 45);
+    assert(reloaded->bindings.pad_stick_as_dpad == 0);
+    assert(reloaded->bindings.pad_trigger_threshold == 55);
+
+    // The original V11 writer stored zero in the refresh-rate word.
+    constexpr std::size_t kRefreshOffset = 8 + 48;
+    raw[kRefreshOffset] = 0;
+    set_checksum(sizeof(raw) - 4);
+    assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
+    assert(gex_settings_reload() == 1);
+    assert(reloaded->dreamcast_refresh_hz == 60);
+
+    // V10 ends before V11 input bindings; upgrading preserves defaults.
+    constexpr std::size_t kV10Size = 108;
+    raw[4] = 10;
+    raw[kRefreshOffset] = 50;
+    set_checksum(kV10Size - 4);
+    assert(gex_platform_settings_write(raw, kV10Size) == 1);
+    assert(gex_settings_reload() == 1);
+    assert(reloaded->bindings.kb[GEX_BIND_JUMP][0] == 'X');
+    assert(reloaded->bindings.pad_deadzone == 30);
+    assert(reloaded->bindings.pad_stick_as_dpad == 1);
+    assert(reloaded->bindings.pad_trigger_threshold == 25);
+    assert(reloaded->dreamcast_refresh_hz == 60);
 
     // V9 ends where V10 stores performance_overlay; upgrading defaults it to off.
     constexpr std::size_t kV9Size = 104;
@@ -277,6 +317,23 @@ int main() {
         assert(snap.enabled);
         assert(std::strcmp(snap.line1, "60.0FPS 16.7ms 25%") == 0);
         assert(snap.line1_argb == 0xFFFFFFFFu);
+        assert(snap.line2[0] == '\0');
+
+        unsigned char map[4]{};
+        gex::LevelState level{};
+        level.map = map;
+        GXObject player{};
+        player.gob_xpos = 1234 * 65536;
+        player.gob_ypos = -7 * 65536;
+        gBlockAnims = &level;
+        gPlayerObject = &player;
+        gLevelLoadedLevelIndex = gCurrentLevelIndex;
+        gLevelTileDrawingEnabled = 1;
+        gLevelM1PlayLevelStateFlag = 1074 * 65536;
+        gLevelM1PlayLevelStateFlagSlot3 = 19 * 65536;
+        char expected[40];
+        std::snprintf(expected, sizeof(expected), "L%d X1234 Y-7 CX1074 CY19", gCurrentLevelIndex);
+        assert(std::strcmp(gex::perf_overlay_snapshot().line2, expected) == 0);
 
         gex::perf_overlay_sample_window(10, 250000u, 0u, true);
         snap = gex::perf_overlay_snapshot();
@@ -312,6 +369,12 @@ int main() {
                 saw_glyph32 = true;
         }
         assert(saw_pill32 && saw_glyph32);
+        gLevelTileDrawingEnabled = 0;
+        assert(gex::perf_overlay_snapshot().line2[0] == '\0');
+        gLevelLoadedLevelIndex = -1;
+        gLevelM1PlayLevelStateFlag = gLevelM1PlayLevelStateFlagSlot3 = 0;
+        gBlockAnims = nullptr;
+        gPlayerObject = nullptr;
         opt->performance_overlay = 0;
     }
 

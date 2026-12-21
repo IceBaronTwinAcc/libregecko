@@ -50,6 +50,7 @@ class TouchOverlay {
     void merge_input(bool sample_primary, InputFrame &frame);
     bool is_skip_pressed();
     void render(SDL_Renderer *renderer, int out_w, int out_h);
+    void release_textures();
 
   private:
     struct FingerState {
@@ -96,6 +97,7 @@ class TouchOverlay {
     void spawn_control(TouchControlType type);
     TouchControlItem *find_item(int id);
     const TouchControlItem *find_item(int id) const;
+    SDL_Texture *get_action_icon(SDL_Renderer *renderer, TouchControlType type);
 
     bool initialized_{false};
     bool settings_initialized_{false};
@@ -148,6 +150,9 @@ class TouchOverlay {
     float pinch_bx_{0.0f}, pinch_by_{0.0f};
     float pinch_start_dist_{1.0f};
     float pinch_start_scale_{1.0f};
+
+    SDL_Renderer *icon_renderer_{nullptr};
+    SDL_Texture *action_icons_[4]{nullptr, nullptr, nullptr, nullptr};
 };
 
 TouchOverlay &touch_overlay();
