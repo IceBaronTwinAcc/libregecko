@@ -114,6 +114,14 @@ supports shared memory and `Atomics.waitAsync`, and it reports more than one
 logical CPU. Otherwise it loads the serial build, including on hosts without
 the isolation headers.
 
+For GitHub Pages, set **Settings > Pages > Source** to **GitHub Actions**,
+then run **Deploy WebAssembly to GitHub Pages** on `main`. Subsequent pushes
+to `main` rebuild and deploy the site. The workflow publishes only the
+single-threaded runtime, web frontend, and source/license notices; standard
+GitHub Pages does not apply `web/_headers`. Deployment is gated on a public
+repository so the matching source revision linked in `SOURCE.txt` is
+accessible to visitors.
+
 If bundling FMV playback, build static FFmpeg separately for each variant.
 Use `-pthread` in the FFmpeg compile and link flags for the threaded variant
 to enable Wasm atomics; FFmpeg's own decoder threads need not be enabled.

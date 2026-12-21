@@ -1,0 +1,85 @@
+name: Deploy WebAssembly to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      visibility: ${{ steps.repository.outputs.visibility }}
+    env:
+      EMSDK_VERSION: '4.0.23'
+      SDL_VERSION: '2.32.8'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check source visibility
+        id: repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility="$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)"
+          printf 'visibility=%s\n' "$visibility" >> "$GITHUB_OUTPUT"
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Build single-threaded WebAssembly
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S . -B build/pages -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF -DGEX_WASM_THREADS=OFF
+          cmake --build build/pages --target gex_web
+      - name: Stage site and source notices
+        run: |
+          site=build/pages-site
+          mkdir -p "$site"
+          cp web/{index.html,style.css,gex_boot.js,apple-touch-icon.png,favicon.ico,favicon.png} "$site/"
+          cp build/pages/{gex_web.js,gex_web.wasm} COPYING "$site/"
+          emscripten="$RUNNER_TEMP/emsdk/upstream/emscripten"
+          mkdir -p "$site/licenses"
+          cp "$emscripten/LICENSE" "$site/licenses/Emscripten.txt"
+          cp "$emscripten/system/lib/libc/musl/COPYRIGHT" "$site/licenses/musl.txt"
+          for library in libcxx libcxxabi compiler-rt; do
+            cp "$emscripten/system/lib/$library/LICENSE.TXT" "$site/licenses/$library.txt"
+          done
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/libsdl-org/SDL/release-$SDL_VERSION/LICENSE.txt" \
+            --output "$site/licenses/SDL2.txt"
+          {
+            printf 'LibreGecko (GPL-2.0-or-later): %s/%s/tree/%s\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf 'Emscripten SDK: https://github.com/emscripten-core/emsdk/tree/%s\n' "$EMSDK_VERSION"
+            printf 'Emscripten runtime and SDL2 port recipe: https://github.com/emscripten-core/emscripten/tree/%s\n' \
+              "$EMSDK_VERSION"
+            printf 'SDL2: https://github.com/libsdl-org/SDL/tree/release-%s\n' "$SDL_VERSION"
+          } > "$site/SOURCE.txt"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: build/pages-site
+
+  deploy:
+    # The public binary must have publicly accessible corresponding source.
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.visibility == 'public'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
