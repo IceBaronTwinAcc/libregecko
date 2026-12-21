@@ -186,10 +186,9 @@ Keep this disc private because it contains retail assets.
 For a browser-operated build, upload [the Colab notebook](../tools/dreamcast_cdi_colab.ipynb)
 using **File > Upload notebook** and supply your own retail `gex.zip`. The
 notebook downloads `gex_dc.elf` from the latest public GitHub release and
-checks its size and GitHub-reported SHA-256 digest. If no public release is
-visible (including while the repository is private), also upload a trusted,
-locally built `gex_dc.elf`. Colab processes the files in its hosted runtime
-and exposes `gex.cdi` in the Files sidebar for private download.
+checks its size and GitHub-reported SHA-256 digest. The latest release must
+include this file. Colab processes the files in its hosted runtime and
+exposes `gex.cdi` in the Files sidebar for private download.
 
 When publishing a release, attach the retail-data-free Dreamcast executable
 as `gex_dc.elf` to the release designated **Latest**, with its matching

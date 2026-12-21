@@ -8,6 +8,11 @@ LibreGecko is an AI-led modern multiplatform port of the PC version of Gex (1995
 
 Entirely vibecoded due to a lack of necessary knowledge to do this manually. However, custom assets like app icons and banners are human-made in Krita and Inkscape.
 
+## Running
+
+Navigate to the latest release in the Releases section on the right of the page and download the appropriate file for your platform.
+Or you could try online, if you use a modern browser that supports WebAssembly: [Link](https://icebarontwinacc.github.io/libregecko/)
+
 ## Supported platforms
 
 - Windows
