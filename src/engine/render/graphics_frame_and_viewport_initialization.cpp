@@ -32,6 +32,10 @@ extern "C" {
 void graphics_clear_frame_unless_frozen() {
     if (gGraphicsRedrawRequested == 1)
         return;
+    if (gex_renderer_uses_direct_submission()) {
+        gex_renderer_clear_framebuffer();
+        return;
+    }
     const unsigned width = gGraphicsFramebufferWidth > 320 ? static_cast<unsigned>(gGraphicsFramebufferWidth) : 320u;
     s32 rowOffset = 0;
     do {
@@ -100,6 +104,8 @@ struct GraphicsFillRect {
 };
 
 extern "C" int open_graphics(GraphicsFillRect *rect, unsigned char red, unsigned char green, unsigned char blue) {
+    if (gex_renderer_uses_direct_submission())
+        return 1;
     unsigned short color = (unsigned short)((((blue & 0xf8) << 5 | (green & 0xf8)) << 2) | (red >> 3));
     unsigned short *pixels = gPaletteDataPtr;
     pixels += rect->y * 0x400 + (int)rect->x;
@@ -200,12 +206,10 @@ extern "C" unsigned int graphics_init_success_stub(void) {
 
 // --- graphics_init_vram_and_modulation_table ---
 extern "C" int graphics_init_vram_and_modulation_table(void) {
-    unsigned short *vramCursor = gPaletteDataPtr;
-    for (int n = 0x80000; n != 0; n--) {
-        *vramCursor++ = 0;
-    }
-    if (gFramebufferPtr != gPaletteDataPtr) {
-        std::memset(gFramebufferPtr, 0, 0x80000 * sizeof(*gFramebufferPtr));
+    if (!gex_renderer_uses_direct_submission()) {
+        std::memset(gPaletteDataPtr, 0, 0x80000 * sizeof(*gPaletteDataPtr));
+        if (gFramebufferPtr != gPaletteDataPtr)
+            std::memset(gFramebufferPtr, 0, 0x80000 * sizeof(*gFramebufferPtr));
     }
 
     gTilePixelBlueCache = -1;

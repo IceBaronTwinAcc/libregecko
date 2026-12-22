@@ -18,7 +18,7 @@ Read this when modifying platform-specific code or adding a new target platform.
 ## Adjusting an Existing Platform
 
 1. Keep platform-specific `#ifdef`s inside `src/platform/` (avoid sprinkling `#ifdef __ANDROID__` or `#ifdef GEX_UWP` into `src/engine/` or `src/game/` unless strictly required for UI options like `options_menu.cpp`).
-2. Apply the [branding and user-visible text policy](licensing-and-branding.md#3-branding-naming--user-visible-text-rules). Do not rename existing package IDs, save paths, JNI symbols, or loader filenames just to enforce branding; they are compatibility boundaries.
+2. Follow the [branding conventions](licensing-and-branding.md#3-branding--naming) and the [user-visible text rules](../../AGENTS.md#non-negotiable-rules). Do not rename existing package IDs, save paths, JNI symbols, or loader filenames just to enforce branding; they are compatibility boundaries.
 3. If modifying a shared `sdl2/` file, check impact on Linux, macOS, Android, and WebAssembly (all four use `GEX_PLATFORM_BACKEND=SDL2`).
 4. Cross-compile any affected targets available under `build/` (e.g., `cmake --build --preset mingw --target gex_desktop`, `cmake --build build/uwp-x64 --target gex_uwp`, `cmake --build build/wasm`).
 5. For installer, app bundle, or disc image changes, follow [Packaging & Release](release-and-packaging.md). A successful cross-build does not verify installation or runtime behavior.
@@ -50,4 +50,4 @@ Follow these steps in order:
    - Set `OUTPUT_NAME` to `"Gex"` (or `"gex"` on case-sensitive Unix where a sibling `Gex/` folder may exist).
 6. **Documentation & licensing:**
    - Document build prerequisites and commands in `docs/building.md`.
-   - Report any new SDK/library dependencies and their licenses to the user; do not edit `README.md` unless explicitly requested (see [licensing-and-branding.md](licensing-and-branding.md)).
+   - Report any new SDK/library dependencies and their licenses to the user (see [licensing-and-branding.md](licensing-and-branding.md)).

@@ -27,7 +27,7 @@ Read this when editing `include/gex/platform/` or shared files in `src/platform/
 - Debanding (`bilateral-2p`) runs **before** 2× pixel-art upscaling on the native-resolution RGB framebuffer, never after upscaling. Scale2x tests color equality on the original pixels and takes output colors from the debanded pixels.
 - Debanding and xBRZ can split a frame's rows between the caller and one persistent worker when multiple CPUs are available. Both stripes finish before the caller can upload the frame. On threaded WebAssembly, keep SDL on the browser thread and yield via Asyncify while waiting for the filter worker. Single-core devices, small frames, Dreamcast, and the WebAssembly fallback use the serial path; Scale2x stays serial.
 - When changing image options, trace `src/game/ui/options_menu.cpp` through `src/game/core/settings.cpp` to the affected `VideoWindow` implementations. Do not assume a filter is used by every backend or by FMV presentation.
-- Any new filter or shader algorithm must be license-compatible with `GPL-2.0-or-later`; report its attribution details to the user and do not edit `README.md` unless explicitly requested (see [licensing-and-branding.md](licensing-and-branding.md)).
+- Any new filter or shader algorithm must be license-compatible with `GPL-2.0-or-later`; report its attribution details to the user (see [licensing-and-branding.md](licensing-and-branding.md)).
 
 ### 3. Interactive Asset Setup (`asset_setup.h` / `asset_setup.cpp`)
 - Required files: `GEX.exe`, `SFX/GEX.SFX`, `IDL/GEX000.IDL`, `LEV/`. See [retail file layout](../building.md#required-retail-game-files) for optional media and the reference executable fingerprint.
@@ -38,7 +38,7 @@ Read this when editing `include/gex/platform/` or shared files in `src/platform/
   - `platform_pick_asset_folder_ex()` returning `AssetPickStatus` (`Selected`, `Cancelled`, or `Unavailable`).
 - Keep `AssetPickerHooks` backward-compatible with unit tests (`tests/asset_setup.cpp`): when `hooks != nullptr`, do not fall back to real GUI dialogs if `hooks->show_error` is `nullptr`.
 - Android, WebAssembly, and UWP have separate setup flows; see the [platform entry points](platforms.md#existing-platform-matrix).
-- Any new user-visible dialog/error text must come from the user (or use a placeholder and ask the user for final wording when done).
+- Follow [AGENTS.md](../../AGENTS.md#non-negotiable-rules) for user-visible dialog and error text.
 
 ### 4. FMV Playback (`src/platform/ffmpeg_video.cpp`)
 - The shared video connector uses a bound movie player first (Dreamcast), then FFmpeg when `GEX_HAVE_FFMPEG=1` and a display is bound. With no player available, FMV requests must fail cleanly without stalling startup or menus.

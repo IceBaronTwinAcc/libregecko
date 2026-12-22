@@ -11,8 +11,8 @@
 3. **Licensing (`GPL-2.0-or-later`):** Never copy code, shaders, or libraries with incompatible or unclear licenses (e.g., GPLv2-only mixed with GPLv3/Apache-2.0, proprietary/NC licenses, or unlicensed snippets). Report any new third-party license/attribution details to the user (see Rule 6 before touching `README.md`).
 4. **Code style:** C++17, `.clang-format` (4-space indent, 120-column limit, LLVM brace style, `SortIncludes: Never`). Keep changes surgical; do not modify `src/platform/win32/legacy/`.
 5. **Silent & clean testing:** Always run SDL/native tests with `SDL_AUDIODRIVER=dummy`. Never leave temporary files in `/tmp`; stage build/test artifacts under `build/` or `bin/`.
-6. **Do not modify `README.md` unprompted:** Never edit `README.md` unless the user explicitly asks you to. When explicitly asked, edit **only** the relevant section(s) and do not rephrase or polish existing text.
-7. **User-supplied UI text:** All user-visible text appearing in final builds (menus, dialogs, error messages, prompts, labels, tooltips) must be supplied by the user. If the user is unavailable, insert a clear placeholder (e.g., `TODO_USER_TEXT: <context>`) and ask the user to supply the final wording when reporting your completed work.
+6. **No AI-written text in `README.md`:** Edit `README.md` only when the user explicitly requests it. Use the user's exact wording for additions and replacements, limit edits to the requested sections, and do not rewrite or polish existing prose. If wording is missing, ask for it before editing.
+7. **No AI-written in-game or other user-visible text:** All text shown to users in final builds (including menus, dialogs, error messages, prompts, labels, tooltips, and platform strings) must use the user's exact wording. If the wording is missing, ask for it. If the user is unavailable, use a clear development-only `TODO_USER_TEXT: <context>` placeholder, request the final wording when reporting the work, and never ship the placeholder.
 
 ## Working Loop
 
@@ -42,7 +42,7 @@ Read the matching guide before starting work:
 | Build & CMake config | `CMakeLists.txt`, `CMakePresets.json`, backend/FFmpeg options, target vs output names, Apple Mach-O `-fdata-sections`, Dreamcast `-Os`, UWP link rules | [docs/agents/build-and-config.md](docs/agents/build-and-config.md) |
 | Debugging & testing | `ctest` presets, `tests/native/`, `gex_boot_test`, `gex_cdio_test --retail`, `SDL_AUDIODRIVER=dummy`, `GEX_SAVE_PATH`, UBSan/ASan, symptom-to-fix table | [docs/agents/debugging-and-testing.md](docs/agents/debugging-and-testing.md) |
 | Packaging & release | Artifact staging, signing, clean-install smoke tests, retail-data checks, license notices and corresponding source | [docs/agents/release-and-packaging.md](docs/agents/release-and-packaging.md) |
-| Licensing, branding & UI text | Retail data and redistribution, GPLv2+/GPLv3+ compatibility matrix, `LibreGecko` vs `Gex` naming, `README.md` edit rule, user-supplied text placeholders | [docs/agents/licensing-and-branding.md](docs/agents/licensing-and-branding.md) |
+| Licensing & branding | Retail data and redistribution, GPLv2+/GPLv3+ compatibility matrix, `LibreGecko` vs `Gex` naming | [docs/agents/licensing-and-branding.md](docs/agents/licensing-and-branding.md) |
 
 For first-time configuration, see [Building](docs/building.md#building).
 For runnable verification commands, see [Test Suites](docs/agents/debugging-and-testing.md#test-suites).

@@ -237,7 +237,11 @@ Keep `MUS/` for music and `VFX/` for voice clips. For movies, keep
 `AVI/GEX000.AVI`, `AVI/GEX001.AVI`, and `AVI/GEX002.AVI`. FFmpeg-enabled builds
 can play the retail AVI files; builds without a movie backend skip playback.
 Dreamcast uses a separate player that looks under `/cd/AVI/` for corresponding
-`.M1V` video and `.PCM` audio files rather than playing the AVI files directly.
+`.M1V` video and raw 22,050 Hz signed 16-bit little-endian PCM audio. `.PCM`
+alone plays as mono. For stereo, put the left channel in `.PCM` and the right
+channel in a matching `.PCR` file of the same size. The Colab builder splits
+stereo sources automatically. Older Dreamcast executables ignore `.PCR`;
+rebuild the disc with a stereo-capable `gex_dc.elf` to hear both channels.
 
 ## Running `Gex`
 

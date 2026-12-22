@@ -26,8 +26,8 @@ for each artifact.
    build and packaging rules for embedded data, and inspect the final package
    contents for retail executables, extracted tables, and game assets. A
    `strings` scan can flag recognizable text but does not establish absence of
-   retail data. Check for `TODO_USER_TEXT` before shipping; only the user's
-   approved wording belongs in the final build.
+   retail data. Check for `TODO_USER_TEXT` before shipping (see
+   [AGENTS.md](../../AGENTS.md#non-negotiable-rules)).
 2. **Check distribution obligations.** Review the
    [licensing guide](licensing-and-branding.md) and `COPYING`. Inventory the
    exact versions, licenses, and configurations actually shipped or linked,
@@ -37,7 +37,7 @@ for each artifact.
    including required patches, build scripts, and dependency source. A tag
    alone is not enough if required inputs are missing. Check any LGPL
    relinking obligations and escalate unresolved licensing questions before
-   publishing. Do not edit `README.md` without an explicit request.
+   publishing.
 3. **Smoke-test the final package.** Install or unpack on a clean target with
    no existing game data. Verify the target's expected missing-data behavior,
    then supply lawful local files via that target's setup flow. Dreamcast has

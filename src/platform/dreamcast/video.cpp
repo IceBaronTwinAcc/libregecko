@@ -41,7 +41,7 @@ constexpr float kScreenW = 320.0f;
 constexpr float kScreenH = 240.0f;
 constexpr int kAudioSampleRate = 22050;
 constexpr std::uint64_t kFrameUs = 66667u; // Exact 15.000 fps (4 vsyncs @ 60 Hz)
-constexpr std::size_t kAudioBufBytes = 32768u; // 32 KB mono S16 ring (~743 ms total, ~371 ms per half-buffer)
+constexpr std::size_t kAudioBufBytes = 32768u; // 32 KB per channel (~743 ms total, ~371 ms per half-buffer)
 constexpr std::uint64_t kAudioPollIntervalUs = 10000u; // Poll AICA playhead at 100 Hz (avoids G2 bus hammering)
 constexpr std::size_t kRingChunkBytes = 32768u; // Multiple of 2048 & 32 for multi-sector GD-ROM DMA
 constexpr std::size_t kRingChunkCount = 8u;     // 256 KB async read-ahead ring buffer
@@ -104,34 +104,82 @@ std::uint32_t read_controller_buttons() {
     return st ? st->buttons : 0u;
 }
 
-struct PcmStreamState {
-    std::uint8_t *data{nullptr};
+struct PcmTrack {
+    std::unique_ptr<std::uint8_t, decltype(&std::free)> data{nullptr, std::free};
     std::size_t size{0};
-    std::size_t pos{0};
-
-    ~PcmStreamState() {
-        std::free(data);
-    }
 };
+
+struct PcmStreamState {
+    PcmTrack left;
+    PcmTrack right;
+    std::size_t pos{0};
+};
+
+PcmTrack load_pcm_track(const std::string &path, std::size_t expected_size = 0) {
+    const file_t fd = fs_open(path.c_str(), O_RDONLY);
+    if (fd == FILEHND_INVALID)
+        return {};
+
+    const ssize_t file_size = fs_total(fd);
+    if (file_size <= 0 || file_size % 2 != 0 ||
+        (expected_size != 0 && static_cast<std::size_t>(file_size) != expected_size)) {
+        dbgio_printf("[GEX DC FMV] Invalid PCM size for %s\n", path.c_str());
+        fs_close(fd);
+        return {};
+    }
+
+    // Preload in GD-ROM DMA chunks so only the video needs disc I/O during playback.
+    PcmTrack track;
+    track.size = static_cast<std::size_t>(file_size);
+    const std::size_t alloc_size = (track.size + kAudioBufBytes + 31u) & ~std::size_t{31u};
+    track.data.reset(static_cast<std::uint8_t *>(memalign(32u, alloc_size)));
+    if (!track.data) {
+        dbgio_printf("[GEX DC FMV] Out of memory loading %s\n", path.c_str());
+        fs_close(fd);
+        return {};
+    }
+
+    constexpr std::size_t kPcmDmaChunk = 131072u;
+    std::size_t off = 0;
+    while (off < track.size) {
+        const std::size_t want = std::min(kPcmDmaChunk, track.size - off);
+        const ssize_t got = fs_read(fd, track.data.get() + off, want);
+        if (got <= 0)
+            break;
+        off += static_cast<std::size_t>(got);
+    }
+    fs_close(fd);
+    if (off != track.size) {
+        dbgio_printf("[GEX DC FMV] Short read loading %s\n", path.c_str());
+        return {};
+    }
+    std::memset(track.data.get() + off, 0, alloc_size - off);
+    return track;
+}
 
 // Direct synchronous FIFO-paced G2 PIO transfer to AICA SPU RAM (bypasses KOS's async G2
 // spu_dma_transfer path and avoids SQ-to-G2 FIFO overruns / Store Queue contention during YUV uploads).
-std::size_t pcm_direct_callback(snd_stream_hnd_t hnd, uintptr_t left, uintptr_t /*right*/, std::size_t size_req) {
+std::size_t pcm_direct_callback(snd_stream_hnd_t hnd, uintptr_t left, uintptr_t right, std::size_t size_req) {
     auto *st = reinterpret_cast<PcmStreamState *>(snd_stream_get_userdata(hnd));
     if (!st || size_req == 0)
         return 0;
-    const std::size_t want = std::min<std::size_t>(size_req, kAudioBufBytes / 2u) & ~std::size_t{3u};
+    // KOS passes and advances by the total byte count even for direct, planar transfers.
+    const std::size_t channels = st->right.data ? 2u : 1u;
+    const std::size_t want = std::min(size_req / channels, kAudioBufBytes / 2u) & ~std::size_t{3u};
     if (want == 0)
         return 0;
-    const uintptr_t spu_dst = left - SPU_RAM_UNCACHED_BASE;
-    if (st->pos < st->size) {
-        // st->data is 32-byte aligned and zero-padded by kAudioBufBytes past st->size.
-        dc_spu_memload(spu_dst, st->data + st->pos, want);
-        st->pos = std::min(st->pos + want, st->size);
-    } else {
-        dc_spu_memset(spu_dst, 0, want);
-    }
-    return want;
+    const auto upload = [&](const PcmTrack &track, uintptr_t addr) {
+        const uintptr_t dst = addr - SPU_RAM_UNCACHED_BASE;
+        if (st->pos < track.size)
+            dc_spu_memload(dst, track.data.get() + st->pos, want);
+        else
+            dc_spu_memset(dst, 0, want);
+    };
+    upload(st->left, left);
+    if (st->right.data)
+        upload(st->right, right);
+    st->pos = std::min(st->pos + want, st->left.size);
+    return want * channels;
 }
 
 void upload_yuv420_hw(pvr_ptr_t tex_vram, const std::uint8_t *y_plane, const std::uint8_t *u_plane,
@@ -340,43 +388,20 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
             return false;
         }
 
-        // Preload the mono 22050 Hz PCM track directly into a 32-byte-aligned buffer in 128 KB
-        // multi-sector GD-ROM DMA chunks (zero memcpy) so GD-ROM only streams .M1V during playback.
-        std::unique_ptr<PcmStreamState> audio_state;
+        PcmStreamState audio;
         snd_stream_hnd_t shnd = SND_STREAM_INVALID;
-        file_t afd = fs_open(pcm_path.c_str(), O_RDONLY);
-        if (afd != FILEHND_INVALID) {
-            const ssize_t sz = fs_total(afd);
-            if (sz > 0) {
-                const std::size_t total_sz = static_cast<std::size_t>(sz);
-                const std::size_t alloc_sz = (total_sz + kAudioBufBytes + 31u) & ~std::size_t{31u};
-                auto *aligned_buf = static_cast<std::uint8_t *>(memalign(32u, alloc_sz));
-                if (aligned_buf) {
-                    audio_state = std::make_unique<PcmStreamState>();
-                    audio_state->data = aligned_buf;
-                    constexpr std::size_t kPcmDmaChunk = 131072u;
-                    std::size_t off = 0;
-                    while (off < total_sz) {
-                        const std::size_t want = std::min(kPcmDmaChunk, total_sz - off);
-                        const ssize_t got = fs_read(afd, aligned_buf + off, want);
-                        if (got <= 0)
-                            break;
-                        off += static_cast<std::size_t>(got);
-                    }
-                    std::memset(aligned_buf + off, 0, alloc_sz - off);
-                    audio_state->size = off;
-                    shnd = snd_stream_alloc(nullptr, static_cast<int>(kAudioBufBytes));
-                    if (shnd != SND_STREAM_INVALID) {
-                        const GexSettings *settings = gex_settings_get();
-                        const int master_pct = settings ? std::clamp(settings->master_volume, 0, 100) : 100;
-                        snd_stream_set_callback_direct(shnd, pcm_direct_callback);
-                        snd_stream_set_userdata(shnd, audio_state.get());
-                        snd_stream_volume(shnd, (150 * master_pct) / 100);
-                    }
-                }
+        audio.left = load_pcm_track(pcm_path);
+        if (audio.left.data) {
+            audio.right = load_pcm_track(resolve_media_path(path, ".PCR"), audio.left.size);
+            shnd = snd_stream_alloc(nullptr, static_cast<int>(kAudioBufBytes));
+            if (shnd != SND_STREAM_INVALID) {
+                snd_stream_set_callback_direct(shnd, pcm_direct_callback);
+                snd_stream_set_userdata(shnd, &audio);
+            } else {
+                dbgio_printf("[GEX DC FMV] Could not allocate PCM stream for %s\n", pcm_path.c_str());
             }
-            fs_close(afd);
         }
+        const int audio_channels = shnd == SND_STREAM_INVALID ? 0 : (audio.right.data ? 2 : 1);
 
         mpeg2_accel(0);
         mpeg2dec_t *dec = mpeg2_init();
@@ -486,14 +511,18 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
                     v_max = static_cast<float>(std::min(vid_h, static_cast<unsigned int>(kTexHeight))) /
                             static_cast<float>(kTexHeight);
                     dbgio_printf("[GEX DC FMV] Playing %ux%u @ 15fps (libmpeg2) audio=%d\n", vid_w, vid_h,
-                                 shnd != SND_STREAM_INVALID ? 1 : 0);
+                                 audio_channels);
                 }
             } else if ((state == STATE_SLICE || state == STATE_END || state == STATE_INVALID_END) &&
                        info->display_fbuf && info->sequence) {
                 if (!audio_started) {
                     audio_started = true;
-                    if (shnd != SND_STREAM_INVALID)
-                        snd_stream_start(shnd, kAudioSampleRate, 0);
+                    if (shnd != SND_STREAM_INVALID) {
+                        snd_stream_start(shnd, kAudioSampleRate, audio_channels == 2);
+                        const GexSettings *settings = gex_settings_get();
+                        const int master_pct = settings ? std::clamp(settings->master_volume, 0, 100) : 100;
+                        snd_stream_volume(shnd, (150 * master_pct) / 100);
+                    }
                     start_us = timer_us_gettime64();
                     last_audio_poll_us = start_us;
                     work_t0 = start_us;

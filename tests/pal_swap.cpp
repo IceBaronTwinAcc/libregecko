@@ -1,5 +1,6 @@
 #include "gex/engine/audio_api.h"
 #include "gex/engine/glob_runtime.h"
+#include "gex/engine/graphics_storage.h"
 #include "gex/engine/image_cache.h"
 #include "gex/engine/render_api.h"
 #include "gex/engine/render_records.h"
@@ -11,11 +12,16 @@
 #include "gex/platform/renderer.h"
 #include "gex/platform/video.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
 extern "C" {
 void graphics_reset_draw_packet_pool();
+void gfx_initialize_render_surfaces();
+void gfx_open_graphics(int);
+void graphics_clear_frame_unless_frozen();
+void pause_capture_backdrop();
 void SFX_Open();
 void SND_Init();
 void SND_DeInit();
@@ -91,6 +97,27 @@ bool test_renderer() {
     return uploaded && renderer.calls == "ubrcpc" && rect.x == 2 && rect.y == 3 && rect.width == 4 &&
            rect.height == 5 && rect.red == 248 && rect.green == 0 && rect.blue == 8 && rect.semi_transparent &&
            bypassed && !gex::active_renderer();
+}
+
+bool test_direct_renderer_preserves_vram() {
+    Renderer renderer;
+    constexpr uint16_t pixel = 0x1234;
+    gex::vram.fill(pixel);
+    gTileRendererUnknownMode = 0;
+
+    gex::bind_renderer(&renderer);
+    gfx_initialize_render_surfaces();
+    gfx_open_graphics(2);
+    gGraphicsRedrawRequested = 0;
+    graphics_clear_frame_unless_frozen();
+    gGraphicsRedrawRequested = 1;
+    graphics_clear_frame_unless_frozen();
+    pause_capture_backdrop();
+    gGraphicsRedrawRequested = 0;
+    gex::bind_renderer(nullptr);
+
+    return gTileRendererUnknownMode == -1 && renderer.calls == "c" &&
+           std::all_of(gex::vram.begin(), gex::vram.end(), [=](uint16_t word) { return word == pixel; });
 }
 
 bool test_remote_beam() {
@@ -245,7 +272,9 @@ bool test_input() {
 
 int main() {
     const bool renderer = test_renderer(), beam = test_remote_beam(), sound = test_sound(), input = test_input();
-    if (!renderer || !beam || !sound || !input)
-        std::fprintf(stderr, "PAL swap failed: renderer=%d beam=%d sound=%d input=%d\n", renderer, beam, sound, input);
-    return renderer && beam && sound && input ? 0 : 1;
+    const bool vram = test_direct_renderer_preserves_vram();
+    if (!renderer || !beam || !sound || !input || !vram)
+        std::fprintf(stderr, "PAL swap failed: renderer=%d beam=%d sound=%d input=%d vram=%d\n", renderer, beam, sound,
+                     input, vram);
+    return renderer && beam && sound && input && vram ? 0 : 1;
 }

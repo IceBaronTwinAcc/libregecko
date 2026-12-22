@@ -1,6 +1,7 @@
 # Guide: Licensing, Copyright & Branding
 
 Read this before adding third-party code/libraries/shaders, touching retail data handling, or changing names/UI strings.
+The README and user-visible wording rules are in [AGENTS.md](../../AGENTS.md#non-negotiable-rules).
 
 ## 1. Retail Data and Redistribution
 
@@ -28,9 +29,9 @@ grants it.
 1. Record the upstream URL, exact revision, applicable license texts, and any file-level exceptions.
 2. Check license compatibility for each affected build; the table is a triage aid, not approval. Escalate unclear terms before copying or linking.
 3. Preserve upstream copyright and license header comments in the source file.
-4. Provide the attribution details (name, URL, purpose, exact license) in your final response. **Do not modify `README.md` unless the user explicitly requested it**; when requested, update only the relevant table/section without rephrasing existing text.
+4. Provide the attribution details (name, URL, purpose, exact license) in your final response.
 
-## 3. Branding, Naming & User-Visible Text Rules
+## 3. Branding & Naming
 
 | Context | Use | Examples |
 | --- | --- | --- |
@@ -38,11 +39,3 @@ grants it.
 | User-visible executables, window titles, dialogs, app display names, web `<title>`, Android `app_name`, Dreamcast VMU label | **`Gex`** (`gex` on Linux) | `Gex.exe`, `gex`, `SDL_CreateWindow("Gex", ...)` |
 
 *Why lowercase `gex` on Linux?* A user may place a retail `Gex/` asset directory next to the executable; on case-sensitive Linux filesystems, `gex` avoids colliding with `Gex/`.
-
-### User-Visible Text Policy
-- **All user-visible text in final builds** (dialogs, prompts, error messages, menu labels, tooltips, platform strings) must be supplied by the user.
-- If the user is unavailable, insert a clear placeholder (e.g., `TODO_USER_TEXT: <short description>`) and explicitly request the final wording from the user when reporting completion.
-
-### `README.md` Policy
-- **Never edit `README.md` unless explicitly asked by the user.**
-- When explicitly asked, change only the relevant section(s); do not rephrase, rewrite, or polish unrelated existing prose.

@@ -407,6 +407,9 @@ PauseResult gex::menu::run_pause_menu() {
 // --- pause_capture_backdrop ---
 extern "C" short gMenuPauseControlKeys[];
 extern "C" void pause_capture_backdrop(void) {
+    // Direct renderers replay their saved draws for a frozen frame.
+    if (gex_renderer_uses_direct_submission())
+        return;
     const int width = gGraphicsFramebufferWidth > 320 ? gGraphicsFramebufferWidth : 320;
     auto *sourceRow = gFramebufferPtr;
     auto *backdropRow = gFramebufferPtr + 240 * 1024;
