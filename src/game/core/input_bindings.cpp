@@ -94,7 +94,11 @@ void gex_input_bindings_set_kb_defaults(GexInputBindings *b) {
     set_slots(b->kb[GEX_BIND_WHIP], 'Z');
     set_slots(b->kb[GEX_BIND_LASH], 'C');
     set_slots(b->kb[GEX_BIND_RUN], 'V');
+#ifdef __EMSCRIPTEN__
+    set_slots(b->kb[GEX_BIND_PAUSE], 0x70); /* F1 */
+#else
     set_slots(b->kb[GEX_BIND_PAUSE], 0x1B); /* Esc */
+#endif
     /* Menu */
     set_slots(b->kb[GEX_BIND_MENU_UP], 0x26);           /* Up */
     set_slots(b->kb[GEX_BIND_MENU_DOWN], 0x28);         /* Down */

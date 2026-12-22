@@ -1,8 +1,10 @@
 # LibreGecko
 
+**Disclaimer:** This project and its coordinator are not affiliated with Crystal Dynamics, Microsoft or Square Enix. Gex is a registered trademark of Square Enix. No original game assets or code is being distributed through this project.
+
 ## What is this?
 
-LibreGecko is an AI-led modern multiplatform port of the PC version of Gex (1995) based on the [decompilation project](https://github.com/IceBaronTwinAcc/gex-decomp).
+LibreGecko is an AI-led modern multiplatform port of the PC version of Gex (1995) based on [decompiled code](https://github.com/IceBaronTwinAcc/gex-decomp).
 
 ## AI-led?
 
@@ -10,8 +12,10 @@ Entirely vibecoded due to a lack of necessary knowledge to do this manually. How
 
 ## Running
 
+You'll need to have the [Windows Release of Gex from GOG](https://www.gog.com/en/game/gex) purchased and installed on your device.
+
 Navigate to the latest release in the Releases section on the right of the page and download the appropriate file for your platform.
-Or you could try online, if you use a modern browser that supports WebAssembly: [Link](https://icebarontwinacc.github.io/libregecko/)
+Alternatively you could try online, if you use a modern browser that supports WebAssembly: [Link](https://icebarontwinacc.github.io/libregecko/)
 
 ## Supported platforms
 
@@ -33,10 +37,9 @@ Or you could try online, if you use a modern browser that supports WebAssembly: 
 
 ## Contributing
 
-I probably won't be accepting pull requests but feel free to report how the game works for you and any issues you find in Issues.
+I probably won't be accepting pull requests but feel free to report how the game works for you and post issues you find as well as feature requests in Issues.
 
 ## Third-Party Material
-
 ### Software
 
 | Software | Purpose | License |
@@ -44,9 +47,9 @@ I probably won't be accepting pull requests but feel free to report how the game
 | [SDL2](https://www.libsdl.org/) | Windowing, 2D rendering, audio, and input | zlib License |
 | [FFmpeg](https://ffmpeg.org/) | Video playback on most platforms | LGPLv2.1-or-later|
 | [libmpeg2](https://libmpeg2.sourceforge.net/) | Video decoding on Sega Dreamcast | GPLv2-or-later |
-| [KallistiOS (KOS)](https://github.com/KallistiOS/KallistiOS) | Sega Dreamcast platform SDK and toolchain | KOS License (BSD-like) |
+| [KallistiOS](https://github.com/KallistiOS/KallistiOS) | Sega Dreamcast platform SDK and toolchain | KOS License (BSD-like) |
 | [Emscripten](https://emscripten.org/) | WebAssembly toolchain | MIT / University of Illinois/NCSA Open Source License |
-| [X11 (libX11)](https://www.x.org/) | Native Linux display integration | MIT License |
+| [libX11](https://www.x.org/) | Native Linux display integration | MIT License |
 | Scale2x / EPX adapted from [MMPX](https://jcgt.org/published/0010/02/04/) | Scaling filter | MIT License |
 | xBRZ 2x (adapted from DeSmuME / libretro `xbrz-freescale`, with xBR texel mapping from Hyllian) | Scaling filter | GPLv2-or-later (xBR texel mapping: MIT License) |
 | `bilateral-2p` (ported from [libretro/slang-shaders](https://github.com/libretro/slang-shaders)) | Debanding filter | GPLv2-or-later |

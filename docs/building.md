@@ -283,6 +283,7 @@ Dreamcast. On Dreamcast, press Enter, Esc, or Space to skip a playing intro.
 | Whip | `Z` |
 | Lash | `C` |
 | Run | `V` |
+| Pause | `Esc` (`F1` on WebAssembly) |
 | Back / Confirm | `Esc` / `Enter` |
 
 Gamepads share the same layout: D-pad or left stick to move, bottom face

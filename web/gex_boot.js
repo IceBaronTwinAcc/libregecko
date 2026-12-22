@@ -366,6 +366,10 @@
   window.addEventListener(
     "keydown",
     function (e) {
+      if (e.key === "F1" && launched && document.activeElement === canvas) {
+        e.preventDefault();
+        return;
+      }
       if (e.repeat) return;
       if (e.key === "F11" || (e.altKey && e.key === "Enter")) {
         e.preventDefault();
