@@ -151,9 +151,11 @@ the isolation headers.
 
 For GitHub Pages, set **Settings > Pages > Source** to **GitHub Actions**,
 then run **Deploy WebAssembly to GitHub Pages** on `main`. Subsequent pushes
-to `main` rebuild and deploy the site. The workflow publishes only the
-single-threaded runtime, web frontend, and source/license notices; standard
-GitHub Pages does not apply `web/_headers`. Deployment is gated on a public
+to `main` rebuild and deploy the site. The workflow publishes the
+single-threaded runtime with FFmpeg for retail AVI playback, the web frontend,
+and matching FFmpeg source and license notices. Import your own `AVI` folder
+alongside the other game files to see the movies. Standard GitHub Pages does
+not apply `web/_headers`. Deployment is gated on a public
 repository so the matching source revision linked in `SOURCE.txt` is
 accessible to visitors.
 

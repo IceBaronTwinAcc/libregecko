@@ -15,7 +15,8 @@ Entirely vibecoded due to a lack of necessary knowledge to do this manually. How
 You'll need to have the [Windows Release of Gex from GOG](https://www.gog.com/en/game/gex) purchased and installed on your device.
 
 Navigate to the latest release in the Releases section on the right of the page and download the appropriate file for your platform.
-Alternatively you could try online, if you use a modern browser that supports WebAssembly: [Link](https://icebarontwinacc.github.io/libregecko/)
+
+Alternatively you could try online if you use a modern browser that supports WebAssembly: [Link](https://icebarontwinacc.github.io/libregecko/)
 
 ## Supported platforms
 
@@ -33,7 +34,7 @@ Alternatively you could try online, if you use a modern browser that supports We
 - Widescreen and ultra widescreen (toggleable)
 - True saving + original password import and export
 - Options + Pause menus
-- Pixel scalers + smoothing for banded gradients
+- Pixel scalers + smoothing for banded gradients (Unavailable on Dreamcast for performance reasons)
 
 ## Contributing
 
