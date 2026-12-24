@@ -13,9 +13,12 @@
 #include "gex/game/player_api.h"
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
+#include "gex/game/input_record.h"
+#include "gex/game/object.h"
 #include "gex/platform/video.h"
 #include "../src/platform/gamepad.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -104,6 +107,71 @@ bool capture(const char *dir, const char *name, gex::FrameView frame) {
 }
 
 enum class PauseFade { None, Entry, Menu, Resume, Leave };
+
+class DemoWindow final : public gex::VideoWindow {
+  public:
+    DemoWindow() {
+        if (const auto *interval = std::getenv("GEX_DEMO_TRACE_INTERVAL"))
+            trace_interval = std::max(1, std::atoi(interval));
+    }
+
+    bool pump() override {
+        return completed != 7 && frames < 60000;
+    }
+
+    bool present(gex::FrameView frame) override {
+        ++frames;
+        if (!frame.pixels || frame.width < width || frame.pitch < frame.width)
+            return false;
+        if (!gDemoShowing || !gInputRecords || !gInputRecords->playback.playing) {
+            if (active >= 0) {
+                const bool playback_ended = gDemoShowing && gInputRecords && !gInputRecords->playback.playing;
+                failed |= !playback_ended && last_hp > 0;
+                std::printf("NATIVE DEMO END %d frame=%d reason=%s\n", active, gGameFrameCounter + 1,
+                            playback_ended ? "playback-end"
+                            : last_hp <= 0 ? "player-death"
+                                           : "unexpected");
+                completed |= 1u << active;
+                active = last_checkpoint = -1;
+            }
+            return true;
+        }
+        active = gLevelStreamingRetryCount;
+        last_hp = gPlayerHitPointCount;
+        if (!(started & (1u << active))) {
+            started |= 1u << active;
+            std::printf("NATIVE DEMO START %d level=%d\n", active, gCurrentLevelIndex);
+        }
+        const int tick = gGameFrameCounter + 1;
+        if (gPlayerObject && tick % trace_interval == 0 && tick != last_checkpoint) {
+            last_checkpoint = tick;
+            std::printf("NATIVE DEMO CHECK {\"demo\":%d,\"level\":%d,\"frame\":%d,\"gob_xpos\":%d,"
+                        "\"gob_ypos\":%d,\"gob_flags\":%u,\"gob_currentFrameGroup\":%d,"
+                        "\"gob_xVel\":%d,\"gob_yVel\":%d,\"gob_currentFrameIndex\":%d,\"buttons\":%u,\"hp\":%d}\n",
+                        active, gCurrentLevelIndex, tick, gPlayerObject->gob_xpos, gPlayerObject->gob_ypos,
+                        gPlayerObject->gob_flags, gPlayerObject->gob_currentFrameGroup, gPlayerObject->gob_xVel,
+                        gPlayerObject->gob_yVel, gPlayerObject->gob_currentFrameIndex, gInputActionBits,
+                        gPlayerHitPointCount);
+        }
+        std::fflush(stdout);
+        return true;
+    }
+
+    gex::InputFrame read_actions(bool) override {
+        if (gCurrentLevelIndex == 63 && !gDemoShowing)
+            gLevelMapSelectionInitialized = 900;
+        return {};
+    }
+
+    bool passed() const {
+        return started == 7 && completed == 7 && !failed;
+    }
+
+  private:
+    unsigned frames{}, started{}, completed{};
+    int active{-1}, last_checkpoint{-1}, trace_interval{300}, last_hp{};
+    bool failed{};
+};
 
 struct MenuStep {
     unsigned char key;
@@ -588,13 +656,14 @@ class BootWindow final : public gex::VideoWindow {
 } // namespace
 
 int main(int argc, char **argv) {
+    const bool demos = argc == 3 && std::strcmp(argv[2], "--demos") == 0;
     const bool save_menu = argc == 3 && std::strcmp(argv[2], "--save-menu") == 0;
     const bool pause_menu = argc == 3 && std::strcmp(argv[2], "--pause-menu") == 0;
     const bool title_exit = argc == 3 && std::strcmp(argv[2], "--title-exit") == 0;
-    const bool exe_mode =
-        argc == 2 || save_menu || pause_menu || title_exit || (argc == 3 && std::strcmp(argv[2], "--silent") == 0);
+    const bool exe_mode = argc == 2 || save_menu || pause_menu || title_exit || demos ||
+                          (argc == 3 && std::strcmp(argv[2], "--silent") == 0);
     if (!exe_mode) {
-        std::fputs("usage: gex_boot_test GEX.exe [--silent|--save-menu|--pause-menu|--title-exit]\n", stderr);
+        std::fputs("usage: gex_boot_test GEX.exe [--silent|--save-menu|--pause-menu|--title-exit|--demos]\n", stderr);
         return 2;
     }
     const char *silent_env = std::getenv("GEX_BOOT_SILENT");
@@ -612,6 +681,15 @@ int main(int argc, char **argv) {
     if (!gex::open_sound_bank()) {
         std::fputs("GEX sound bank failed to load\n", stderr);
         return 1;
+    }
+    if (demos) {
+        DemoWindow window;
+        gex::bind_video_window(&window);
+        gex::set_sound_worker_enabled(false);
+        const int result = GameMain(1);
+        gex::bind_video_window(nullptr);
+        SND_Destroy();
+        return result == 0 && window.passed() && !nFileHandles && !gAudioDevice ? 0 : 1;
     }
 
     void *handle = nullptr;

@@ -1,11 +1,16 @@
 #include "gex/platform/video.h"
 #include "gex/game/object.h"
+#include "gex/game/object_api.h"
+#include "gex/game/collision_api.h"
+#include "gex/game/level_state.h"
+#include "gex/game/tile_attributes.h"
 #include "gex/engine/archive_file.h"
 #include "gex/platform/fs.h"
 #include "gex/platform/memory.h"
 #include "gex/engine/block_requests.h"
 #include "gex/engine/glob_scripts.h"
 #include "gex/engine/glob_runtime.h"
+#include "gex/engine/unaligned.h"
 #include "gex/game/level_directory.h"
 #include "gex/engine/parallax.h"
 #include "gex/engine/sound_bank.h"
@@ -48,6 +53,12 @@ bool test_title_controller();
 
 extern "C" {
 void DefInit(GXObject *, int);
+extern gex::LevelState *gBlockAnims;
+int collision_resolve_left_wall(GXObject *, void *);
+int collision_resolve_right_wall(GXObject *, unsigned short *);
+int collision_resolve_left_wall_for_object(GXObject *, unsigned short *);
+int collision_resolve_floor(GXObject *, unsigned char *);
+int collision_resolve_diagonal_ceiling(GXObject *, unsigned short *);
 extern char gex_string_buffer[0x2000];
 extern char *STRING_CurrentBufferPtr, *STRING_DEMO, *STRING_PRESSJUMPTOSTART;
 extern int STRING_BufferSizeRemaining;
@@ -211,6 +222,7 @@ bool test_unaligned_object_relocations() {
     put(0x12, 0x33); // GLOB animation and script link lists.
     put(0x16, 0x3b);
     put(0x1a, 1);
+    put(0x1e, 1);
     put(0x22, 0xf3);
     put(0x32, 0x73);
     put(0x3a, 0x100053);
@@ -223,6 +235,9 @@ bool test_unaligned_object_relocations() {
     put(0x9e, 0xf3);
     put(0xc6, 0xd3);
     put(0xd2, 0xe3);
+    put(0xe2, 1);
+    put(0xe6, 0x00170000);
+    put(0xea, 0xfff10000);
     put(0x104, 0x1000000);
     put(0x118, 0x201);
     put(0x230, 0x301);
@@ -241,6 +256,13 @@ bool test_unaligned_object_relocations() {
     DefInit(&object, 0);
     auto *first = static_cast<unsigned char *>(object.script_ptr(0));
     auto *second = static_cast<unsigned char *>(object.script_ptr(1));
+    object.gob_xScale = object.gob_yScale = 0x10000;
+    int hotspot_x{}, hotspot_y{};
+    const bool hotspot = GOB_GetHotSpot(&object, 0, 0, &hotspot_x, &hotspot_y) && hotspot_x == 23 * 0x10000 &&
+                         hotspot_y == -15 * 0x10000;
+    object.gob_flags |= 0x80000000u;
+    const bool flipped_hotspot = GOB_GetHotSpot(&object, 0, 0, &hotspot_x, &hotspot_y) && hotspot_x == -23 * 0x10000 &&
+                                 hotspot_y == -15 * 0x10000 && !GOB_GetHotSpot(&object, 0, 1, &hotspot_x, &hotspot_y);
     const bool ok = at(0x118) == 0x201 && at(0x230) == 0x301 && at(0x304) == 0x13 && at(0x320) == 1 && glob &&
                     glob->asset == asset + 0x12 && at(0x12) == 0x33 && at(0x16) == 0x3b && at(0x22) == 0xf3 &&
                     at(0x32) == 0x73 && at(0x3a) == 0x100053 && scripts == script_sector + 0x52 &&
@@ -251,12 +273,83 @@ bool test_unaligned_object_relocations() {
                     second == script_sector + 0x6a && !gex::glob_script_target(scripts, 2) &&
                     !gex::glob_script_target(scripts, 3) && at(0x72) == 0x83 && at(0x96) == 0xc3 && at(0x9e) == 0xf3 &&
                     at(0xc6) == 0xd3 && at(0xd2) == 0xe3 && at(0x9a) == 0 &&
-                    glob->gxlob_anims[0][0]->frames->frames[0] == asset + 0xe2;
+                    glob->gxlob_anims[0][0]->frames->frames[0] != asset + 0xe2 && hotspot && flipped_hotspot &&
+                    at(0xe2) == 1 && at(0xe6) == 0x00170000 && at(0xea) == 0xfff10000;
     gex::release_sector_table(table);
     const bool released = !gex::find_glob(packed_glob);
     if (!ok || !released)
         std::fputs("unaligned object relocations did not preserve links, script targets or archive lifetime\n", stderr);
     return ok && released;
+}
+
+bool test_collision_contours() {
+    alignas(int) unsigned char storage[17]{}, links[514 * 4]{}, heights[32]{};
+    auto *block = storage + 1;
+    gex::write_archive_half(block + 2, 0x0102);
+    gex::write_archive_word(links + 0x0102 * 4, 1);
+    std::fill(std::begin(heights), std::end(heights), 8);
+    unsigned char *sectors[]{heights};
+    gex::LevelState level{};
+    level.sectors = sectors;
+    level.contour_links = links;
+    auto *saved_level = gBlockAnims;
+    auto *saved_player = gPlayerObject;
+    const int saved_count = gPlayerTileCollisionContactCount;
+    const int saved_surface = gPlayerTileCollisionSurfaceHeight;
+    gBlockAnims = &level;
+    const struct {
+        int (*resolve)(GXObject *, unsigned char *);
+        bool player;
+        int x, y;
+    } cases[]{
+        {[](GXObject *o, unsigned char *b) { return collision_resolve_left_wall(o, b); }, true, 0x5fffff, 108 << 16},
+        {[](GXObject *o, unsigned char *b) {
+             return collision_resolve_right_wall(o, reinterpret_cast<unsigned short *>(b));
+         },
+         true, 64 << 16, 108 << 16},
+        {collision_resolve_floor, true, 69 << 16, 104 << 16},
+        {[](GXObject *o, unsigned char *b) {
+             return collision_resolve_left_wall_for_object(o, reinterpret_cast<unsigned short *>(b));
+         },
+         false, 96 << 16, 108 << 16},
+        {[](GXObject *o, unsigned char *b) {
+             return collision_resolve_right_wall_for_object(o, reinterpret_cast<unsigned short *>(b));
+         },
+         false, 0x3fffff, 108 << 16},
+        {[](GXObject *o, unsigned char *b) {
+             return collision_resolve_floor_for_object(o, reinterpret_cast<unsigned short *>(b));
+         },
+         false, 69 << 16, 104 << 16},
+    };
+    bool ok = true;
+    for (const auto &test : cases) {
+        GXObject object{};
+        object.gob_xpos = object.gob_extra180[1] = 69 << 16;
+        object.gob_ypos = object.gob_extra180[2] = 108 << 16;
+        gPlayerObject = test.player ? &object : nullptr;
+        gPlayerTileCollisionContactCount = 0;
+        gPlayerTileCollisionSurfaceHeight = -1;
+        ok &= test.resolve(&object, block) == 1 && object.gob_xpos == test.x && object.gob_ypos == test.y;
+    }
+    if (ok) {
+        const auto flags = gex_tile_attributes[1].flags;
+        gex_tile_attributes[1].flags = 0x01000000;
+        gex::write_archive_half(block + 6, 1);
+        GXObject object{};
+        object.gob_ypos = object.gob_extra180[2] = 99 << 16;
+        object.gob_extra180[1] = 69 << 16;
+        gPlayerObject = nullptr;
+        ok &= collision_resolve_diagonal_ceiling(&object, reinterpret_cast<unsigned short *>(block)) == 1 &&
+              object.gob_ypos == 101 << 16 && object.gob_bottomEdge == 101 << 16;
+        gex_tile_attributes[1].flags = flags;
+    }
+    gBlockAnims = saved_level;
+    gPlayerObject = saved_player;
+    gPlayerTileCollisionContactCount = saved_count;
+    gPlayerTileCollisionSurfaceHeight = saved_surface;
+    if (!ok)
+        std::fputs("packed contour IDs or diagonal tile attributes changed collision responses\n", stderr);
+    return ok;
 }
 
 bool test_unaligned_parallax() {
@@ -613,6 +706,8 @@ bool test_retail_sound_bank(const char *path) {
 } // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--collision-contours") == 0)
+        return test_collision_contours() ? 0 : 1;
 #if defined(GEX_HAS_TITLE_DATA) && defined(GEX_HAS_VOICE_SITUATIONS)
     if (argc == 3 && std::strcmp(argv[1], "--retail-title") == 0)
         return gex::load_retail_strings(argv[2]) && test_title_controller() ? 0 : 1;
@@ -651,7 +746,7 @@ int main(int argc, char **argv) {
     if (argc != 1) {
         std::fputs("usage: gex_cdio_test [--retail [level metadata file [demo sequence file]] | "
                    "--retail-selector | --retail-title string file | --retail-window | "
-                   "--retail-sfx sound size file | --retail-strings string file]\n",
+                   "--retail-sfx sound size file | --retail-strings string file | --collision-contours]\n",
                    stderr);
         return 2;
     }

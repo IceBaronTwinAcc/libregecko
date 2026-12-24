@@ -15,6 +15,7 @@ target_compile_definitions(native-script-callbacks PRIVATE GEX_NATIVE_SCRIPT_PRO
 
 add_executable(native-runtime "${port}/tests/native_runtime.cpp"
     "${port}/tests/native_blocks.cpp"
+    "${port}/tests/native_motion_paths.cpp" "${port}/src/game/objects/object_advance_motion_path.cpp"
     "${port}/src/engine/archive/bloc_init_table.cpp" "${port}/src/engine/archive/bloc_loaded.cpp"
     "${port}/src/engine/archive/bloc_block_loader.cpp" "${port}/src/engine/archive/bloc_free_blocks.cpp"
     "${port}/tests/glob_extras.cpp" "${port}/src/game/objects/gob_extra_resolve.cpp"
@@ -57,6 +58,8 @@ target_compile_definitions(native-retail-data PRIVATE GEX_NATIVE_RETAIL_PROBE)
 add_executable(native-dc-textures "${port}/tests/dreamcast_texture_memory.cpp"
     "${port}/src/platform/dreamcast/texture_memory.cpp")
 add_executable(native-dc-audio "${port}/tests/dreamcast_audio_gain.cpp")
+add_executable(native-wii-audio "${port}/tests/wii_audio_resampling.cpp")
+target_compile_features(native-wii-audio PRIVATE cxx_std_17)
 target_compile_features(native-dc-audio PRIVATE cxx_std_17)
 target_include_directories(native-dc-textures PRIVATE "${port}/include")
 target_compile_features(native-dc-textures PRIVATE cxx_std_17)
@@ -89,6 +92,7 @@ endforeach()
 enable_testing()
 add_test(NAME native-dc-textures COMMAND native-dc-textures)
 add_test(NAME native-dc-audio COMMAND native-dc-audio)
+add_test(NAME native-wii-audio COMMAND native-wii-audio)
 add_test(NAME native-script-callbacks COMMAND native-script-callbacks)
 add_test(NAME native-runtime COMMAND native-runtime)
 add_test(NAME native-vram COMMAND native-vram)

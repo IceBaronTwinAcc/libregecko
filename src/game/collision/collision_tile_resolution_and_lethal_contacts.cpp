@@ -1,5 +1,6 @@
 #include "gex/game/globals.h"
 #include "gex/engine/unaligned.h"
+#include "gex/engine/block_requests.h"
 #include "gex/game/gob.h"
 #include "gex/engine/audio_api.h"
 #include "gex/engine/debug.h"
@@ -544,8 +545,9 @@ extern "C" void collision_processing(GXObject *player)
                         break;
                     case 1:
                         if (player->gob_currentFrameIndex >= 0) {
-                            paletteColor = gex::load_native_u16(gCollisionEffectPalettePointers[gPlayerTileContactType] +
-                                                                gPlayerCollisionRecoveryPending * 2 + 4);
+                            paletteColor =
+                                gex::load_native_u16(gCollisionEffectPalettePointers[gPlayerTileContactType] +
+                                                     gPlayerCollisionRecoveryPending * 2 + 4);
                             if (paletteColor == 0xffff) {
                                 gPlayerCollisionRecoveryPending = 0;
                             }
@@ -840,7 +842,7 @@ int collision_resolve_floor_for_object(GXObject *gob, unsigned short *block) {
     unsigned int xoffset;
     int yoffset;
     int height;
-    id = block[1];
+    id = gex::archive_half(reinterpret_cast<const unsigned char *>(block) + 2);
     xoffset = gob->gob_extra180[1] & 0x1fffff;
     yoffset = gob->gob_extra180[2] & 0x1fffff;
     if (!(id & 0xfff)) {

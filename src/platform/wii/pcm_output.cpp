@@ -1,4 +1,5 @@
 #include "../pcm_output_state.h"
+#include "pcm_resampler.h"
 #include "gex/platform/timer.h"
 
 #include <asndlib.h>
@@ -45,10 +46,16 @@ class WiiPcmOutput final : public PcmOutput {
 
     void run() {
         unsigned index = 0;
-        render(buffers[index], sizeof(buffers[index]));
+        const auto fill = [&](unsigned buffer) {
+            resampler.render(buffers[buffer], sizeof(buffers[buffer]) / 4,
+                             [this](std::int16_t *samples, std::size_t bytes) {
+                                 render(reinterpret_cast<std::uint8_t *>(samples), bytes);
+                             });
+        };
+        fill(index);
         DCFlushRange(buffers[index], sizeof(buffers[index]));
-        if (ASND_SetVoice(0, VOICE_STEREO_16BIT_BE, pcm_output_rate, 0, buffers[index], sizeof(buffers[index]),
-                          MAX_VOLUME, MAX_VOLUME, [](s32) {}) != SND_OK)
+        if (ASND_SetVoice(0, VOICE_STEREO_16BIT_BE, gex::wii::PcmResampler::output_rate, 0, buffers[index],
+                          sizeof(buffers[index]), MAX_VOLUME, MAX_VOLUME, [](s32) {}) != SND_OK)
             std::abort();
         while (!stopped()) {
             index ^= 1;
@@ -56,7 +63,7 @@ class WiiPcmOutput final : public PcmOutput {
                 gex_sleep(1);
             if (stopped())
                 break;
-            render(buffers[index], sizeof(buffers[index]));
+            fill(index);
             DCFlushRange(buffers[index], sizeof(buffers[index]));
             // Readiness does not include pending DSP updates. Retry the same PCM without advancing the mixer.
             while (!stopped() && ASND_AddVoice(0, buffers[index], sizeof(buffers[index])) != SND_OK) {
@@ -67,7 +74,8 @@ class WiiPcmOutput final : public PcmOutput {
         }
     }
 
-    alignas(32) std::uint8_t buffers[2][4096]{};
+    alignas(32) std::int16_t buffers[2][2048]{};
+    gex::wii::PcmResampler resampler{pcm_output_rate};
     std::thread worker;
     bool initialized{};
 };

@@ -4,6 +4,7 @@
 #include "gex/game/level_api.h"
 #include "gex/game/player_api.h"
 #include "gex/engine/unaligned.h"
+#include "gex/engine/block_requests.h"
 extern "C" {
 
 int collision_resolve_floor(GXObject *object, unsigned char *block) {
@@ -15,7 +16,7 @@ int collision_resolve_floor(GXObject *object, unsigned char *block) {
     if (object != gPlayerObject) {
         return collision_resolve_floor_for_object(object, reinterpret_cast<unsigned short *>(block));
     }
-    id = gex::load_native_u16(block + 2);
+    id = gex::archive_half(block + 2);
     xOffset = (unsigned int)object->gob_extra180[1] & 0x1fffff;
     yOffset = (unsigned int)object->gob_extra180[2] & 0x1fffff;
     if ((id & 0xfff) == 0) {

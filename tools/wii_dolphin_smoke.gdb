@@ -13,6 +13,7 @@ continue
 condition 1
 python
 import os
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -53,6 +54,25 @@ def screenshot(name):
                 component = (pixel >> shift) & 31
                 rgb.append((component << 3) | (component >> 2))
     (state / (name + ".ppm")).write_bytes(f"P6\n{width} 224\n255\n".encode() + rgb)
+    window = gdb.parse_and_eval("display").cast(
+        gdb.lookup_type("(anonymous namespace)::WiiVideoWindow").pointer()).dereference()
+    mode = window["mode"].dereference()
+    video = {key: int(mode[key]) for key in ("fbWidth", "efbHeight", "xfbHeight", "viHeight", "viYOrigin")}
+    video["wide"] = bool(window["display_wide"])
+    (state / "video-mode.json").write_text(json.dumps(video, indent=2))
+    if name == "gameplay":
+        stride = video["fbWidth"] * 2
+        xfb = bytes(gdb.selected_inferior().read_memory(
+            window["buffers"][int(window["current"])], stride * video["xfbHeight"]))
+        (state / "gameplay-xfb.yuyv").write_bytes(xfb)
+        assert video["efbHeight"] == video["xfbHeight"], "Fractional GX copy scaling remains"
+        top = (video["xfbHeight"] - 448) // 2
+        assert all(xfb[y * stride:(y + 1) * stride] == xfb[(y + 1) * stride:(y + 2) * stride]
+                   for y in range(top, top + 448, 2)), "GX pixels do not have uniform two-row heights"
+        assert len({xfb[y * stride:(y + 1) * stride] for y in range(top, top + 448)}) > 20, (
+            "GX integer-scaling check captured an empty image")
+        borders = xfb[:top * stride] + xfb[(top + 448) * stride:]
+        assert all(y == 16 for y in borders[::2]), "GX presentation did not leave black integer-scaling borders"
     subprocess.run(
         [os.environ["GEX_WII_PYTHON"], "-c",
          "import sys; from PIL import ImageGrab; ImageGrab.grab().save(sys.argv[1])",

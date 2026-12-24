@@ -34,10 +34,15 @@ def main():
     parser.add_argument("--work-dir", type=Path, default=root / "bin/Wii/Debug")
     parser.add_argument("--cpu", choices=("jit", "interpreter"), default="jit")
     parser.add_argument("--controller", choices=("gamecube", "nunchuk"), default="gamecube")
+    parser.add_argument("--display-aspect", choices=("4:3", "16:9"), default="4:3")
+    parser.add_argument("--scenario", choices=("gameplay", "demos"), default="gameplay")
+    parser.add_argument("--demo-reference", type=Path, help="Native --demos log to compare gameplay and exit frames")
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
+    if args.demo_reference and (args.scenario != "demos" or not args.demo_reference.is_file()):
+        parser.error("--demo-reference requires the demos scenario and an existing native log")
     build = args.build_dir.resolve()
-    for path in (args.sd_image, build / "Gex.elf", build / "Gex.dol"):
+    for path in (args.sd_image, build / "Gex.elf", build / "boot.dol"):
         if not path.is_file():
             parser.error(f"Missing input: {path}")
     for tool in ("Xvfb", "dolphin-emu", "gdb"):
@@ -83,6 +88,8 @@ def main():
     env = dict(os.environ, QT_QPA_PLATFORM="xcb", SDL_AUDIODRIVER="dummy", TMPDIR=str(state / "tmp"),
                XDG_RUNTIME_DIR=str(state), GEX_WII_SMOKE_DIR=str(state), GEX_WII_PYTHON=sys.executable,
                GEX_WII_CONTROLLER=args.controller)
+    if args.demo_reference:
+        env["GEX_WII_DEMO_REFERENCE"] = str(args.demo_reference.resolve())
     processes = []
     try:
         read, write = os.pipe()
@@ -114,6 +121,7 @@ def main():
             "Analytics.Enabled": False,
             "Analytics.PermissionAsked": True,
             "Interface.ConfirmStop": False,
+            "Interface.OnScreenDisplayMessages": False,
             "Input.BackgroundInput": True,
             "DSP.Backend": "No audio output",
             "DSP.Muted": True,
@@ -122,7 +130,10 @@ def main():
         with (state / "dolphin.log").open("w") as log:
             dolphin = subprocess.Popen(
                 ["dolphin-emu", "--batch", "--debugger", "--user=" + str(profile),
-                 "--exec=" + str(build / "Gex.dol"), "--video_backend=OGL"]
+                 "--exec=" + str(build / "boot.dol"), "--video_backend=OGL",
+                 f"--config=SYSCONF.IPL.AR={int(args.display_aspect == '16:9')}",
+                 "--config=Graphics.Hacks.XFBToTextureEnable=False",
+                 "--config=Graphics.Hacks.DeferEFBCopies=False"]
                 + [f"--config=Dolphin.{key}={value}" for key, value in overrides.items()],
                 env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             )
@@ -135,7 +146,9 @@ def main():
             with (state / "gdb.log").open("w") as debug_log:
                 debugger = subprocess.Popen(
                     ["gdb", "--nx", "--nh", "--batch", str(build / "Gex.elf"),
-                     "-ex", "target remote " + str(socket), "-x", str(root / "tools/wii_dolphin_smoke.gdb")],
+                     "-ex", "target remote " + str(socket), "-x",
+                     str(root / "tools" / ("wii_dolphin_demos.gdb" if args.scenario == "demos"
+                                          else "wii_dolphin_smoke.gdb"))],
                     env=env, stdout=debug_log, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 processes.append(debugger)

@@ -144,7 +144,7 @@ cmake --build --preset wii
 ```
 
 The `gex_wii` target produces `build/wii/Gex.elf` (including debug symbols)
-and `build/wii/Gex.dol`. The preset uses the official devkitPro Wii CMake
+and `build/wii/boot.dol`. The preset uses the official devkitPro Wii CMake
 toolchain and the software renderer; GX presents the RGB555 framebuffer
 through a nearest-filtered RGB565 texture. It does not use or change the
 Dreamcast renderer.
@@ -286,7 +286,7 @@ mkdir -p bin/DC/Release
 TMPDIR="$PWD/bin/DC/Release" mkdcdisc -N -n Gex \
   -e "$PWD/build/dreamcast/gex_dc.elf" -f "$retail/GEX.exe" \
   -d "$retail/IDL" -d "$retail/LEV" -d "$retail/SFX" \
-  -d "$retail/MUS" -d "$retail/VFX" -o "$PWD/bin/DC/Release/gex.cdi"
+  -d "$retail/MUS" -d "$retail/VFX" -o "$PWD/bin/DC/Release/disc.cdi"
 ```
 
 Omit the `MUS` and `VFX` arguments if those optional folders are absent.
@@ -299,7 +299,7 @@ using **File > Upload notebook** and supply your own retail `gex.zip`. The
 notebook downloads `gex_dc.elf` from the latest public GitHub release and
 checks its size and GitHub-reported SHA-256 digest. The latest release must
 include this file. Colab processes the files in its hosted runtime and
-exposes `gex.cdi` in the Files sidebar for private download.
+exposes `disc.cdi` in the Files sidebar for private download.
 
 When publishing a release, attach the retail-data-free Dreamcast executable
 as `gex_dc.elf` to the release designated **Latest**, with its matching

@@ -4,6 +4,7 @@
 #include "gex/game/collision_api.h"
 #include "gex/game/level_api.h"
 #include "gex/game/player_api.h"
+#include "gex/engine/block_requests.h"
 extern "C" {
 
 int collision_resolve_right_wall(GXObject *gob, unsigned short *block) {
@@ -12,7 +13,7 @@ int collision_resolve_right_wall(GXObject *gob, unsigned short *block) {
     int height;
     if (gob != gPlayerObject)
         return collision_resolve_right_wall_for_object(gob, block);
-    id = block[1];
+    id = gex::archive_half(reinterpret_cast<const unsigned char *>(block) + 2);
     offset = gob->gob_extra180[1] & 0x1fffff;
     if (!(id & 0xfff)) {
         gPlayerTileCollisionContactCount++;

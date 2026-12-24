@@ -5,6 +5,7 @@
 #include "gex/game/collision_api.h"
 #include "gex/game/level_api.h"
 #include "gex/game/player_api.h"
+#include "gex/engine/block_requests.h"
 
 // --- collision_resolve_left_wall ---
 extern "C" {
@@ -17,7 +18,7 @@ int collision_resolve_left_wall(GXObject *object, void *block) {
     if (gPlayerObject != object) {
         return collision_resolve_left_wall_for_object(object, reinterpret_cast<unsigned short *>(block));
     }
-    id = gex::byte_offset_ref<unsigned short>((char *)block + 2);
+    id = gex::archive_half(static_cast<const unsigned char *>(block) + 2);
     xOffset = (unsigned int)object->gob_extra180[1] & 0x1fffff;
     if ((id & 0xfff) == 0) {
         gPlayerTileCollisionContactCount++;

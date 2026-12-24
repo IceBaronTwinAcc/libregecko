@@ -2,6 +2,8 @@
 #include "gex/game/object.h"
 #include "gex/game/collision_api.h"
 #include "gex/game/globals.h"
+#include "gex/game/tile_attributes.h"
+#include "gex/engine/block_requests.h"
 extern "C" {
 // VC4 orders commutative operands/registers by internal symbol numbering,
 
@@ -13,7 +15,8 @@ int collision_resolve_diagonal_ceiling(GXObject *gob, unsigned short *block) {
     xoffset = gob->gob_extra180[1] & 0x1fffff;
     checkYPosition = gob->gob_extra180[2];
     yoffset = checkYPosition & 0x1fffff;
-    switch (gex::tile_attribute_table()[block[3]].flags & 0xf000000) {
+    const auto type = gex::archive_half(reinterpret_cast<const unsigned char *>(block) + 6);
+    switch (gex_tile_attributes[type].flags & 0xf000000) {
     case 0x1000000:
         if (yoffset <= xoffset) {
             gob->gob_ypos += xoffset - yoffset;

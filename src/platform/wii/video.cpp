@@ -1,4 +1,5 @@
 #include "wii_platform.h"
+#include "video_layout.h"
 #include "gex/game/settings.h"
 #include "gex/engine/render_api.h"
 
@@ -17,7 +18,15 @@ constexpr int texture_width = 640, texture_height = 480;
 class WiiVideoWindow final : public gex::VideoWindow {
   public:
     bool init() {
-        mode = VIDEO_GetPreferredMode(nullptr);
+        render_mode = *VIDEO_GetPreferredMode(nullptr);
+        mode = &render_mode;
+        if (mode->xfbHeight != mode->efbHeight) {
+            // PAL's fractional EFB-to-XFB copy would undo integer pixel sizing.
+            const auto vi_height = mode->viHeight * mode->efbHeight / mode->xfbHeight;
+            mode->viYOrigin += (mode->viHeight - vi_height) / 2;
+            mode->viHeight = vi_height;
+            mode->xfbHeight = mode->efbHeight;
+        }
         for (auto &buffer : buffers) {
             buffer = SYS_AllocateFramebuffer(mode);
             if (!buffer)
@@ -100,11 +109,14 @@ class WiiVideoWindow final : public gex::VideoWindow {
     bool present(gex::FrameView frame) override {
         if (!frame.pixels || frame.pitch < frame.width)
             return false;
-        return upload(frame.width, height, [&](int x, int y) {
-            const unsigned p = frame.pixels[y * frame.pitch + x];
-            const unsigned green = (p >> 5) & 31;
-            return ((p & 31) << 11) | (green << 6) | ((green >> 4) << 5) | ((p >> 10) & 31);
-        });
+        return upload(
+            frame.width, height,
+            [&](int x, int y) {
+                const unsigned p = frame.pixels[y * frame.pitch + x];
+                const unsigned green = (p >> 5) & 31;
+                return ((p & 31) << 11) | (green << 6) | ((green >> 4) << 5) | ((p >> 10) & 31);
+            },
+            true);
     }
 
     bool present_rgb(gex::RgbFrameView frame) override {
@@ -117,22 +129,21 @@ class WiiVideoWindow final : public gex::VideoWindow {
     }
 
     void set_aspect_ratio(int aspect) override {
-        const bool display_wide = CONF_GetAspectRatio() == CONF_ASPECT_16_9;
+        display_wide = CONF_GetAspectRatio() == CONF_ASPECT_16_9;
         const bool content_wide = aspect == GEX_ASPECT_16_9 || (aspect == GEX_ASPECT_DISPLAY && display_wide);
         gex_renderer_set_viewport_width(content_wide ? 398 : 320);
-        left = top = 0;
-        right = bottom = 1;
+        viewport = {};
         if (display_wide && !content_wide) {
-            left = 0.125f;
-            right = 0.875f;
+            viewport.left = 0.125f;
+            viewport.right = 0.875f;
         } else if (!display_wide && content_wide) {
-            top = 0.125f;
-            bottom = 0.875f;
+            viewport.top = 0.125f;
+            viewport.bottom = 0.875f;
         }
     }
 
   private:
-    template <typename Pixel> bool upload(int width, int height, Pixel pixel) {
+    template <typename Pixel> bool upload(int width, int height, Pixel pixel, bool integer_scale = false) {
         if (width <= 0 || width > texture_width || height <= 0 || height > texture_height)
             return false;
         GX_DrawDone();
@@ -150,14 +161,17 @@ class WiiVideoWindow final : public gex::VideoWindow {
         GX_InitTexObjLOD(&texture, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
         GX_LoadTexObj(&texture, GX_TEXMAP0);
         const float u = static_cast<float>(width) / tw, v = static_cast<float>(height) / th;
+        const auto fitted = integer_scale ? gex::wii::integer_viewport(width, height, mode->fbWidth, mode->efbHeight,
+                                                                       display_wide, viewport)
+                                          : viewport;
         GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
-        GX_Position3f32(left, top, 0);
+        GX_Position3f32(fitted.left, fitted.top, 0);
         GX_TexCoord2f32(0, 0);
-        GX_Position3f32(right, top, 0);
+        GX_Position3f32(fitted.right, fitted.top, 0);
         GX_TexCoord2f32(u, 0);
-        GX_Position3f32(right, bottom, 0);
+        GX_Position3f32(fitted.right, fitted.bottom, 0);
         GX_TexCoord2f32(u, v);
-        GX_Position3f32(left, bottom, 0);
+        GX_Position3f32(fitted.left, fitted.bottom, 0);
         GX_TexCoord2f32(0, v);
         GX_End();
         GX_DrawDone();
@@ -170,12 +184,12 @@ class WiiVideoWindow final : public gex::VideoWindow {
         return true;
     }
 
-    GXRModeObj *mode{};
+    GXRModeObj render_mode{}, *mode{};
     void *buffers[2]{}, *fifo{};
     std::uint16_t *pixels{};
     unsigned current{};
-    bool initialized{};
-    float left{}, top{}, right{1}, bottom{1};
+    bool initialized{}, display_wide{};
+    gex::wii::VideoViewport viewport;
 };
 
 } // namespace

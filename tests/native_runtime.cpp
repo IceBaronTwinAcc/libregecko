@@ -42,6 +42,7 @@ bool test_native_cache_release();
 bool test_native_cache_owners();
 bool test_native_unpack();
 bool test_native_blocks();
+bool test_native_motion_paths();
 
 namespace {
 unsigned draws;
@@ -125,6 +126,7 @@ int main() {
     ok &= test_native_cache_owners();
     ok &= test_native_unpack();
     ok &= test_native_blocks();
+    ok &= test_native_motion_paths();
     if (!ok)
         std::fputs("native archive pointers, fixed-point wrapping or script return lifetimes differ\n", stderr);
     return ok ? 0 : 1;

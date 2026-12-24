@@ -6,6 +6,7 @@
 #include "gex/platform/fs.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <new>
 #include <unordered_map>
 
@@ -15,7 +16,7 @@ void gob_resolve_extra_texture_materials(unsigned char *);
 }
 
 namespace {
-enum class Kind { glob, frame, extra, frame_links, array };
+enum class Kind { glob, frame, extra, frame_links, hit_boxes, contour, hotspots, array };
 struct AllocationKey {
     unsigned char **sectors;
     const unsigned char *asset;
@@ -88,6 +89,55 @@ size_t list_length(const unsigned char *list) {
     return count;
 }
 
+unsigned char *hit_boxes(unsigned char **sectors, const unsigned char *asset) {
+    if (!asset)
+        return nullptr;
+    if (auto *result = existing<int32_t>(sectors, asset, Kind::hit_boxes))
+        return reinterpret_cast<unsigned char *>(result);
+    size_t count = 0;
+    while (gex::archive_word(asset + count * 16) != 0x80000000u) {
+        if (++count >= gex::retail_block_bytes / 16)
+            invalid("Invalid GLOB animation frame");
+    }
+    const size_t words = count * 4 + 1;
+    auto *result = allocate<int32_t>(sectors, asset, Kind::hit_boxes, words);
+    for (size_t i = 0; i < words; ++i)
+        result[i] = gex::signed_word_value(gex::archive_word(asset + i * 4));
+    return reinterpret_cast<unsigned char *>(result);
+}
+
+unsigned char *contour(unsigned char **sectors, const unsigned char *asset) {
+    if (!asset)
+        return nullptr;
+    if (auto *result = existing<uint32_t>(sectors, asset, Kind::contour))
+        return reinterpret_cast<unsigned char *>(result);
+    const auto width = gex::archive_word(asset + 8);
+    if (width > gex::retail_block_bytes - 13)
+        invalid("Invalid GLOB animation frame");
+    const size_t bytes = 12 + width + 1;
+    auto *result = allocate<uint32_t>(sectors, asset, Kind::contour, (bytes + 3) / 4);
+    for (unsigned i = 0; i < 3; ++i)
+        result[i] = gex::archive_word(asset + i * 4);
+    auto *data = reinterpret_cast<unsigned char *>(result);
+    std::memcpy(data + 12, asset + 12, width + 1);
+    return data;
+}
+
+unsigned char *hotspots(unsigned char **sectors, const unsigned char *asset) {
+    if (!asset)
+        return nullptr;
+    if (auto *result = existing<int32_t>(sectors, asset, Kind::hotspots))
+        return reinterpret_cast<unsigned char *>(result);
+    const auto count = gex::archive_word(asset);
+    if (count >= gex::retail_block_bytes / 8)
+        invalid("Invalid GLOB animation frame");
+    const size_t words = count * 2 + 1;
+    auto *result = allocate<int32_t>(sectors, asset, Kind::hotspots, words);
+    for (size_t i = 0; i < words; ++i)
+        result[i] = gex::signed_word_value(gex::archive_word(asset + i * 4));
+    return reinterpret_cast<unsigned char *>(result);
+}
+
 GlobExtra *extra(unsigned char **sectors, const unsigned char *asset) {
     if (auto *result = existing<GlobExtra>(sectors, asset, Kind::extra))
         return result;
@@ -112,7 +162,7 @@ GXObFrame *frame(unsigned char **sectors, const unsigned char *asset) {
     result->word4 = gex::archive_word(asset + 4);
     result->word8 = gex::archive_word(asset + 8);
     result->word12 = gex::archive_word(asset + 12);
-    result->data = reference(sectors, asset + 16);
+    result->data = hit_boxes(sectors, reference(sectors, asset + 16));
     const auto *links = reference(sectors, asset + 20);
     if (links) {
         auto *runtime = existing<GlobFrameLinks>(sectors, links, Kind::frame_links);
@@ -126,7 +176,7 @@ GXObFrame *frame(unsigned char **sectors, const unsigned char *asset) {
                 const size_t count = runtime->last < 0 ? 0 : static_cast<size_t>(runtime->last) + 1;
                 runtime->frames = allocate<unsigned char *>(sectors, nullptr, Kind::array, count + 1);
                 for (size_t i = 0; i < count; ++i)
-                    runtime->frames[i] = reference(sectors, entries + i * 4);
+                    runtime->frames[i] = hotspots(sectors, reference(sectors, entries + i * 4));
             }
         }
         result->frames = runtime;
@@ -141,7 +191,7 @@ GXObFrame *frame(unsigned char **sectors, const unsigned char *asset) {
     if (result->flags & 1u)
         result->hotspot_a = reference(sectors, asset + 28);
     if (result->flags & 2u)
-        result->hotspot_b = reference(sectors, asset + 32);
+        result->hotspot_b = contour(sectors, reference(sectors, asset + 32));
     return result;
 }
 } // namespace

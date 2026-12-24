@@ -2,13 +2,14 @@
 #include "gex/game/object.h"
 #include "gex/game/collision_api.h"
 #include "gex/game/level_api.h"
+#include "gex/engine/block_requests.h"
 extern "C" {
 
 int collision_resolve_left_wall_for_object(GXObject *gob, unsigned short *block) {
     unsigned int id;
     unsigned int offset;
     int height;
-    id = block[1];
+    id = gex::archive_half(reinterpret_cast<const unsigned char *>(block) + 2);
     offset = gob->gob_extra180[1] & 0x1fffff;
     if (!(id & 0xfff)) {
         gob->gob_xpos += 0x200000 - offset;

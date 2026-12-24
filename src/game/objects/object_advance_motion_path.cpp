@@ -1,6 +1,7 @@
 #include "gex/game/object.h"
 #include "gex/game/player_api.h"
 #include "gex/game/globals.h"
+#include "gex/engine/archive_file.h"
 
 extern "C" void object_advance_motion_path(GXObject *object) {
     unsigned int flags;
@@ -49,7 +50,7 @@ extern "C" void object_advance_motion_path(GXObject *object) {
             const unsigned char *path = object->path_start();
             const unsigned char *point;
             if (flags & 8) {
-                point = path + *reinterpret_cast<const unsigned short *>(path);
+                point = path + gex::archive_half(path);
                 dx = static_cast<signed char>(point[0]);
                 dy = static_cast<signed char>(point[1]);
                 cursor = point - 2;
