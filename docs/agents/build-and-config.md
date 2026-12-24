@@ -16,7 +16,7 @@ SDKs before changing application code.
 
 ## Core CMake Options
 
-- `GEX_PLATFORM_BACKEND`: `AUTO` | `SDL2` | `UWP` | `DREAMCAST` | `NULL`.
+- `GEX_PLATFORM_BACKEND`: `AUTO` | `SDL2` | `UWP` | `DREAMCAST` | `WII` | `NULL`.
 - `GEX_RENDERER_BACKEND`: `SOFTWARE` by default, `CUSTOM` by default on Dreamcast.
 - `GEX_ENABLE_FFMPEG`: controls FFmpeg on Linux/SDL2, Win32, UWP, and macOS. Android and Emscripten detect it regardless of that option. In either case, all five static archives (`libavformat.a`, `libavcodec.a`, `libswscale.a`, `libswresample.a`, `libavutil.a`) must exist under the target-specific prefix. Check the configure log and the relevant branch of `CMakeLists.txt`. Dreamcast uses libmpeg2; `NULL` uses neither.
 - `GEX_WASM_THREADS`: on by default for Emscripten. Build `OFF` in a separate directory for the browser fallback. Each variant needs matching FFmpeg archives when FMV playback is included.
@@ -31,6 +31,7 @@ SDKs before changing application code.
 | `linux-alignment` | 32-bit Linux (`-m32 -fsanitize=alignment`). |
 | `mingw` | 64-bit Windows cross-build (`cmake/mingw-x64.cmake`). |
 | `dreamcast` | Sega Dreamcast (`DREAMCAST` + `CUSTOM` renderer, KOS toolchain). |
+| `wii` | Nintendo Wii (`WII` + `SOFTWARE` renderer, official devkitPro toolchain, RelWithDebInfo). |
 
 Non-preset build directory names are conventions, not presets. For staging and
 testing final artifacts, see [Packaging & Release](release-and-packaging.md).
@@ -41,6 +42,7 @@ testing final artifacts, see [Packaging & Release](release-and-packaging.md).
 - CMake target `gex_uwp` → outputs `Gex.exe` (referenced by `uwp/AppxManifest.xml`).
 - CMake target `gex_web` → outputs `gex_web_threaded.js` + `.wasm` by default, or `gex_web.js` + `.wasm` with `GEX_WASM_THREADS=OFF`.
 - CMake target `gex_dc` → outputs `gex_dc.elf`.
+- CMake target `gex_wii` → outputs `Gex.elf` and `Gex.dol` through `ogc_create_dol`.
 - CMake target `main` (Android) → outputs `libmain.so`.
 
 ## Build Pitfalls (Do Not Break These)

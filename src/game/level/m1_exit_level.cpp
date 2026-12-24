@@ -9,9 +9,7 @@
 #include "gex/engine/audio_api.h"
 #include "gex/game/level_api.h"
 #include "gex/game/object_api.h"
-#ifdef __EMSCRIPTEN__
 #include "gex/platform/timer.h"
-#endif
 
 extern "C" {
 
@@ -43,16 +41,13 @@ void M1_ExitLevel(void *level) {
     if (!gLevelM1ExitLevelStateFlag) {
         if (gLevelStartDoorId <= 0 || gCurrentLevelIndex != gLevelLoadedLevelIndex) {
             while (!voice_poll_load_completion())
-                ;
-            while (!VFX_VoiceFinished()) {
-#ifdef __EMSCRIPTEN__
                 gex_sleep(1);
-#endif
-            }
+            while (!VFX_VoiceFinished())
+                gex_sleep(1);
             VFX_Reset();
             VSIT_UnforceVoiceSituation();
             while (!IDL_Resolve())
-                ;
+                gex_sleep(1);
             IDL_Free();
         }
         if (gDemoShowing) {

@@ -1465,7 +1465,7 @@ def generate_runtime_loader(inventory, source_root):
         f'            const uint8_t *p = buf.data() + (va - {STATIC_START:#010x}u);',
         '            for (std::size_t i = 0; i < count; ++i) dst[i] = read_le32(p + i * 4u);',
         '        };',
-        f'        read_words(0x460258u, {sym("DAT_00460258")}, {(0x460674 - 0x460258) // 4}u);',
+        f'        std::memcpy({sym("DAT_00460258")}, buf.data(), 0x460674u - 0x460258u);',
         f'        read_words(0x460674u, &{sym("DAT_00460674")}, 1u);',
         f'        read_words(0x460678u, {sym("DAT_00460678")}, {(0x460688 - 0x460678) // 4}u);',
         f'        std::memcpy(gStaticPalette_460688, buf.data() + (0x460688u - {STATIC_START:#010x}u), 40u);',

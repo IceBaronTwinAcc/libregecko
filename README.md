@@ -45,10 +45,16 @@ I probably won't be accepting pull requests but feel free to report how the game
 
 | Software | Purpose | License |
 | --- | --- | --- |
-| [SDL2](https://www.libsdl.org/) | Windowing, 2D rendering, audio, and input | zlib License |
+| [SDL2](https://www.libsdl.org/) | Windowing, audio, and input on most platforms| zlib License |
 | [FFmpeg](https://ffmpeg.org/) | Video playback on most platforms | LGPLv2.1-or-later|
-| [libmpeg2](https://libmpeg2.sourceforge.net/) | Video decoding on Sega Dreamcast | GPLv2-or-later |
-| [KallistiOS](https://github.com/KallistiOS/KallistiOS) | Sega Dreamcast platform SDK and toolchain | KOS License (BSD-like) |
+| [libmpeg2](https://libmpeg2.sourceforge.net/) | Dreamcast video decoding | GPLv2-or-later |
+| [KallistiOS](https://github.com/KallistiOS/KallistiOS) | Dreamcast toolchain | KOS License (BSD-like) |
+| [devkitPPC](https://devkitpro.org/wiki/devkitPPC) | Wii toolchain | GPL and component-specific licenses (GCC runtime linking exception) |
+| [libogc](https://github.com/devkitPro/libogc) | Nintendo Wii platform services | zlib-style / BSD-2-Clause (component-specific licenses) |
+| [ASND](https://github.com/devkitPro/libogc/blob/v3.2.1/gc/asndlib.h) | Wii audio | BSD-3-Clause-style |
+| [wiiuse (libogc version)](https://github.com/devkitPro/libogc/blob/v3.2.1/wiiuse/license_libogc.txt) | Wii input| GPLv3 with libogc-specific linking exception |
+| [libdvm (libfat-ogc)](https://github.com/devkitPro/libdvm) | Wii FAT storage | Zope Public License 2.1 |
+| [FatFs (fatfs-mod)](https://github.com/devkitPro/fatfs-mod) | Wii FAT FS support| ChaN's permissive FatFs license |
 | [Emscripten](https://emscripten.org/) | WebAssembly toolchain | MIT / University of Illinois/NCSA Open Source License |
 | [libX11](https://www.x.org/) | Native Linux display integration | MIT License |
 | Scale2x / EPX adapted from [MMPX](https://jcgt.org/published/0010/02/04/) | Scaling filter | MIT License |

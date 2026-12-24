@@ -12,16 +12,19 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 - **Android:** JDK 17, Android SDK (API 36), NDK `27.2.12479018`, CMake 3.22.1, and an SDL2 source checkout. Use the Gradle wrapper in `android/`.
 - **WebAssembly:** Emscripten SDK (`emcmake cmake`).
 - **Dreamcast:** KallistiOS (KOS) toolchain (`/opt/toolchains/dc/kos`).
+- **Wii:** devkitPro's `wii-dev` group, including devkitPPC, libogc, and
+  libfat-ogc. The toolchain defaults to `/opt/devkitpro`; override `DEVKITPRO`
+  in the environment or CMake cache when installed elsewhere.
 
 ## Backend Configuration
 
-- **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `UWP`, `DREAMCAST`, or `NULL`:
-  - `AUTO` selects `DREAMCAST` with the Dreamcast toolchain and `SDL2` otherwise, including desktop Windows.
+- **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `UWP`, `DREAMCAST`, `WII`, or `NULL`:
+  - `AUTO` selects `DREAMCAST` or `WII` with the corresponding toolchain and `SDL2` otherwise, including desktop Windows.
   - `NULL` discards video frames and PCM output while advancing playback, with no SDL2, X11, or Win32 dependencies.
 - **`GEX_RENDERER_BACKEND`** is independent of `GEX_PLATFORM_BACKEND`:
   - `SOFTWARE` (default except on Dreamcast) links the built-in software rasterizer.
   - `CUSTOM` omits the software rasterizer; the platform must bind a `gex::RendererBackend` (Dreamcast uses PVR).
-- **`GEX_ENABLE_FFMPEG`** controls optional static FFmpeg on Linux, Win32, UWP, and macOS; CMake also requires the target's five FFmpeg archives. Android and WebAssembly detect those archives regardless of this option. Dreamcast uses libmpeg2; `NULL` uses neither.
+- **`GEX_ENABLE_FFMPEG`** controls optional static FFmpeg on Linux, Win32, UWP, and macOS; CMake also requires the target's five FFmpeg archives. Android and WebAssembly detect those archives regardless of this option. Dreamcast uses libmpeg2; `WII` and `NULL` use neither.
 
 ## Building
 
@@ -132,6 +135,112 @@ git submodule update --init -- third_party/libmpeg2
 cmake --preset dreamcast
 cmake --build --preset dreamcast
 ```
+
+### Wii / Wii U Wii Mode
+
+```sh
+cmake --preset wii
+cmake --build --preset wii
+```
+
+The `gex_wii` target produces `build/wii/Gex.elf` (including debug symbols)
+and `build/wii/Gex.dol`. The preset uses the official devkitPro Wii CMake
+toolchain and the software renderer; GX presents the RGB555 framebuffer
+through a nearest-filtered RGB565 texture. It does not use or change the
+Dreamcast renderer.
+
+For the Homebrew Channel, copy the DOL to `sd:/apps/gex/boot.dol` and place
+your own retail files in this layout:
+
+```text
+apps/gex/
+  boot.dol
+  Gex/
+    GEX.exe
+    IDL/
+    LEV/
+    SFX/
+    MUS/
+    VFX/
+```
+
+`MUS/` and `VFX/` are optional, but needed to exercise music and voices.
+The startup search order is `sd:/apps/gex/Gex`, `usb:/apps/gex/Gex`,
+`sd:/Gex`, then `usb:/Gex`. A loader can instead supply
+`--assets-dir sd:/path/to/Gex` and optionally `--skip-intro`. Saves and
+settings use the selected retail directory, which must be writable;
+they are `gex_save.bin` and `gex_settings.bin`. No retail files are build
+inputs or included in the DOL.
+
+Controller adapters support GameCube, Classic Controller, sideways Wii
+Remote, and Wii Remote with Nunchuk. A connected Wii Remote takes precedence
+over the GameCube controller in the same slot. Home exits; GameCube uses
+Z+Start. Plus/Start pauses.
+
+With a Nunchuk, its stick controls movement and menu navigation. Wii Remote
+D-pad Up/Down/Left/Right map to north/south/west/east face buttons, and A
+also maps to south (jump/confirm under the default bindings). B maps to the
+right trigger, Nunchuk Z to the left trigger, and C to the left shoulder.
+These feed the shared, rebindable controller actions rather than bypassing
+the input system. Sideways Wii Remote instead uses its rotated D-pad for
+movement, 2/1/B/A as south/west/east/north, and Minus for back.
+
+The console's video mode and configured TV aspect are respected. Video
+options expose original, 16:9, and display aspect, the shared framerate
+setting, and the performance overlay. Desktop filters and output modes are
+not exposed. Wii FMV playback is not implemented; unavailable movies fail
+through the existing no-player path without blocking gameplay. Real Wii
+and Wii U Wii-mode compatibility, listening quality, and sustained
+hardware framerate still require console testing.
+
+#### Isolated Headless Dolphin Smoke
+
+Install Dolphin (`dolphin-emu`), Xvfb, host GDB with PowerPC and Python
+support, and Pillow for GX screenshots. Supply a private FAT32 SD image
+containing the retail layout above:
+
+```sh
+python tools/wii_dolphin_smoke.py --sd-image bin/Wii/Debug/dolphin/sd.raw
+python tools/wii_dolphin_smoke.py --sd-image bin/Wii/Debug/dolphin/sd.raw --controller nunchuk
+```
+
+The runner copies the image into a unique directory under `bin/Wii/Debug`,
+creates a private Dolphin profile and Pipe controller, and launches a
+hidden OGL session through its own Xvfb. It mutes host output, uses the
+ordinary CPU clock and memory checks, and cleans up only its own processes.
+`--cpu interpreter` selects the interpreter instead of JIT; neither mode
+overclocks the emulated Wii.
+
+The smoke route uses real emulated controller input for title/hub navigation,
+movement, jumping, pause/resume, and shutdown. It captures CPU and GX
+screenshots and non-silent native stereo PCM, verifies music progress, and
+checks save/settings round trips on the copied FAT image. The Nunchuk
+variant additionally checks all requested face/shoulder mappings through
+the real input-capture API and uses the emulated Nunchuk stick for movement.
+Debugger calls to persistence APIs verify storage, not the save-menu UX.
+Artifacts and logs stay in the reported run directory; do not distribute
+the retail-containing SD image.
+
+#### Wii Dependency Notices
+
+The verified SDK uses devkitPPC r51, libogc 3.2.1, and libfat-ogc 2.1.0-4.
+No third-party source is vendored by this target. Preserve the exact SDK
+sources and notices when distributing statically linked binaries:
+
+| Component | Purpose | Applicable upstream terms |
+| --- | --- | --- |
+| [libogc 3.2.1](https://github.com/devkitPro/libogc/tree/v3.2.1) | GX, VI, controllers, threads, and hardware services | Main [LICENSE](https://github.com/devkitPro/libogc/blob/v3.2.1/LICENSE): zlib-style terms and BSD-2-style RTEMS portions; retain component notices. |
+| [ASND](https://github.com/devkitPro/libogc/blob/v3.2.1/gc/asndlib.h) | DSP stereo PCM streaming | Hermes' BSD-3-clause-style notice in `asndlib.h`. |
+| [wiiuse](https://github.com/devkitPro/libogc/blob/v3.2.1/wiiuse/license_libogc.txt) | Wii Remote and extension support | GPLv3 with the libogc-specific independent-module linking exception in section 18. Retain the full license/exception and provide applicable corresponding source; this is not covered solely by libogc's main zlib notice. |
+| [libdvm 2.1.0](https://github.com/devkitPro/libdvm/tree/v2.1.0) | `libfat-ogc` compatibility API and FAT device/volume management | [ZPL-2.1](https://github.com/devkitPro/libdvm/blob/v2.1.0/COPYING), copyright fincs/devkitPro. Binary redistributions reproduce its notice, conditions, and disclaimer; modifications require prominent change notices. |
+| [fatfs-mod 0.15.3](https://github.com/devkitPro/fatfs-mod/tree/v0.15.3) | FAT filesystem implementation inside the installed `libfat.a` | ChaN's permissive source-notice license in [`source/ff.c`](https://github.com/devkitPro/fatfs-mod/blob/v0.15.3/source/ff.c) and `ffunicode.c`. |
+
+The installed `libfat-ogc` package is the libdvm/FatFs implementation, not
+the historical libfat source: do not substitute the latter's license.
+devkitPPC's linked GCC runtime and newlib also retain their own runtime
+exceptions and per-component notices. This table is an inventory for the
+verified SDK, not a substitute for shipping the required license texts
+and corresponding source with a public binary release.
 
 ### Hosting the Web Build
 

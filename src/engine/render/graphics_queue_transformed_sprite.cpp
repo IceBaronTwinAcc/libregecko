@@ -269,8 +269,10 @@ void graphics_operation_secondary(GXObject *object) {
                             const auto segment = gex::read_sprite_image_segment(imageSegmentCursor);
                             M1TileTable scratch[3];
                             tileCommand = direct ? scratch : reinterpret_cast<M1TileTable *>(reserve_draw_words(20));
-                            tileCommand->mtt_tile.mt_image =
-                                (scaledValue | ((-(uint)((drawColor & 0x8080) == 0) & 0xfe000000) + 0x2e000000));
+                            const auto packet_color =
+                                scaledValue | ((-(uint)((drawColor & 0x8080) == 0) & 0xfe000000) + 0x2e000000);
+                            gex::set_packet_color(*reinterpret_cast<gex::TexturedQuadCommand *>(tileCommand),
+                                                  packet_color);
                             gex::byte_offset_ref<short>((char *)&tileCommand->mtt_tile.mt_pixc + 2) =
                                 direct && (imageFlags & 3) == 2 ? 0 : tileSelection;
                             signed_1 =
@@ -298,8 +300,8 @@ void graphics_operation_secondary(GXObject *object) {
                             if (direct) {
                                 direct_texture.write_quad_texture(tileCommand, segment.width, segment.height,
                                                                   drawColor);
-                                gex::draw_quad_payload(tileCommand, tileCommand->mtt_tile.mt_image, cameraOffsetX,
-                                                       cameraOffsetY, &direct_texture);
+                                gex::draw_quad_payload(tileCommand, packet_color, cameraOffsetX, cameraOffsetY,
+                                                       &direct_texture);
                                 imageSegmentCursor += 8;
                                 continue;
                             }

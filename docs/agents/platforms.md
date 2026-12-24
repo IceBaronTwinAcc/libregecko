@@ -13,6 +13,7 @@ Read this when modifying platform-specific code or adding a new target platform.
 | Android | `SDL2` | `GexSetupActivity.kt` (import), `GexActivity.kt`, `src/platform/android/touch_input.cpp` | `libmain.so` / APK |
 | WebAssembly | `SDL2` (Emscripten) | `web/gex_boot.js` (variant selection, import, persistence), `src/platform/launcher.cpp` | `gex_web_threaded.js` + `.wasm`, `gex_web.js` + `.wasm` fallback |
 | Sega Dreamcast | `DREAMCAST` (`CUSTOM` renderer) | `src/platform/dreamcast/*` | `gex_dc.elf` |
+| Nintendo Wii / Wii U Wii mode | `WII` (`SOFTWARE` renderer) | `src/platform/wii/*` | `Gex.elf`, `Gex.dol` |
 | Headless / CI | `NULL` | `src/platform/null/*`, `asset_picker_stub.cpp`, `launcher.cpp` | `gex` |
 
 ## Adjusting an Existing Platform

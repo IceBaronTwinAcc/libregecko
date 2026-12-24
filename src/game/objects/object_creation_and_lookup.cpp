@@ -58,12 +58,14 @@ void GOB_CallInit(GXObject *, int);
 int CLD_CheckCollisionNormal(GXObject *, GXObject *);
 
 void GOB_AddMapObject(unsigned char *introWords, ObjectIntroTracker *introTracker) {
-    auto *intro = reinterpret_cast<int *>(introWords);
+    const auto position = gex::archive_word(introWords);
+    const auto introFlags = gex::archive_word(introWords + 4);
+    const auto groupFlags = gex::archive_word(introWords + 8);
     GXObject *object;
     unsigned int groupIndex;
     unsigned int displayPriority;
     int displayFlags;
-    int *childIntro;
+    unsigned char *childIntro;
     int value;
     ObjectIntroTracker *childTracker;
     const gex::ObjectDefinition *objectDefinition;
@@ -71,28 +73,28 @@ void GOB_AddMapObject(unsigned char *introWords, ObjectIntroTracker *introTracke
     object = static_cast<GXObject *>(LST_RemTail(&free_object_list_head));
     if (object != nullptr) {
         std::memset(object, 0, sizeof(GXObject));
-        displayPriority = ((intro[2] & 0xf000000) >> 0x18) + 1;
+        displayPriority = ((groupFlags & 0xf000000) >> 0x18) + 1;
         if (displayPriority >= 9) {
-            assert_fail(kStrObjectRuntimeObjectTypeHasTooHigh, intro[1] & 0x3fff, (int)displayPriority);
+            assert_fail(kStrObjectRuntimeObjectTypeHasTooHigh, introFlags & 0x3fff, (int)displayPriority);
             LST_AddTail(&free_object_list_head, object);
             live_object_count = live_object_count - 1;
             return;
         }
         LST_AddTail(&gLevelObjectLists[displayPriority], object);
-        value = intro[1] & 0x3fff;
+        value = introFlags & 0x3fff;
         object->gob_type = value;
         objectDefinition = &kGameObjectDefinitions[value];
-        groupIndex = intro[2] & 0xffff;
+        groupIndex = groupFlags & 0xffff;
         if (groupIndex != 0) {
             object->set_load_data(gLevelMapGroups[groupIndex - 1].glob);
         }
-        object->gob_xpos = intro[0] & 0xffff0000;
-        object->gob_ypos = (unsigned int)intro[0] << 0x10;
+        object->gob_xpos = position & 0xffff0000;
+        object->gob_ypos = position << 0x10;
         object->gob_xold = object->gob_xpos;
         object->gob_yold = object->gob_ypos;
         object->gob_oldContourDist = 0x7fffffff;
         displayFlags = (objectDefinition->flags & 0xfffffff0) | displayPriority;
-        object->gob_flags = (intro[2] & 0xc0000000) | displayFlags;
+        object->gob_flags = (groupFlags & 0xc0000000) | displayFlags;
         object->gob_xScale = 0x10000;
         object->gob_yScale = 0x10000;
         object->gob_removeRadius = introTracker->remove_radius;
@@ -100,9 +102,9 @@ void GOB_AddMapObject(unsigned char *introWords, ObjectIntroTracker *introTracke
         object->set_clid_fn(objectDefinition->clid);
         object->set_doit_fn(objectDefinition->doit);
         object->set_draw_fn(objectDefinition->draw);
-        object->set_intro(intro);
+        object->set_intro(introWords);
         object->set_intro_tracker(introTracker);
-        intro[1] = intro[1] | 0x8000;
+        gex::write_archive_word(introWords + 4, introFlags | 0x8000);
         CLD_AddObjectCollision(object, reinterpret_cast<int *>((objectDefinition->flags & 0xf0) >> 4),
                                reinterpret_cast<int *>((objectDefinition->flags & 0xf00) >> 8),
                                reinterpret_cast<int *>(&CLD_CheckCollisionNormal));
@@ -116,9 +118,9 @@ void GOB_AddMapObject(unsigned char *introWords, ObjectIntroTracker *introTracke
                 if ((fieldCode & 0x10000000u) != 0) {
                     const uint32_t ref = static_cast<uint32_t>(prop.int_value);
                     childTracker = M1_ObjectIntroTrackerTable[ref >> 0x10];
-                    childIntro = reinterpret_cast<int *>(childTracker->objects + (ref & 0xffffu) * 16);
-                    if ((childIntro[1] & 0x8000) == 0) {
-                        GOB_AddMapObject(reinterpret_cast<unsigned char *>(childIntro), childTracker);
+                    childIntro = childTracker->objects + (ref & 0xffffu) * 16;
+                    if ((gex::archive_word(childIntro + 4) & 0x8000) == 0) {
+                        GOB_AddMapObject(childIntro, childTracker);
                     }
                 } else {
                     store_map_property(object, prop);

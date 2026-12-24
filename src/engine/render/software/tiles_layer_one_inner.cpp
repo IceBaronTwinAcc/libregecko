@@ -1,16 +1,11 @@
 #include "gex/engine/render_api.h"
 #include "gex/types.h"
 #include "gex/engine/unaligned.h"
+#include "gex/engine/vram_pixels.h"
 
 // --- tiles_rasterize_textured_quad_4bpp ---
 struct FrameGuard {
     ~FrameGuard() {}
-};
-union TileStepper {
-    u64 whole;
-    struct {
-        u32 lo, hi;
-    } half;
 };
 extern "C" int abs(int);
 // Raster clipping follows the source replacement viewport, including sprite spans.
@@ -32,14 +27,11 @@ static inline unsigned short blend_rgb555_alpha(unsigned short src, unsigned sho
 }
 
 static __inline unsigned int TileStepNext(unsigned int cursor) {
-    TileStepper pixelStep, pixelDelta;
-    pixelStep.half.hi = cursor;
-    pixelStep.half.lo = (u32)gGraphicsTilesStateValueSlot3;
-    pixelDelta.half.hi = (u32)gGraphicsTilesPointerSlot2;
-    pixelDelta.half.lo = (u32)gGraphicsTilesStateValue;
-    pixelStep.whole += pixelDelta.whole;
-    gGraphicsTilesStateValueSlot3 = pixelStep.half.lo;
-    return pixelStep.half.hi;
+    const u64 step = (u64(cursor) << 32) | u32(gGraphicsTilesStateValueSlot3);
+    const u64 delta = (u64(u32(gGraphicsTilesPointerSlot2)) << 32) | u32(gGraphicsTilesStateValue);
+    const u64 result = step + delta;
+    gGraphicsTilesStateValueSlot3 = static_cast<u32>(result);
+    return static_cast<u32>(result >> 32);
 }
 
 /* WARNING: Globals starting with '_' overlap smaller symbols at the same address */
@@ -558,7 +550,7 @@ extern "C" void draw_tile_layer_one_inner(const void *command, int blendMode) {
         do {
             do {
                 clipTopAdjustment = gGraphicsTilesPointerSlot4;
-                boolean_1 = gTileSourcePalette[vertexIndexOrTextureStep >> 1];
+                boolean_1 = gex::vram_byte(gTileSourcePalette, vertexIndexOrTextureStep >> 1);
                 if ((vertexIndexOrTextureStep & 1) != 0) {
                     boolean_1 = boolean_1 >> 4;
                 }
@@ -590,7 +582,7 @@ extern "C" void draw_tile_layer_one_inner(const void *command, int blendMode) {
         do {
             do {
                 clipTopAdjustment = gGraphicsTilesPointerSlot4;
-                boolean_1 = gTileSourcePalette[vertexIndexOrTextureStep >> 1];
+                boolean_1 = gex::vram_byte(gTileSourcePalette, vertexIndexOrTextureStep >> 1);
                 if ((vertexIndexOrTextureStep & 1) != 0) {
                     boolean_1 = boolean_1 >> 4;
                 }
@@ -622,7 +614,7 @@ extern "C" void draw_tile_layer_one_inner(const void *command, int blendMode) {
     do {
         do {
             clipTopAdjustment = gGraphicsTilesPointerSlot4;
-            boolean_1 = gTileSourcePalette[vertexIndexOrTextureStep >> 1];
+            boolean_1 = gex::vram_byte(gTileSourcePalette, vertexIndexOrTextureStep >> 1);
             if ((vertexIndexOrTextureStep & 1) != 0) {
                 boolean_1 = boolean_1 >> 4;
             }

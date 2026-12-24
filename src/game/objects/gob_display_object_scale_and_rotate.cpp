@@ -10,6 +10,7 @@
 #include "gex/engine/image_cache.h"
 #include "gex/engine/direct_draw.h"
 #include "gex/engine/glob_runtime.h"
+#include "gex/engine/sprite_image.h"
 
 // Archived scale/rotate display translation adapted to a self-contained source.
 
@@ -76,7 +77,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
     int fixedPointProductY;
     int fixedPointTermY;
     [[maybe_unused]] int ***unusedDisplayListPointer;
-    short *spriteRegionCursor;
+    const unsigned char *spriteRegionCursor;
     short signed_2;
     int *tileCommand;
     [[maybe_unused]] unsigned short **unusedTextureTablePointer;
@@ -86,7 +87,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
     int fixedPointProductY2;
     int quarterSineSample;
     [[maybe_unused]] unsigned short **unusedTextureCachePointer;
-    short tileSelection;
+    short tileSelection = 0;
     short cameraOffsetX;
     short cameraOffsetY;
     PackedPoint point_f0;
@@ -95,8 +96,8 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
     PackedPoint point_dc;
     unsigned int colorValue;
     unsigned int transformedCornerY;
-    DrawCacheEntry *linkedTextureCursor;
-    unsigned short *directTextureCursor;
+    DrawCacheEntry *linkedTextureCursor = nullptr;
+    unsigned short *directTextureCursor = nullptr;
     [[maybe_unused]] short unusedQuadScratch19;
     [[maybe_unused]] short unusedQuadCoordinateScratch10;
     [[maybe_unused]] short unusedQuadScratch18;
@@ -124,7 +125,6 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
     unsigned int absoluteXValue;
     unsigned int transformedTopLeftY;
     unsigned int transformedTopRightX2;
-    int *imageHeightField;
     PackedPoint point_54;
     PackedPoint point_50;
     PackedPoint point_4c;
@@ -202,22 +202,23 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
         const auto *extra = *extra_cursor++;
         while (extra) {
             imageRecord = reinterpret_cast<int *>(extra->image);
-            spriteRegionCursor = (short *)(imageRecord + 5);
-            if (*spriteRegionCursor != 0) {
+            const auto image = gex::read_sprite_image_header(extra->image);
+            spriteRegionCursor = extra->image + 20;
+            if (gex::archive_half(spriteRegionCursor) != 0) {
                 packedDisplayOrigin = extra->offset;
                 int originX = packedDisplayOrigin & 0xffff0000;
                 int originY = static_cast<int>(packedDisplayOrigin) * 0x10000;
                 fixedPointValueA = extra->flags;
                 spriteFlags = ((unsigned int)displayObject->gob_flags >> 2) | fixedPointValueA;
                 if ((spriteFlags & 0x80000000) != 0) {
-                    fixedPointIntermediate = *imageRecord - imageRecord[2];
+                    fixedPointIntermediate = image.width - image.x_offset;
                 } else {
-                    fixedPointIntermediate = imageRecord[2];
+                    fixedPointIntermediate = image.x_offset;
                 }
                 if ((spriteFlags & 0x40000000) != 0) {
-                    imageHeightOrMathTerm = imageRecord[1] - imageRecord[3];
+                    imageHeightOrMathTerm = image.height - image.y_offset;
                 } else {
-                    imageHeightOrMathTerm = imageRecord[3];
+                    imageHeightOrMathTerm = image.y_offset;
                 }
                 if ((spriteFlags & 0x20000000) != 0) {
                     fixedPointIntermediate = (screenOriginX - originX) - fixedPointIntermediate;
@@ -233,18 +234,17 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                 spriteHorizontalFlipMask = spriteFlags & 0x80000000;
                 if (spriteHorizontalFlipMask != 0) {
                     fixedPointProductX = fixedPointIntermediate;
-                    fixedPointIntermediate = fixedPointIntermediate - *imageRecord;
+                    fixedPointIntermediate = fixedPointIntermediate - image.width;
                 } else {
-                    fixedPointProductX = fixedPointIntermediate + *imageRecord;
+                    fixedPointProductX = fixedPointIntermediate + image.width;
                 }
                 spriteFlags = spriteFlags & 0x40000000;
                 if (spriteFlags != 0) {
                     fixedPointProductY2 = imageHeightOrMathTerm;
-                    imageHeightOrMathTerm = imageHeightOrMathTerm - imageRecord[1];
+                    imageHeightOrMathTerm = imageHeightOrMathTerm - image.height;
                 } else {
-                    fixedPointProductY2 = imageHeightOrMathTerm + imageRecord[1];
+                    fixedPointProductY2 = imageHeightOrMathTerm + image.height;
                 }
-                imageHeightField = imageRecord + 1;
                 transformedTopLeftX = (unsigned int)(fixedPointIntermediate - screenOriginX);
                 transformedTopRightX = (unsigned int)(fixedPointProductX - screenOriginX);
                 transformedTopLeftY = (unsigned int)(imageHeightOrMathTerm - screenOriginY);
@@ -637,8 +637,8 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                      (clipMinY < 0xf0)) &&
                     (clipMaxY >= 0)) {
                     textureFormat = *(unsigned char *)(imageRecord + 4) & 3;
-                    volatile int rasterWidth = *imageRecord >> 0x10;
-                    imageHeightOrMathTerm = *imageHeightField >> 0x10;
+                    const int rasterWidth = image.width >> 16;
+                    imageHeightOrMathTerm = image.height >> 16;
                     // The object's colour is stored at byte offset 0xbc.
                     if (displayObject->gob_rect != 0) {
                         colorValue = displayObject->gob_rect;
@@ -648,14 +648,14 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                     fixedPointValueA = graphics_resolve_sprite_modulation_color(colorValue);
                     gex::DirectTextureCursor direct_texture;
                     if ((*(unsigned char *)(imageRecord + 4) & 0x40) != 0) {
-                        const auto slot = gex::byte_offset_ref<short>((char *)imageRecord + 0x12);
+                        const auto slot = image.cache_slot;
                         if (direct)
                             direct_texture.tile = gGobTextureCacheEntries + slot;
                         else
                             directTextureCursor = (unsigned short *)(gGobTextureCacheEntries + slot);
                     } else {
                         auto *asset = reinterpret_cast<unsigned char *>(imageRecord);
-                        auto *cache = *(short *)(imageRecord + 7) ? image_operation(asset) : image_clean_one(asset);
+                        auto *cache = image.expanded ? image_operation(asset) : image_clean_one(asset);
                         if (direct)
                             direct_texture.image = cache;
                         else
@@ -673,15 +673,17 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                     }
                     volatile unsigned int tileHeader =
                         fixedPointValueA | ((colorValue & 0x8080) ? 0x2e000000U : 0x2c000000U);
-                    signed_1 = *spriteRegionCursor;
+                    signed_1 = gex::archive_half(spriteRegionCursor);
                     while (signed_1 != 0) {
-                        int scratch[10];
+                        const auto segment = gex::read_sprite_image_segment(spriteRegionCursor);
+                        int scratch[10]{};
                         tileCommand = direct ? scratch : reserve_draw_words(20);
-                        tileCommand[1] = (int)tileHeader;
-                        gex::byte_offset_ref<short>((char *)tileCommand + 14) =
-                            direct && textureFormat == 2 ? 0 : tileSelection;
+                        auto &quad = *reinterpret_cast<gex::TexturedQuadCommand *>(tileCommand);
+                        quad = {};
+                        gex::set_packet_color(quad, tileHeader);
+                        gex::byte_offset_ref<short>((char *)tileCommand + 14) = textureFormat == 2 ? 0 : tileSelection;
                         PackedPoint rowLeft0, rowRight0;
-                        short u0 = spriteRegionCursor[2];
+                        short u0 = segment.x;
                         if (u0 == 0)
                             rowLeft0.packed = point_f0.packed;
                         else if (u0 == rasterWidth)
@@ -716,7 +718,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                                     point_ec.xy.y + ((int)(point_dc.xy.y - point_ec.xy.y) * u0) / rasterWidth;
                             rowRight0.packed = point_50.packed;
                         }
-                        short v0 = spriteRegionCursor[3];
+                        short v0 = segment.y;
                         if (v0 == 0)
                             tileCommand[2] = (int)rowRight0.packed;
                         else if (v0 == imageHeightOrMathTerm)
@@ -735,7 +737,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                             tileCommand[2] = (int)point_4c.packed;
                         }
                         PackedPoint rowLeft1, rowRight1;
-                        int u1 = (int)spriteRegionCursor[2] + (int)*(unsigned char *)(spriteRegionCursor + 1);
+                        int u1 = segment.x + segment.width;
                         if (u1 == 0)
                             rowLeft1.packed = point_f0.packed;
                         else if (u1 == rasterWidth)
@@ -770,7 +772,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                                     point_ec.xy.y + ((int)(point_dc.xy.y - point_ec.xy.y) * u1) / rasterWidth;
                             rowRight1.packed = point_44.packed;
                         }
-                        short v1 = spriteRegionCursor[3];
+                        short v1 = segment.y;
                         if (v1 == 0)
                             tileCommand[4] = (int)rowRight1.packed;
                         else if (v1 == imageHeightOrMathTerm)
@@ -789,7 +791,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                             tileCommand[4] = (int)point_40.packed;
                         }
                         PackedPoint rowLeft2, rowRight2;
-                        short u2 = spriteRegionCursor[2];
+                        short u2 = segment.x;
                         if (u2 == 0)
                             rowLeft2.packed = point_f0.packed;
                         else if (u2 == rasterWidth)
@@ -824,8 +826,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                                     point_ec.xy.y + ((int)(point_dc.xy.y - point_ec.xy.y) * u2) / rasterWidth;
                             rowRight2.packed = point_38.packed;
                         }
-                        int v2 = (int)spriteRegionCursor[3] +
-                                 (int)gex::byte_offset_ref<unsigned char>((char *)spriteRegionCursor + 3);
+                        int v2 = segment.y + segment.height;
                         if (v2 == 0)
                             tileCommand[6] = (int)rowRight2.packed;
                         else if (v2 == imageHeightOrMathTerm)
@@ -844,7 +845,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                             tileCommand[6] = (int)point_34.packed;
                         }
                         PackedPoint rowLeft3, rowRight3;
-                        int u3 = (int)spriteRegionCursor[2] + (int)*(unsigned char *)(spriteRegionCursor + 1);
+                        int u3 = segment.x + segment.width;
                         if (u3 == 0)
                             rowLeft3.packed = point_f0.packed;
                         else if (u3 == rasterWidth)
@@ -879,8 +880,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                                     point_ec.xy.y + ((int)(point_dc.xy.y - point_ec.xy.y) * u3) / rasterWidth;
                             rowRight3.packed = point_2c.packed;
                         }
-                        int v3 = (int)spriteRegionCursor[3] +
-                                 (int)gex::byte_offset_ref<unsigned char>((char *)spriteRegionCursor + 3);
+                        int v3 = segment.y + segment.height;
                         if (v3 == 0)
                             tileCommand[8] = (int)rowRight3.packed;
                         else if (v3 == imageHeightOrMathTerm)
@@ -903,11 +903,10 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                         // wrote the image and texture bytes over their list links.
                         unsigned char *command = (unsigned char *)tileCommand;
                         if (direct) {
-                            const auto *segment = reinterpret_cast<const unsigned char *>(spriteRegionCursor);
-                            direct_texture.write_quad_texture(command, segment[2], segment[3], colorValue);
+                            direct_texture.write_quad_texture(command, segment.width, segment.height, colorValue);
                             gex::draw_quad_payload(command, tileHeader, cameraOffsetX, cameraOffsetY, &direct_texture);
-                            spriteRegionCursor += 4;
-                            signed_1 = *spriteRegionCursor;
+                            spriteRegionCursor += 8;
+                            signed_1 = gex::archive_half(spriteRegionCursor);
                             continue;
                         }
                         if ((*(unsigned char *)(imageRecord + 4) & 0x40) != 0) {
@@ -920,16 +919,12 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                             command[12] = tile->u;
                             command[13] = tile->v;
                             directTextureCursor += 4;
-                            command[20] = ((DirectTexture *)directTextureCursor)[-1].u +
-                                          *(unsigned char *)(spriteRegionCursor + 1) - 1;
+                            command[20] = ((DirectTexture *)directTextureCursor)[-1].u + segment.width - 1;
                             command[21] = ((DirectTexture *)directTextureCursor)[-1].v;
                             command[28] = ((DirectTexture *)directTextureCursor)[-1].u;
-                            command[29] = ((DirectTexture *)directTextureCursor)[-1].v +
-                                          gex::byte_offset_ref<unsigned char>((char *)spriteRegionCursor + 3) - 1;
-                            command[36] = ((DirectTexture *)directTextureCursor)[-1].u +
-                                          *(unsigned char *)(spriteRegionCursor + 1) - 1;
-                            command[37] = ((DirectTexture *)directTextureCursor)[-1].v +
-                                          gex::byte_offset_ref<unsigned char>((char *)spriteRegionCursor + 3) - 1;
+                            command[29] = ((DirectTexture *)directTextureCursor)[-1].v + segment.height - 1;
+                            command[36] = ((DirectTexture *)directTextureCursor)[-1].u + segment.width - 1;
+                            command[37] = ((DirectTexture *)directTextureCursor)[-1].v + segment.height - 1;
                         } else {
                             DrawCacheEntry *tile = linkedTextureCursor;
                             unsigned short mode = tile->clut;
@@ -939,14 +934,12 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                             gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag = *(unsigned short *)(command + 22);
                             command[12] = tile->field12;
                             command[13] = tile->field13;
-                            command[20] = tile->field12 + *(unsigned char *)(spriteRegionCursor + 1) - 1;
+                            command[20] = tile->field12 + segment.width - 1;
                             command[21] = tile->field13;
                             command[28] = tile->field12;
-                            command[29] =
-                                tile->field13 + gex::byte_offset_ref<unsigned char>((char *)spriteRegionCursor + 3) - 1;
-                            command[36] = tile->field12 + *(unsigned char *)(spriteRegionCursor + 1) - 1;
-                            command[37] =
-                                tile->field13 + gex::byte_offset_ref<unsigned char>((char *)spriteRegionCursor + 3) - 1;
+                            command[29] = tile->field13 + segment.height - 1;
+                            command[36] = tile->field12 + segment.width - 1;
+                            command[37] = tile->field13 + segment.height - 1;
                             linkedTextureCursor = linkedTextureCursor->prev;
                         }
 
@@ -965,10 +958,10 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                             *(short *)(command + 26) -= cameraOffsetY;
                             *(short *)(command + 34) -= cameraOffsetY;
                         }
-                        spriteRegionCursor = spriteRegionCursor + 4;
+                        spriteRegionCursor = spriteRegionCursor + 8;
                         *gGraphicsGraphicsQueueSpriteDrawPacketsTable = tile_packet_link(command);
                         gGraphicsGraphicsQueueSpriteDrawPacketsTable = reinterpret_cast<int *>(command);
-                        signed_1 = *spriteRegionCursor;
+                        signed_1 = gex::archive_half(spriteRegionCursor);
                     }
                 }
             }

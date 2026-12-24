@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include "gex/game/collision.h"
 #include "gex/engine/color_hsv.h"
+#include "gex/engine/archive_file.h"
 #include "gex/engine/spatial_sound.h"
 #include "gex/engine/glob_runtime.h"
 #include "gex/game/level_state.h"
@@ -152,7 +153,7 @@ extern int gPlayerTileContactEffectIndex;
 extern int gPlayerTileContactAnimationPhase;
 struct PlayerTintPaletteStorage {
     int header;
-    int entries[128];
+    unsigned short entries[256];
 };
 extern PlayerTintPaletteStorage gPlayerTintPalette;
 extern int gPlayerCollisionResponseCeilingBySurface[8];
@@ -196,14 +197,13 @@ extern "C" void collision_processing(GXObject *player)
     unsigned int paletteColor;
     int contactOffset;
     int savedPlayerAnimationSlot;
-    int *destinationPalette;
+    unsigned short *destinationPalette;
     unsigned int directionIndex;
     int contactIteration;
     [[maybe_unused]] GXObject *unusedObjectPointer;
     int contactValue;
-    unsigned int *sourcePalette;
+    const unsigned char *sourcePalette;
     unsigned short *paletteEntries;
-    int *paletteOrResponseCursor;
     int savedPlayerY;
     int savedPlayerValue;
     int savedPlayerFlagsOrX;
@@ -527,20 +527,20 @@ extern "C" void collision_processing(GXObject *player)
                             directionIndex =
                                 gex::load_native_u16(gCollisionEffectPalettePointers[gPlayerTileContactType] + 6);
                         }
-                        sourcePalette = reinterpret_cast<unsigned int *>(playerFrame->extras[0]->palette);
-                        gPlayerTintPalette.header = sourcePalette[-1] | 0xffffff00;
-                        contactValue = 0x80;
+                        sourcePalette = playerFrame->extras[0]->palette;
+                        gex::write_archive_word(reinterpret_cast<unsigned char *>(&gPlayerTintPalette.header),
+                                                gex::archive_word(sourcePalette - 4) | 0xffffff00u);
+                        contactValue = 0x100;
                         destinationPalette = gPlayerTintPalette.entries;
                         do {
-                            paletteEntry = *sourcePalette;
-                            sourcePalette = sourcePalette + 1;
+                            paletteEntry = gex::archive_half(sourcePalette);
+                            sourcePalette += 2;
                             contactValue = contactValue + -1;
                             *destinationPalette =
-                                ((paletteEntry & 0x7bde7bde) >> 1) +
-                                (((directionIndex | directionIndex << 0x10) >> 1 & 0x3def3def) | 0x80008000);
+                                ((paletteEntry & 0x7bde) >> 1) + ((directionIndex >> 1 & 0x3def) | 0x8000);
                             destinationPalette = destinationPalette + 1;
                         } while (contactValue != 0);
-                        *(unsigned short *)gPlayerTintPalette.entries = 0;
+                        gPlayerTintPalette.entries[0] = 0;
                         break;
                     case 1:
                         if (player->gob_currentFrameIndex >= 0) {
@@ -554,24 +554,23 @@ extern "C" void collision_processing(GXObject *player)
                                     gex::load_native_u16(gCollisionEffectPalettePointers[gPlayerTileContactType] + 6);
                             }
                             destinationPalette = gPlayerTintPalette.entries;
-                            paletteOrResponseCursor = reinterpret_cast<int *>(playerFrame->extras[0]->palette);
-                            paletteHeader = paletteOrResponseCursor[-1] | 0xffffff00;
-                            gPlayerTintPalette.header = paletteHeader;
+                            sourcePalette = playerFrame->extras[0]->palette;
+                            paletteHeader = gex::archive_word(sourcePalette - 4) | 0xffffff00u;
+                            gex::write_archive_word(reinterpret_cast<unsigned char *>(&gPlayerTintPalette.header),
+                                                    paletteHeader);
                             if ((unsigned char)paletteHeader == 0) {
-                                contactValue = 0x10;
+                                contactValue = 0x20;
                                 do {
-                                    savedPlayerFlagsOrX = *paletteOrResponseCursor;
-                                    paletteOrResponseCursor = paletteOrResponseCursor + 1;
-                                    *destinationPalette = savedPlayerFlagsOrX;
+                                    *destinationPalette = gex::archive_half(sourcePalette);
+                                    sourcePalette += 2;
                                     destinationPalette = destinationPalette + 1;
                                     contactValue = contactValue + -1;
                                 } while (contactValue != 0);
                             } else {
-                                contactValue = 0x80;
+                                contactValue = 0x100;
                                 do {
-                                    savedPlayerFlagsOrX = *paletteOrResponseCursor;
-                                    paletteOrResponseCursor = paletteOrResponseCursor + 1;
-                                    *destinationPalette = savedPlayerFlagsOrX;
+                                    *destinationPalette = gex::archive_half(sourcePalette);
+                                    sourcePalette += 2;
                                     destinationPalette = destinationPalette + 1;
                                     contactValue = contactValue + -1;
                                 } while (contactValue != 0);

@@ -17,7 +17,10 @@ constexpr std::uint8_t kFlagSemiTransparent = 0x02;
 
 struct DrawModeCommand {
     std::int32_t next_link;
-    std::uint32_t mode_words[2];
+    std::uint16_t mode;
+    std::uint8_t flags;
+    std::uint8_t opcode;
+    std::uint32_t reserved;
 };
 
 struct SolidRectCommand {
@@ -78,6 +81,13 @@ static_assert(sizeof(AlphaRectCommand) == 20, "AlphaRectCommand must be 5 words"
 static_assert(sizeof(SpriteCommand) == 20, "SpriteCommand must be 5 words");
 static_assert(sizeof(TexturedQuadCommand) == 40, "TexturedQuadCommand must be 10 words");
 constexpr auto kTexturedQuadOpacityOffset = offsetof(TexturedQuadCommand, opacity);
+
+template <typename Command> inline void set_packet_color(Command &command, std::uint32_t color) {
+    command.red = static_cast<std::uint8_t>(color);
+    command.green = static_cast<std::uint8_t>(color >> 8);
+    command.blue = static_cast<std::uint8_t>(color >> 16);
+    command.opcode = static_cast<std::uint8_t>(color >> 24);
+}
 
 inline std::uint16_t rgb888_to_rgb555(std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
     return static_cast<std::uint16_t>(((blue & 0xf8u) << 7) | ((green & 0xf8u) << 2) | (red >> 3));

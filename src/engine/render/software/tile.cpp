@@ -98,13 +98,13 @@ extern "C" void inner_graphics_tiles(TileCommand *command) {
         return;
     case gex::kOpcodeDrawMode: {
         const auto *drawMode = reinterpret_cast<const gex::DrawModeCommand *>(command);
-        unsigned int texture = drawMode->mode_words[0] & 0x1ff;
+        unsigned int texture = drawMode->mode & 0x1ff;
         auto *palette = (unsigned char *)gPaletteDataPtr + ((texture & 15) << 7);
         gTileSourcePalette = palette;
         if (texture & 0x10)
             gTileSourcePalette = palette + 0x80000;
         gTileDrawMode = (unsigned char)(texture >> 7);
-        gTileDrawModeFlags = (drawMode->mode_words[0] & 0x30) ? 0x30 : 0;
+        gTileDrawModeFlags = (drawMode->mode & 0x30) ? 0x30 : 0;
         return;
     }
     }

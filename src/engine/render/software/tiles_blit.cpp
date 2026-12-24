@@ -1,6 +1,7 @@
 #include "gex/engine/render_api.h"
 #include "gex/types.h"
 #include "gex/engine/unaligned.h"
+#include "gex/engine/vram_pixels.h"
 
 static bool clip_tile_axis(int &destination, int &source, int &extent, int visibleStart, int visibleEnd,
                            int framebufferExtent) {
@@ -88,7 +89,7 @@ void draw_tiles_inner_four(void *command) {
         // The original's even/odd span loops all emit consecutive low-then-high nibbles.
         for (int col = 0; col < width; ++col) {
             const int texel = u + col;
-            const auto packed = source[texel / 2];
+            const auto packed = gex::vram_byte(source, texel / 2);
             const auto color = gGraphicsTilesTableSlot4[texel & 1 ? packed >> 4 : packed & 15];
             if (color & 0x8000)
                 dest[col] = ((color >> 1) & 0x3def) + ((dest[col] & 0x7bde) >> 1);
@@ -156,8 +157,9 @@ extern "C" void draw_tiles_inner_five(void *commandPacket) {
         do {
             int n = gTileDrawWidth - 2;
             while (n >= 0) {
-                int c0 = (short)gGraphicsTilesTableSlot4[src[0]];
-                int c1 = (short)gGraphicsTilesTableSlot4[src[1]];
+                int c0 = (short)gGraphicsTilesTableSlot4[gex::vram_byte(gTileSourcePalette, src - gTileSourcePalette)];
+                int c1 =
+                    (short)gGraphicsTilesTableSlot4[gex::vram_byte(gTileSourcePalette, src + 1 - gTileSourcePalette)];
                 if (c0) {
                     if (c0 < 0)
                         c0 = ((c0 >> 1) & 0x3def) + ((dst[0] & 0x7bde) >> 1);
@@ -174,7 +176,7 @@ extern "C" void draw_tiles_inner_five(void *commandPacket) {
             }
             n += 2;
             if (n) {
-                int c = (short)gGraphicsTilesTableSlot4[*src];
+                int c = (short)gGraphicsTilesTableSlot4[gex::vram_byte(gTileSourcePalette, src - gTileSourcePalette)];
                 if (c) {
                     if (c < 0)
                         c = ((c >> 1) & 0x3def) + ((dst[0] & 0x7bde) >> 1);
@@ -348,7 +350,7 @@ void draw_tiles_inner_one(void *command) {
         unsigned short *screen = gFramebufferPtr + (y + row) * 0x400 + x;
         for (int column = 0; column < width; ++column) {
             int textureX = u + column;
-            unsigned char packed = texture[textureX >> 1];
+            unsigned char packed = gex::vram_byte(texture, textureX >> 1);
             unsigned int index = (textureX & 1) ? packed >> 4 : packed & 15;
             unsigned short colour = palette[index];
             if (colour != 0)
@@ -416,8 +418,10 @@ void draw_tiles_inner_two(void *command) {
             int remaining = gTileDrawWidth - 2;
             while (remaining >= 0) {
                 // The x86 loads a dword ending at each entry and uses only its high word.
-                unsigned short first = gGraphicsTilesTableSlot4[*src++];
-                unsigned short second = gGraphicsTilesTableSlot4[*src++];
+                unsigned short first =
+                    gGraphicsTilesTableSlot4[gex::vram_byte(gTileSourcePalette, src++ - gTileSourcePalette)];
+                unsigned short second =
+                    gGraphicsTilesTableSlot4[gex::vram_byte(gTileSourcePalette, src++ - gTileSourcePalette)];
                 dest += 2;
                 if (first)
                     dest[-2] = first;
@@ -426,7 +430,8 @@ void draw_tiles_inner_two(void *command) {
                 remaining -= 2;
             }
             if (remaining + 2) {
-                unsigned short color = gGraphicsTilesTableSlot4[*src++];
+                unsigned short color =
+                    gGraphicsTilesTableSlot4[gex::vram_byte(gTileSourcePalette, src++ - gTileSourcePalette)];
                 ++dest;
                 if (color)
                     dest[-1] = color;

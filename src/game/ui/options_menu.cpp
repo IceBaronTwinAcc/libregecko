@@ -592,6 +592,10 @@ constexpr VideoOptionId kVideoOptions[] = {
     kVidOutputMode,    kVidAspectRatio, kVidImageFit, kVidScalingFilter,
     kVidUpscaleFilter, kVidDeband,      kVidFramerate, kVidVsync,
     kVidPerfOverlay,
+#elif defined(GEX_WII)
+    kVidAspectRatio,
+    kVidFramerate,
+    kVidPerfOverlay,
 #else
     kVidOutputMode,   kVidWindowedScale, kVidAspectRatio, kVidImageFit, kVidScalingFilter,
     kVidUpscaleFilter, kVidDeband,       kVidFramerate,   kVidVsync,    kVidPerfOverlay,

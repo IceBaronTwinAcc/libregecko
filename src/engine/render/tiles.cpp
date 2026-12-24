@@ -560,21 +560,25 @@ extern "C" void draw_tiles_inner(const unsigned char *tileData, const gex::Level
                             } else if ((tileFlagsOrIndex & 0xc000) == 0) {
                                 packetWords = reserve_draw_words(10);
                                 packetPayload = packetWords + 5;
-                                packetWords[1] =
+                                auto &sprite = *reinterpret_cast<gex::SpriteCommand *>(packetWords);
+                                sprite = {};
+                                gex::set_packet_color(
+                                    sprite,
                                     ((-(unsigned int)((spriteRecord.flags & 0x8080U) == 0) & 0xfe000000) + 0x66000000) |
-                                    drawColor;
+                                        drawColor);
                                 *(short *)(packetWords + 2) =
                                     signed_2 + static_cast<int16_t>(gex::archive_half(asset + 0x18));
                                 gex::byte_offset_ref<short>((char *)packetWords + 10) =
                                     signed_1 + static_cast<int16_t>(gex::archive_half(asset + 0x1a));
                                 *(unsigned short *)(packetWords + 4) = spriteWidth;
                                 gex::byte_offset_ref<short>((char *)packetWords + 0x12) = (short)spriteHeight;
-                                *(unsigned short *)(packetWords + 3) = uv;
+                                sprite.u = static_cast<std::uint8_t>(uv);
+                                sprite.v = row;
                                 gex::byte_offset_ref<unsigned short>((char *)packetWords + 0xe) = tilePacketScratch[3];
                                 packetHeader = packetWords;
                                 packetTail = packetPayload;
                                 *(SpritePacket *)packetTail = *(const SpritePacket *)packetHeader;
-                                *(short *)(packetWords + 7) = (short)packetWords[7] + gCameraPreviousFrameXPosition;
+                                *(short *)(packetWords + 7) += gCameraPreviousFrameXPosition;
                                 gex::byte_offset_ref<short>((char *)packetWords + 0x1e) =
                                     gex::byte_offset_ref<short>((char *)packetWords + 0x1e) +
                                     gGraphicsTilesStateFlagSlot3;
@@ -595,9 +599,12 @@ extern "C" void draw_tiles_inner(const unsigned char *tileData, const gex::Level
                             } else {
                                 packetPalette = tilePacketScratch[3];
                                 packetWords = reserve_draw_words(0x14);
-                                packetWords[1] =
+                                auto &quad = *reinterpret_cast<gex::TexturedQuadCommand *>(packetWords);
+                                quad = {};
+                                gex::set_packet_color(
+                                    quad,
                                     ((-(unsigned int)((spriteRecord.flags & 0x8080U) == 0) & 0xfe000000) + 0x2e000000) |
-                                    drawColor;
+                                        drawColor);
                                 if ((tileFlagsOrIndex & 0x4000) == 0) {
                                     *(short *)(packetWords + 2) =
                                         static_cast<int16_t>(gex::archive_half(asset + 0x18)) + signed_2;
@@ -692,14 +699,10 @@ extern "C" void draw_tiles_inner(const unsigned char *tileData, const gex::Level
                                 quadPacketTail = packetHeader;
                                 *(QuadPacket *)quadPacketTail = *(const QuadPacket *)packetTail;
                                 if (gCameraPreviousFrameXPosition != 0) {
-                                    *(short *)(packetWords + 0xc) =
-                                        (short)packetWords[0xc] + gCameraPreviousFrameXPosition;
-                                    *(short *)(packetWords + 0xe) =
-                                        (short)packetWords[0xe] + gCameraPreviousFrameXPosition;
-                                    *(short *)(packetWords + 0x10) =
-                                        (short)packetWords[0x10] + gCameraPreviousFrameXPosition;
-                                    *(short *)(packetWords + 0x12) =
-                                        (short)packetWords[0x12] + gCameraPreviousFrameXPosition;
+                                    *(short *)(packetWords + 0xc) += gCameraPreviousFrameXPosition;
+                                    *(short *)(packetWords + 0xe) += gCameraPreviousFrameXPosition;
+                                    *(short *)(packetWords + 0x10) += gCameraPreviousFrameXPosition;
+                                    *(short *)(packetWords + 0x12) += gCameraPreviousFrameXPosition;
                                 }
                                 if (gGraphicsTilesStateFlagSlot3 != 0) {
                                     gex::byte_offset_ref<short>((char *)packetWords + 0x32) =
@@ -742,8 +745,12 @@ void tiles_set_packet_vram_offset(void *tilePacket, int tileRow, int baseOffset,
 
 {
 
-    gex::byte_offset_ref<uint>((char *)tilePacket + 4) =
-        (baseOffset + -0xf8000 + tileRow * 2) * 0x200 + (tileColumn & 0x1ff);
+    auto &command = *static_cast<gex::DrawModeCommand *>(tilePacket);
+    const unsigned mode = static_cast<unsigned>(baseOffset - 0xf8000 + tileRow * 2) * 0x200 + (tileColumn & 0x1ff);
+    command.mode = static_cast<std::uint16_t>(mode);
+    command.flags = static_cast<std::uint8_t>(mode >> 16);
+    command.opcode = static_cast<std::uint8_t>(mode >> 24);
+    command.reserved = 0;
     return;
 }
 }

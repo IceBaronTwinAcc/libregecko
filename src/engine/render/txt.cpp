@@ -16,9 +16,7 @@
 
 static_assert(sizeof(DR_MODE) == 12 && sizeof(SPRT) == 20, "fixed software draw packet layout");
 
-typedef struct Glyph {
-    short u, v, w, h;
-} Glyph;
+using Glyph = GexGlyph;
 using Font = GexFont;
 extern "C" {
 
@@ -76,7 +74,8 @@ void TXT_DrawPrint(char *text, int) {
         if (characterCode >= 'a' && characterCode <= 'z')
             characterCode -= 0x20;
         if ((unsigned)characterCode >= font->first && (unsigned)characterCode <= font->last) {
-            glyph = (Glyph *)(font->data + 0x24) + (characterCode - font->first);
+            auto decoded_glyph = gex_font_glyph(*font, characterCode - font->first);
+            glyph = &decoded_glyph;
             const int screenOffsetX = gGraphicsFramebufferWidth > 320 ? (gGraphicsFramebufferWidth - 320) / 2 : 0;
             if (direct) {
                 const gex::SpriteDraw draw{static_cast<int16_t>(gGraphicsTxtCounter + screenOffsetX - objectOffsetX),

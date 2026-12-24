@@ -45,7 +45,7 @@ int gPlayerLethalContactRecoveryFrames, gPlayerKnockbackProgress, gPlayerTailWhi
 int gPlayerTileContactEffectIndex, gPlayerTileContactAnimationPhase;
 struct PlayerTintPaletteStorage {
     int header;
-    int entries[128];
+    unsigned short entries[256];
 } gPlayerTintPalette;
 struct PlayerEffectPalette {
     unsigned int header;

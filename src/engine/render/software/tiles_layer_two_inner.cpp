@@ -1,6 +1,7 @@
 #include "gex/engine/render_api.h"
 #include "gex/types.h"
 #include "gex/engine/unaligned.h"
+#include "gex/engine/vram_pixels.h"
 #include "gex/engine/globals.h"
 
 // --- tiles_rasterize_textured_quad_8bpp ---
@@ -567,7 +568,7 @@ extern "C" void draw_tile_layer_two_inner(const void *command, int blendEnabled)
                 boolean_2 = CARRY4(gGraphicsTilesStateValueSlot3, gGraphicsTilesStateValue);
                 gGraphicsTilesStateValueSlot3 = gGraphicsTilesStateValueSlot3 + gGraphicsTilesStateValue;
                 destinationBottom = (unsigned int)boolean_2 + gGraphicsTilesPointerSlot2;
-                vertexIndex = tilePalette[*sourcePixel];
+                vertexIndex = tilePalette[gex::vram_byte(gTileSourcePalette, sourcePixel - gTileSourcePalette)];
                 if (vertexIndex != 0) {
                     gex::store_native_u16(
                         destinationPixel,
@@ -597,7 +598,7 @@ extern "C" void draw_tile_layer_two_inner(const void *command, int blendEnabled)
                 boolean_2 = CARRY4(gGraphicsTilesStateValueSlot3, gGraphicsTilesStateValue);
                 gGraphicsTilesStateValueSlot3 = gGraphicsTilesStateValueSlot3 + gGraphicsTilesStateValue;
                 destinationBottom = (unsigned int)boolean_2 + gGraphicsTilesPointerSlot2;
-                vertexIndex = tilePalette[*sourcePixel];
+                vertexIndex = tilePalette[gex::vram_byte(gTileSourcePalette, sourcePixel - gTileSourcePalette)];
                 if (vertexIndex != 0) {
                     if (vertexIndex & 0x8000) {
                         vertexIndex =
@@ -627,7 +628,7 @@ extern "C" void draw_tile_layer_two_inner(const void *command, int blendEnabled)
             boolean_2 = CARRY4(gGraphicsTilesStateValueSlot3, gGraphicsTilesStateValue);
             gGraphicsTilesStateValueSlot3 = gGraphicsTilesStateValueSlot3 + gGraphicsTilesStateValue;
             destinationCoordinate = (unsigned int)boolean_2 + gGraphicsTilesPointerSlot2;
-            destinationBottom = tilePalette[*sourcePixel];
+            destinationBottom = tilePalette[gex::vram_byte(gTileSourcePalette, sourcePixel - gTileSourcePalette)];
             if (destinationBottom != 0) {
                 gex::store_native_u16(destinationPixel, static_cast<unsigned short>(destinationBottom));
             }

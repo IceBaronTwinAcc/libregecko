@@ -1,6 +1,7 @@
 #include "gex/engine/render_api.h"
 #include "gex/types.h"
 #include "gex/engine/unaligned.h"
+#include "gex/engine/vram_pixels.h"
 
 extern "C" {
 
@@ -128,7 +129,7 @@ void draw_tile_layer_one_tiles(int startXFixed, int xEnd, unsigned int uStart, u
         ++count;
         while (count > 0) {
             unsigned char tile =
-                *(unsigned char *)(((int)(vStart & 0xffff001f) >> 5) + ((int)uStart >> 17) + gTileSourcePalette);
+                gex::vram_byte(gTileSourcePalette, ((int)(vStart & 0xffff001f) >> 5) + ((int)uStart >> 17));
             unsigned int index;
             if (uStart & 0x10000)
                 index = (tile & 0xf7) >> 3;
@@ -147,7 +148,7 @@ void draw_tile_layer_one_tiles(int startXFixed, int xEnd, unsigned int uStart, u
         ++count;
         while (count > 0) {
             unsigned char tile =
-                *(unsigned char *)(((int)(vStart & 0xffff001f) >> 5) + ((int)uStart >> 17) + gTileSourcePalette);
+                gex::vram_byte(gTileSourcePalette, ((int)(vStart & 0xffff001f) >> 5) + ((int)uStart >> 17));
             unsigned int index;
             if (uStart & 0x10000)
                 index = (tile & 0xf7) >> 3;
@@ -169,7 +170,7 @@ void draw_tile_layer_one_tiles(int startXFixed, int xEnd, unsigned int uStart, u
         ++count;
         while (count > 0) {
             unsigned char tile =
-                *(unsigned char *)(((int)(vStart & 0xffff001f) >> 5) + ((int)uStart >> 17) + gTileSourcePalette);
+                gex::vram_byte(gTileSourcePalette, ((int)(vStart & 0xffff001f) >> 5) + ((int)uStart >> 17));
             unsigned int index;
             if (uStart & 0x10000)
                 index = (tile & 0xf7) >> 3;
@@ -229,8 +230,7 @@ void draw_tile_layer_two_tiles(int xRightFixed, int xLeftFixed, int textureXLeft
         count++;
         if (count > 0)
             do {
-                unsigned char tile =
-                    *(unsigned char *)(((int)(ty & 0xffff001f) >> 5) + (tx >> 16) + gTileSourcePalette);
+                unsigned char tile = gex::vram_byte(gTileSourcePalette, ((int)(ty & 0xffff001f) >> 5) + (tx >> 16));
                 color = *&gGraphicsTilesTableSlot4[tile];
                 if (color)
                     *gTilePixelBufferPointer = blend_rgb555_alpha(color, *gTilePixelBufferPointer, alpha);
@@ -243,8 +243,7 @@ void draw_tile_layer_two_tiles(int xRightFixed, int xLeftFixed, int textureXLeft
         count += 1;
         if (count > 0)
             do {
-                unsigned char tile =
-                    *(unsigned char *)(((int)(ty & 0xffff001f) >> 5) + (tx >> 16) + gTileSourcePalette);
+                unsigned char tile = gex::vram_byte(gTileSourcePalette, ((int)(ty & 0xffff001f) >> 5) + (tx >> 16));
                 color = *&gGraphicsTilesTableSlot4[tile];
                 if (color) {
                     if (color < 0x8000)
@@ -261,8 +260,7 @@ void draw_tile_layer_two_tiles(int xRightFixed, int xLeftFixed, int textureXLeft
         count++;
         if (count > 0)
             do {
-                unsigned char tile =
-                    *(unsigned char *)(((int)(ty & 0xffff001f) >> 5) + (tx >> 16) + gTileSourcePalette);
+                unsigned char tile = gex::vram_byte(gTileSourcePalette, ((int)(ty & 0xffff001f) >> 5) + (tx >> 16));
                 color = *&gGraphicsTilesTableSlot4[tile];
                 if ((unsigned short)color)
                     *gTilePixelBufferPointer = color;

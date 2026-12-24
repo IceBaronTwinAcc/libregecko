@@ -5,6 +5,7 @@
 #include "gex/engine/palette_source.h"
 #include "gex/engine/image_cache.h"
 #include "gex/platform/renderer.h"
+#include "gex/engine/render_commands.h"
 
 extern "C" {
 
@@ -13,29 +14,6 @@ DrawCacheEntry *image_operation(unsigned char *);
 uint32_t graphics_resolve_sprite_modulation_color(uint32_t);
 void tiles_set_packet_vram_offset(void *, int, int, unsigned int);
 }
-
-namespace {
-uint32_t pair(int32_t low, int32_t high) {
-    return static_cast<uint16_t>(low) | (static_cast<uint32_t>(static_cast<uint16_t>(high)) << 16);
-}
-
-void word(int *packet, unsigned index, uint32_t value) {
-    __builtin_memcpy(packet + index, &value, sizeof(value));
-}
-
-uint32_t word(const int *packet, unsigned index) {
-    uint32_t value;
-    __builtin_memcpy(&value, packet + index, sizeof(value));
-    return value;
-}
-
-void offset_coordinates(int *packet, unsigned index, int16_t x, int16_t y) {
-    const auto value = word(packet, index);
-    word(packet, index,
-         pair(gex::signed_half_value(static_cast<uint16_t>(value)) - x,
-              gex::signed_half_value(static_cast<uint16_t>(value >> 16)) - y));
-}
-} // namespace
 
 extern "C" void graphics_operation_primary(char *spriteData, int16_t originX, int16_t originY, void *palette,
                                            uint32_t color, uint32_t flags, int16_t xOffset, int16_t yOffset,
@@ -96,18 +74,24 @@ extern "C" void graphics_operation_primary(char *spriteData, int16_t originX, in
         int *packet = nullptr;
         if (!direct) {
             packet = reserve_draw_words(quad ? 20 : 10);
-            for (unsigned i = 0; i < (quad ? 10u : 5u); ++i)
-                word(packet, i, 0);
-            word(packet, 0, 0xffffff);
-            word(packet, 1, modulated | (opcode << 24));
         }
         if (!quad) {
-            word(packet, 2, pair(x + originX, y + originY));
-            word(packet, 3, pair(u | (v << 8), clut));
-            word(packet, 4, pair(width, height));
+            auto &sprite = *reinterpret_cast<gex::SpriteCommand *>(packet);
+            sprite = {};
+            sprite.next_link = 0xffffff;
+            gex::set_packet_color(sprite, modulated | (opcode << 24));
+            sprite.x = static_cast<int16_t>(x + originX);
+            sprite.y = static_cast<int16_t>(y + originY);
+            sprite.u = u;
+            sprite.v = v;
+            sprite.clut = clut;
+            sprite.width = width;
+            sprite.height = height;
             auto *software = packet + 5;
-            __builtin_memcpy(software, packet, 5 * sizeof(*packet));
-            offset_coordinates(software, 2, xOffset, yOffset);
+            auto &adjusted = *reinterpret_cast<gex::SpriteCommand *>(software);
+            adjusted = sprite;
+            adjusted.x -= xOffset;
+            adjusted.y -= yOffset;
             if (material == gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag) {
                 *gGraphicsGraphicsQueueSpriteDrawPacketsTable = tile_packet_link(software);
             } else {
@@ -177,18 +161,31 @@ extern "C" void graphics_operation_primary(char *spriteData, int16_t originX, in
         }
         const uint8_t rightU = static_cast<uint8_t>(u + width);
         const uint8_t bottomV = static_cast<uint8_t>(v + height);
-        word(packet, 2, pair(left, top));
-        word(packet, 4, pair(right, top));
-        word(packet, 6, pair(left, bottom));
-        word(packet, 8, pair(right, bottom));
-        word(packet, 3, pair(u | (v << 8), clut));
-        word(packet, 5, pair(rightU | (v << 8), material));
-        word(packet, 7, u | (bottomV << 8));
-        word(packet, 9, rightU | (bottomV << 8));
+        auto &command = *reinterpret_cast<gex::TexturedQuadCommand *>(packet);
+        command = {};
+        command.next_link = 0xffffff;
+        gex::set_packet_color(command, modulated | (opcode << 24));
+        command.x0 = command.x2 = static_cast<int16_t>(left);
+        command.x1 = command.x3 = static_cast<int16_t>(right);
+        command.y0 = command.y1 = static_cast<int16_t>(top);
+        command.y2 = command.y3 = static_cast<int16_t>(bottom);
+        command.u0 = command.u2 = u;
+        command.u1 = command.u3 = rightU;
+        command.v0 = command.v1 = v;
+        command.v2 = command.v3 = bottomV;
+        command.clut = clut;
+        command.tpage = material;
         auto *software = packet + 10;
-        __builtin_memcpy(software, packet, 10 * sizeof(*packet));
-        for (unsigned index = 2; index <= 8; index += 2)
-            offset_coordinates(software, index, xOffset, yOffset);
+        auto &adjusted = *reinterpret_cast<gex::TexturedQuadCommand *>(software);
+        adjusted = command;
+        adjusted.x0 -= xOffset;
+        adjusted.x1 -= xOffset;
+        adjusted.x2 -= xOffset;
+        adjusted.x3 -= xOffset;
+        adjusted.y0 -= yOffset;
+        adjusted.y1 -= yOffset;
+        adjusted.y2 -= yOffset;
+        adjusted.y3 -= yOffset;
         *gGraphicsGraphicsQueueSpriteDrawPacketsTable = tile_packet_link(software);
         gGraphicsGraphicsQueueSpriteDrawPacketsTable = software;
         gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag = material;

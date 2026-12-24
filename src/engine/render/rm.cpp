@@ -11,10 +11,6 @@ int abs(int);
 
 extern int gDraw4Ptr;
 extern int gDrawunk4Ptr;
-struct Tag {
-    unsigned addr : 24;
-    unsigned len : 8;
-};
 void draw_tiles_inner(const unsigned char *, const gex::LevelState *, int, int);
 void RM_DrawTiles(const gex::LevelState *level, int camX, int camY) {
     int cameraOffsetX, cameraOffsetY, rows, cols, x, n;
@@ -39,7 +35,6 @@ void RM_DrawTiles(const gex::LevelState *level, int camX, int camY) {
     gDraw4Ptr = 0xffffff;
     if (gex_renderer_uses_direct_submission())
         reset_direct_terrain();
-    ((struct Tag *)gDrawunk4Data)->len = 0;
     p = gex::terrain_grid_slot(*level, camX - cameraOffsetX, camY - cameraOffsetY);
     rows = (height - (camY >> 24) != 1) + 1;
     cols = width - ((camX - cameraOffsetX) >> 24);

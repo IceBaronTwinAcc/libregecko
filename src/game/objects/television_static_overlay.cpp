@@ -1,6 +1,7 @@
 #include "gex/game/gob.h"
 #include "gex/engine/glob_runtime.h"
 #include "gex/game/object.h"
+#include "gex/engine/archive_file.h"
 
 #include "gex/engine/globals.h"
 #include "gex/engine/render_api.h"
@@ -14,7 +15,7 @@ extern "C" void television_static_overlay_do_it() {}
 extern "C" {
 
 void television_static_overlay_draw(GXObject *gob) {
-    unsigned short *src;
+    const unsigned char *src;
     unsigned short *dst;
     unsigned short *pal;
     void *palette;
@@ -23,15 +24,15 @@ void television_static_overlay_draw(GXObject *gob) {
     int y;
     int frame;
     auto *loadData = static_cast<Glob *>(gob->load_data());
-    src = reinterpret_cast<unsigned short *>(loadData->gxlob_anims[gob->gob_currentFrameGroup][0]->extras[0]->palette);
+    src = loadData->gxlob_anims[gob->gob_currentFrameGroup][0]->extras[0]->palette;
     pal = reinterpret_cast<unsigned short *>(&gob->gob_extra118[1]);
-    gob->gob_extra118[0] = static_cast<int32_t>(0xffffff00u);
-    *pal = *src++;
+    gex::write_archive_word(reinterpret_cast<unsigned char *>(&gob->gob_extra118[0]), 0xffffff00u);
+    *pal = gex::archive_half(src);
     dst = pal + 1;
     if (gob->gob_work0) {
         gob->gob_work0 = 0;
-        for (i = 15; i; i--)
-            *dst++ = *src++;
+        for (i = 1; i < 16; ++i)
+            pal[i] = gex::archive_half(src + i * 2);
     } else {
         for (i = 2; i; i--) {
             t = dst[10];

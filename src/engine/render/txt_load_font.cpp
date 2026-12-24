@@ -17,9 +17,9 @@ void TXT_LoadFont(void *level, void *fileHandle, int LEV) {
     Rect16 drawCache;
     drawCache.x = 0x3f0;
     drawCache.y = 0x180;
-    drawCache.w = gex::byte_offset_ref<short>((char *)fileMemory + 0x324) >> 2;
-    drawCache.h = gex::byte_offset_ref<short>((char *)fileMemory + 0x326);
-    gex_renderer_upload_vram(drawCache, static_cast<char *>(fileMemory) + 0x328, VramPixelEncoding::native);
+    drawCache.w = static_cast<short>(gex::archive_half(font->data + 0x324)) >> 2;
+    drawCache.h = static_cast<short>(gex::archive_half(font->data + 0x326));
+    gex_renderer_upload_vram(drawCache, font->data + 0x328, VramPixelEncoding::little_endian);
     gFontAtlasUOffset = (char)drawCache.x << 2;
     gFontAtlasVOffset = (char)drawCache.y;
     unsigned short temp = drawCache.x;

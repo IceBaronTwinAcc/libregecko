@@ -4,6 +4,7 @@
 #include "gex/engine/unaligned.h"
 #include "gex/engine/draw_environment.h"
 #include "gex/engine/quarter_sine.h"
+#include "gex/engine/archive_file.h"
 #include <cstring>
 #include "gex/game/globals.h"
 
@@ -135,20 +136,20 @@ extern "C" int open_graphics(GraphicsFillRect *rect, unsigned char red, unsigned
 extern "C" {
 extern uint32_t gGraphicsViewportCount;
 
-extern uint32_t *const gGraphicsFrameBufferPointers[];
+extern uint32_t *gGraphicsFrameBufferPointers[];
 }
 
 extern "C" void graphics_generate_tv_static(void) {
-    unsigned short *staticValues =
-        reinterpret_cast<unsigned short *>(reinterpret_cast<unsigned char *>(gGraphicsBackgroundPacketPool) + 0x1c);
+    auto *staticValues = reinterpret_cast<unsigned char *>(gGraphicsBackgroundPacketPool) + 0x1c;
     int remainingCount = 0x200;
     do {
-        *staticValues++ = (unsigned short)gGraphicsViewportCount;
+        gex::write_archive_half(staticValues, static_cast<unsigned short>(gGraphicsViewportCount));
+        staticValues += 2;
         gGraphicsViewportCount = (gGraphicsViewportCount * 0x7d) % 0x2aaaab;
         remainingCount--;
     } while (remainingCount != 0);
     gGraphicsBackgroundPacketsReady = 1;
-    *(unsigned short *)(reinterpret_cast<unsigned char *>(gGraphicsBackgroundPacketPool) + 0x12) = 0xffff;
+    gex::write_archive_half(reinterpret_cast<unsigned char *>(gGraphicsBackgroundPacketPool) + 0x12, 0xffff);
     gCurrentPaletteData =
         reinterpret_cast<unsigned char *>(gGraphicsFrameBufferPointers[gGraphicsM1EnterLevelStateFlag]) + 4;
 }

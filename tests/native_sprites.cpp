@@ -1,5 +1,7 @@
 #include "gex/engine/native_draw_cache.h"
 #include "gex/engine/tile_packet_links.h"
+#include "gex/engine/render_commands.h"
+#include "gex/engine/unaligned.h"
 #ifndef GEX_LEGACY_SPRITE_PROBE
 #include "gex/engine/sprite_submit.h"
 #include "gex/platform/renderer.h"
@@ -29,6 +31,15 @@ VramPixelEncoding expected_palette_encoding = VramPixelEncoding::little_endian;
 unsigned char palette[8];
 DrawCacheEntry cached;
 DrawCacheEntry last;
+
+uint32_t packet_word(const int *packet, unsigned index) {
+    const auto *bytes = reinterpret_cast<const unsigned char *>(packet + index);
+    if (index == 1)
+        return uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) | (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24);
+    if (index & 1)
+        return uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) | (uint32_t(gex::load_native_u16(bytes + 2)) << 16);
+    return uint32_t(gex::load_native_u16(bytes)) | (uint32_t(gex::load_native_u16(bytes + 2)) << 16);
+}
 
 #ifndef GEX_LEGACY_SPRITE_PROBE
 struct DirectRenderer : gex::RendererBackend {
@@ -102,9 +113,11 @@ extern "C" DrawCacheEntry *image_operation(unsigned char *) {
     return &last;
 }
 extern "C" void tiles_set_packet_vram_offset(void *packet, int, int, unsigned int material) {
-    auto *words = static_cast<int *>(packet);
-    words[1] = static_cast<int>(0xe1000000u | material);
-    words[2] = 0;
+    auto &mode = *static_cast<gex::DrawModeCommand *>(packet);
+    mode.mode = material;
+    mode.flags = 0;
+    mode.opcode = gex::kOpcodeDrawMode;
+    mode.reserved = 0;
 }
 
 int main() {
@@ -149,17 +162,16 @@ int main() {
         const auto *packet = arena + head;
         ok &= palettes == 1 && images == (pass == 4 ? 1u : 0u) && used == (mode ? 20u : 10u) &&
               packet == gGraphicsGraphicsQueueSpriteDrawPacketsTable &&
-              static_cast<uint32_t>(packet[1]) == (mode ? 0x2c000001u : 0x64000001u) &&
-              static_cast<uint32_t>(packet[2]) == coordinates[mode][0];
+              packet_word(packet, 1) == (mode ? 0x2c000001u : 0x64000001u) &&
+              packet_word(packet, 2) == coordinates[mode][0];
         if (mode) {
-            ok &= static_cast<uint32_t>(packet[4]) == coordinates[mode][1] &&
-                  static_cast<uint32_t>(packet[6]) == coordinates[mode][2] &&
-                  static_cast<uint32_t>(packet[8]) == coordinates[mode][3] &&
-                  static_cast<uint32_t>(packet[3]) == (mode == 1   ? 0x13570604u
-                                                       : mode == 2 ? 0x13570703u
-                                                                   : 0x13570603u);
+            ok &= packet_word(packet, 4) == coordinates[mode][1] && packet_word(packet, 6) == coordinates[mode][2] &&
+                  packet_word(packet, 8) == coordinates[mode][3] &&
+                  packet_word(packet, 3) == (mode == 1   ? 0x13570604u
+                                             : mode == 2 ? 0x13570703u
+                                                         : 0x13570603u);
         } else {
-            ok &= static_cast<uint32_t>(packet[3]) == 0x13570704 && static_cast<uint32_t>(packet[4]) == 0x00050008;
+            ok &= packet_word(packet, 3) == 0x13570704 && packet_word(packet, 4) == 0x00050008;
         }
     }
 #ifndef GEX_LEGACY_SPRITE_PROBE
@@ -181,8 +193,8 @@ int main() {
     graphics_operation_primary(reinterpret_cast<char *>(image), 10, 20, palette + 4, 1, 0, 1, 2,
                                VramPixelEncoding::native);
     ok &= used == 20 && images == 1 && palettes == 1 && head == 5 && arena[5] == 15 && arena[15] == 0xffffff &&
-          static_cast<uint32_t>(arena[8]) == 0x13570704 && static_cast<uint32_t>(arena[17]) == 0x001a0010 &&
-          static_cast<uint32_t>(arena[18]) == 0x13570a09 && static_cast<uint32_t>(arena[19]) == 0x00020003;
+          packet_word(arena + 5, 3) == 0x13570704 && packet_word(arena + 15, 2) == 0x001a0010 &&
+          packet_word(arena + 15, 3) == 0x13570a09 && packet_word(arena + 15, 4) == 0x00020003;
 
     image[16] = 0x41;
     gex::write_archive_half(image + 28, 0);
