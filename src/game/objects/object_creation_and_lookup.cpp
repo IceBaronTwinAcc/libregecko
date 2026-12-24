@@ -18,6 +18,7 @@
 #include "gex/engine/native_draw_cache.h"
 #include "gex/game/level_blocks.h"
 #include "gex/engine/glob_runtime.h"
+#include "gex/engine/sprite_image.h"
 
 #include "gex/engine/level_api.h"
 #include "gex/engine/debug.h"
@@ -267,28 +268,27 @@ extern "C" void GOB_DisplayCelToQuad(GXObject *object, int index, uint x1, uint 
     if (!*extras)
         return;
     auto *extra = *extras;
-    auto *image = reinterpret_cast<ImageStruct *>(extra->image);
+    const auto image = gex::read_sprite_image_header(extra->image);
     void *palette_source = extra->palette;
     uint draw_color = extra->color;
-    short *imageSegmentCursor = (short *)((byte *)image + 0x14);
-    if (!*imageSegmentCursor)
+    const auto *imageSegmentCursor = extra->image + 20;
+    if (!gex::archive_half(imageSegmentCursor))
         return;
-    width = image->width >> 16;
-    height = image->height >> 16;
-    int uvkind = image->flags & 3;
+    width = image.width >> 16;
+    height = image.height >> 16;
+    int uvkind = image.flags & 3;
     uint color = object->gob_rect ? object->gob_rect : draw_color;
     uint pixel = graphics_resolve_sprite_modulation_color(color);
     DrawCacheEntry *imageDataCursor = nullptr;
     const ImageCacheEntry *textureCursor = nullptr;
     gex::DirectTextureCursor direct_texture;
-    if (image->flags & 0x40) {
+    if (image.flags & 0x40) {
         if (direct)
-            direct_texture.tile = gGobTextureCacheEntries + image->cacheSlot;
+            direct_texture.tile = gGobTextureCacheEntries + image.cache_slot;
         else
-            textureCursor = gGobTextureCacheEntries + image->cacheSlot;
+            textureCursor = gGobTextureCacheEntries + image.cache_slot;
     } else {
-        auto *asset = reinterpret_cast<unsigned char *>(image);
-        auto *cache = image->expanded ? image_operation(asset) : image_clean_one(asset);
+        auto *cache = image.expanded ? image_operation(extra->image) : image_clean_one(extra->image);
         if (direct)
             direct_texture.image = cache;
         else
@@ -313,8 +313,9 @@ extern "C" void GOB_DisplayCelToQuad(GXObject *object, int index, uint x1, uint 
         auto *command = direct ? scratch : reserve_draw_bytes(80);
         *(uint *)(command + 4) = pixel;
         *(ushort *)(command + 14) = palette;
-        sx = imageSegmentCursor[2];
-        sy = imageSegmentCursor[3];
+        const auto segment = gex::read_sprite_image_segment(imageSegmentCursor);
+        sx = segment.x;
+        sy = segment.y;
 #define LERP_X(out, from, to, num, den)                                                                                \
     do {                                                                                                               \
         if (!(num)) {                                                                                                  \
@@ -348,7 +349,7 @@ extern "C" void GOB_DisplayCelToQuad(GXObject *object, int index, uint x1, uint 
             *(short *)(command + 8) = (short)px;
             *(short *)(command + 10) = (short)py;
         }
-        sxEnd = sx + ((byte *)imageSegmentCursor)[2];
+        sxEnd = sx + segment.width;
         LERP_X(t0, a, b, sxEnd, width);
         LERP_X(t1, d, c, sxEnd, width);
         if (!sy) {
@@ -365,7 +366,7 @@ extern "C" void GOB_DisplayCelToQuad(GXObject *object, int index, uint x1, uint 
             *(short *)(command + 16) = (short)px;
             *(short *)(command + 18) = (short)py;
         }
-        syEnd = sy + ((byte *)imageSegmentCursor)[3];
+        syEnd = sy + segment.height;
         LERP_X(t2, a, b, sx, width);
         LERP_X(t3, d, c, sx, width);
         if (!syEnd) {
@@ -400,15 +401,14 @@ extern "C" void GOB_DisplayCelToQuad(GXObject *object, int index, uint x1, uint 
         }
 #undef LERP_X
         if (direct) {
-            const auto *segment = reinterpret_cast<const byte *>(imageSegmentCursor);
-            direct_texture.write_quad_texture(command, segment[2], segment[3], color);
+            direct_texture.write_quad_texture(command, segment.width, segment.height, color);
             gex::draw_quad_payload(command, pixel, 0, 0, &direct_texture);
-            imageSegmentCursor += 4;
+            imageSegmentCursor += 8;
             continue;
         }
         ushort textureMode;
         byte u, v;
-        if (image->flags & 0x40) {
+        if (image.flags & 0x40) {
             const auto id = static_cast<uint32_t>(textureCursor++->id);
             textureMode = static_cast<ushort>(id);
             u = static_cast<byte>(id >> 16);
@@ -425,18 +425,18 @@ extern "C" void GOB_DisplayCelToQuad(GXObject *object, int index, uint x1, uint 
         gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag = textureMode;
         command[12] = u;
         command[13] = v;
-        command[20] = (byte)(u + ((byte *)imageSegmentCursor)[2] - 1);
+        command[20] = (byte)(u + segment.width - 1);
         command[21] = v;
         command[28] = u;
-        command[29] = (byte)(v + ((byte *)imageSegmentCursor)[3] - 1);
+        command[29] = (byte)(v + segment.height - 1);
         command[36] = command[20];
         command[37] = command[29];
         gex::store_native_u16(command + gex::kTexturedQuadOpacityOffset, 0);
         *(QuadPacket *)(command + 40) = *(const QuadPacket *)command;
         *gGraphicsGraphicsQueueSpriteDrawPacketsTable = tile_packet_link(command + 40);
         gGraphicsGraphicsQueueSpriteDrawPacketsTable = (int *)(command + 40);
-        imageSegmentCursor += 4;
-    } while (*imageSegmentCursor);
+        imageSegmentCursor += 8;
+    } while (gex::archive_half(imageSegmentCursor));
 }
 
 // --- gob_display_object_at_pos ---

@@ -10,8 +10,8 @@ namespace gex {
 constexpr int vram_pitch = 1024;
 constexpr int vram_height = 512;
 constexpr int draw_packet_words = (0x47edb0 - 0x46dc40) / sizeof(int);
-extern std::array<std::uint16_t, vram_pitch * vram_height> vram;
 #ifndef GEX_NO_SOFTWARE_FRAMEBUFFER
+extern std::array<std::uint16_t, vram_pitch * vram_height> vram;
 extern std::array<std::uint16_t, vram_pitch * vram_height> framebuffer;
 #endif
 extern int draw_packets[draw_packet_words];

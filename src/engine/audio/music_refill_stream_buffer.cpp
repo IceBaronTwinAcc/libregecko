@@ -1,4 +1,5 @@
 #include "gex/engine/music_stream.h"
+#include "gex/engine/sound_worker.h"
 #include "gex/platform/timer.h"
 #include "gex/platform/fs.h"
 #include "gex/platform/fs.h"
@@ -11,6 +12,12 @@ void music_refill_stream_buffer(void) {
     int remaining;
     void *file;
     if ((file = gMusicStreamFileHandle) != 0 && (unsigned)gMusicStreamReadOffset < 0xe000) {
+        // The worker owns the file and input ring; snapshot only the shared loop request.
+        int32_t loopOffset;
+        {
+            const gex::AudioStreamGuard lock;
+            loopOffset = gMusicLoopOffset;
+        }
         remaining = 0x2000;
         for (;;) {
             if (remaining + gMusicStreamWriteOffset < 0x10000)
@@ -21,11 +28,11 @@ void music_refill_stream_buffer(void) {
                               &bytesRead) == 0)
                 break;
             if (bytesRead != bytesToRead) {
-                if (gMusicLoopOffset == -1) {
+                if (loopOffset == -1) {
                     gex_cdio_close(gMusicStreamFileHandle);
                     gMusicStreamFileHandle = 0;
                     remaining = bytesRead;
-                } else if (!gex_cdio_seek(gMusicStreamFileHandle, gMusicLoopOffset, AssetOrigin::Begin))
+                } else if (!gex_cdio_seek(gMusicStreamFileHandle, loopOffset, AssetOrigin::Begin))
                     break;
             }
             remaining -= bytesRead;

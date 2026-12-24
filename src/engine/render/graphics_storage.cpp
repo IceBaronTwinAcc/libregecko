@@ -25,8 +25,8 @@ extern "C" const int gTrigTable[] = {
 
 namespace gex {
 
-alignas(4) std::array<std::uint16_t, vram_pitch * vram_height> vram{};
 #ifndef GEX_NO_SOFTWARE_FRAMEBUFFER
+alignas(4) std::array<std::uint16_t, vram_pitch * vram_height> vram{};
 alignas(4) std::array<std::uint16_t, vram_pitch * vram_height> framebuffer{};
 #endif
 int draw_packets[draw_packet_words];
@@ -87,8 +87,13 @@ unsigned char *reserve_draw_bytes(unsigned bytes) {
 }
 
 extern "C" {
+#ifndef GEX_NO_SOFTWARE_FRAMEBUFFER
 std::uint16_t *gPaletteDataPtr = gex::vram.data();
 std::uint16_t *gFramebufferPtr = gex::vram.data();
+#else
+std::uint16_t *gPaletteDataPtr = nullptr;
+std::uint16_t *gFramebufferPtr = nullptr;
+#endif
 int gRenderCameraOffsetX = 0;
 int *gTileDrawArenaEnd;
 int *gTileDrawArenaStart;

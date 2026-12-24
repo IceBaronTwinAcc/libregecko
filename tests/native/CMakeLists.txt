@@ -50,6 +50,16 @@ add_executable(native-vram "${port}/tests/native_vram.cpp"
 target_compile_definitions(native-vram PRIVATE GEX_RENDERER_SOFTWARE=1)
 
 add_executable(native-sprites "${port}/tests/native_sprites.cpp" "${port}/src/engine/render/graphics_queue_sprite_draw_packets.cpp")
+add_executable(native-transformed-sprites "${port}/tests/native_transformed_sprites.cpp"
+    "${port}/src/engine/render/graphics_queue_transformed_sprite.cpp")
+add_executable(native-retail-data "${port}/tests/native_retail_data.cpp")
+target_compile_definitions(native-retail-data PRIVATE GEX_NATIVE_RETAIL_PROBE)
+add_executable(native-dc-textures "${port}/tests/dreamcast_texture_memory.cpp"
+    "${port}/src/platform/dreamcast/texture_memory.cpp")
+add_executable(native-dc-audio "${port}/tests/dreamcast_audio_gain.cpp")
+target_compile_features(native-dc-audio PRIVATE cxx_std_17)
+target_include_directories(native-dc-textures PRIVATE "${port}/include")
+target_compile_features(native-dc-textures PRIVATE cxx_std_17)
 add_executable(native-script-math "${port}/tests/native_script_math.cpp")
 add_executable(native-intros "${port}/tests/native_intros.cpp"
     "${port}/src/engine/glob/obi_initialize_object_intro_tracker.cpp" "${port}/src/engine/glob/obi_new_object_intro_tracker.cpp"
@@ -63,6 +73,8 @@ add_executable(native-archive "${port}/tests/native_archive.cpp"
     "${port}/src/engine/archive/file_open.cpp" "${port}/src/engine/archive/file_read_maybe_from_idl.cpp")
 
 add_executable(native-palettes "${port}/tests/native_palettes.cpp"
+    "${port}/tests/native_animated_palette.cpp"
+    "${port}/src/game/objects/object_draw_animated_palette_and_optional_particles.cpp"
     "${port}/src/engine/render/adjust_plut.cpp" "${port}/src/engine/render/color_convert_rgb_to_hsv.cpp"
     "${port}/src/engine/render/color_convert_hsv_to_rgb.cpp")
 
@@ -70,15 +82,19 @@ add_executable(native-globs "${port}/tests/native_globs.cpp" "${port}/src/engine
     "${port}/src/engine/archive/archive_storage.cpp" "${port}/src/engine/script/script_images.cpp" "${port}/src/engine/archive/link_resolve.cpp"
     "${port}/src/game/objects/gob_resolve_load_object.cpp" "${port}/src/engine/render/background_draw_visible_parts.cpp")
 
-foreach(target native-script-callbacks native-runtime native-vram native-sprites native-archive native-palettes native-globs native-script-math native-intros native-spatial-sound native-music)
+foreach(target native-script-callbacks native-runtime native-vram native-sprites native-transformed-sprites native-retail-data native-archive native-palettes native-globs native-script-math native-intros native-spatial-sound native-music)
     target_include_directories(${target} PRIVATE "${port}/include")
     target_compile_features(${target} PRIVATE cxx_std_14)
 endforeach()
 enable_testing()
+add_test(NAME native-dc-textures COMMAND native-dc-textures)
+add_test(NAME native-dc-audio COMMAND native-dc-audio)
 add_test(NAME native-script-callbacks COMMAND native-script-callbacks)
 add_test(NAME native-runtime COMMAND native-runtime)
 add_test(NAME native-vram COMMAND native-vram)
 add_test(NAME native-sprites COMMAND native-sprites)
+add_test(NAME native-transformed-sprites COMMAND native-transformed-sprites)
+add_test(NAME native-retail-data COMMAND native-retail-data)
 add_test(NAME native-archive COMMAND native-archive)
 add_test(NAME native-palettes COMMAND native-palettes)
 add_test(NAME native-globs COMMAND native-globs)

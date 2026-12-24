@@ -7,7 +7,7 @@
 extern "C" {
 #include "gex/engine/glob_runtime.h"
 #include "gex/engine/script_api.h"
-extern unsigned short *const gAnimatedObjectPalettes[1];
+extern const unsigned char *gAnimatedObjectPalettes[1];
 
 int object_draw_animated_palette_and_particles(GXObject *object, int arg) {
     int i, j;
@@ -42,8 +42,8 @@ int object_draw_animated_palette_and_particles(GXObject *object, int arg) {
         if (p && *p) {
             GlobExtra *node = *p;
             int count = object->gob_work2;
-            unsigned short *src = gAnimatedObjectPalettes[arg] + static_cast<int32_t>(object->gob_work1) + 2;
-            if (src[count] == 0xffff) {
+            const unsigned char *src = gAnimatedObjectPalettes[arg] + static_cast<int32_t>(object->gob_work1) * 2 + 4;
+            if (gex::archive_half(src + count * 2) == 0xffff) {
                 if (!(object->gob_flags2 & 0x20000))
                     GOB_Remove(reinterpret_cast<GXObject *>(object));
                 return 1;
@@ -52,19 +52,19 @@ int object_draw_animated_palette_and_particles(GXObject *object, int arg) {
             unsigned char *base = node->palette;
             if (*reinterpret_cast<const char *>(base - 4) == 0) {
                 dst = reinterpret_cast<unsigned short *>(inlinePaletteStorage + 6);
-                gex::store_native_u32(inlinePaletteStorage, 0xffffff00u);
+                gex::write_archive_word(reinterpret_cast<unsigned char *>(inlinePaletteStorage), 0xffffff00u);
                 gex::store_native_u16(inlinePaletteStorage + 4, 0);
                 int copied = 1;
                 if (count > 1) {
                     copied = count;
-                    for (i = 1; i < count; ++i)
-                        *dst++ = *src++;
+                    for (i = 1; i < count; ++i, src += 2)
+                        *dst++ = gex::archive_half(src);
                 }
-                src = reinterpret_cast<unsigned short *>(base + copied * 2);
-                for (j = copied; j < 0x10; ++j)
-                    *dst++ = *src++;
+                src = base + copied * 2;
+                for (j = copied; j < 0x10; ++j, src += 2)
+                    *dst++ = gex::archive_half(src);
             } else {
-                unsigned short *animSrc = src;
+                const unsigned char *animSrc = src;
                 dst = gex::animatedObjectPalette.colors;
                 object->set_plut(dst);
                 gex::animatedObjectPalette.reset(true);
@@ -72,14 +72,14 @@ int object_draw_animated_palette_and_particles(GXObject *object, int arg) {
                 do {
                     int copied = 0;
                     src = animSrc;
-                    for (i = 0; i < count; ++i) {
-                        *dst++ = *src++;
+                    for (i = 0; i < count; ++i, src += 2) {
+                        *dst++ = gex::archive_half(src);
                         copied = count;
                     }
-                    src = reinterpret_cast<unsigned short *>(base + (copied + row) * 2);
+                    src = base + (copied + row) * 2;
                     if (copied < 0x20)
-                        for (j = copied; j < 0x20; ++j)
-                            *dst++ = *src++;
+                        for (j = copied; j < 0x20; ++j, src += 2)
+                            *dst++ = gex::archive_half(src);
                     row += 0x20;
                 } while (row < 0x100);
                 gex::animatedObjectPalette.colors[0] = 0;

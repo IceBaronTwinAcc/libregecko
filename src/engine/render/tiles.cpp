@@ -82,7 +82,7 @@ extern "C" int TILES_CheckOneXPoint(void *unused, GXObject *object, TileFunction
     if (block) {
         object->gob_extra180[1] = x;
         object->gob_extra180[2] = y;
-        type = *(unsigned short *)(block + 6);
+        type = gex::archive_half(block + 6);
         if (type <= 125) {
             if (right)
                 handler = gex_tile_attributes[type].handlers[2];
@@ -188,7 +188,7 @@ extern "C" int TILES_CheckXTileClid(void *unused, GXObject *object, TileFunction
         if (block) {
             object->gob_extra180[1] = x;
             object->gob_extra180[2] = y;
-            type = *(unsigned short *)(block + 6);
+            type = gex::archive_half(block + 6);
             if (type <= 125) {
                 if (right)
                     handler = gex_tile_attributes[type].handlers[2];
@@ -220,7 +220,7 @@ extern "C" int TILES_CheckXTileClid(void *unused, GXObject *object, TileFunction
         if (block) {
             object->gob_extra180[1] = x;
             object->gob_extra180[2] = y;
-            type = *(unsigned short *)(block + 6);
+            type = gex::archive_half(block + 6);
             if (type <= 125) {
                 if (right)
                     handler = gex_tile_attributes[type].handlers[1];
@@ -275,7 +275,7 @@ extern "C" int TILES_CheckYTileClid(void *unused, GXObject *object, TileFunction
         if (block) {
             object->gob_extra180[1] = y;
             object->gob_extra180[2] = x;
-            tileType = *(unsigned short *)(block + 6);
+            tileType = gex::archive_half(block + 6);
             if (tileType <= 125) {
                 if (movingDown)
                     tileHandler = gex_tile_attributes[tileType].handlers[3];
@@ -303,7 +303,7 @@ extern "C" int TILES_CheckYTileClid(void *unused, GXObject *object, TileFunction
         if (block) {
             object->gob_extra180[1] = y;
             object->gob_extra180[2] = x;
-            tileType = *(unsigned short *)(block + 6);
+            tileType = gex::archive_half(block + 6);
             if (tileType <= 125) {
                 if (movingDown)
                     tileHandler = gex_tile_attributes[tileType].handlers[4];
@@ -341,17 +341,17 @@ extern "C" unsigned char *tiles_get_alternate_tile_slot(const gex::LevelState *l
 
 // --- tiles_get_block_address ---
 extern "C" {
-extern unsigned int gLevelTileHorizontalFlipMasks[4], gLevelTileVerticalFlipMasks[4], gLevelTileRotationMasks[4],
-    gLevelTileDiagonalFlipMasks[4];
+extern unsigned char gLevelBoundaryLeftBlock[16], gLevelBoundaryRightBlock[16], gLevelBoundaryTopBlock[16],
+    gLevelBoundaryBottomBlock[16];
 unsigned char *TILES_GetBlockAddress(const gex::LevelState *level, int tileX, int tileY) {
     if (tileX < 0)
-        return reinterpret_cast<unsigned char *>(&gLevelTileHorizontalFlipMasks);
+        return gLevelBoundaryLeftBlock;
     if (gex::map_width(*level) <= tileX)
-        return reinterpret_cast<unsigned char *>(&gLevelTileVerticalFlipMasks);
+        return gLevelBoundaryRightBlock;
     if (tileY < 0)
-        return reinterpret_cast<unsigned char *>(&gLevelTileRotationMasks);
+        return gLevelBoundaryTopBlock;
     if (gex::map_height(*level) <= tileY)
-        return reinterpret_cast<unsigned char *>(&gLevelTileDiagonalFlipMasks);
+        return gLevelBoundaryBottomBlock;
     return check_wall_collision_inner(level, tileX, tileY);
 }
 }

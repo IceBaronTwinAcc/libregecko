@@ -5,6 +5,7 @@
 #include "gex/platform/fs.h"
 #include "gex/engine/audio_api.h"
 #include "gex/engine/music_stream.h"
+#include "gex/engine/sound_worker.h"
 
 #include <algorithm>
 #include <array>
@@ -29,15 +30,36 @@ struct File {
     bool open = false;
 } input{};
 int errors, closes, releases;
+bool stream_locked, check_worker_refill, check_worker_voice;
 } // namespace
 
 extern "C" {
 extern AudioBuffer *music_stream_audio_buffer;
 extern int music_stream_buffer_half_state;
+void SoundThread();
+void VFX_DoPlay() {
+    assert(check_worker_voice && !stream_locked);
+    gex_lock_audio_stream();
+    assert(gMusicStreamReady && gVoiceEffectRequestPending == 49);
+    gMusicPlaybackPaused = 1;
+    gAudioWorkerStopRequested = 1;
+    gex_unlock_audio_stream();
+    check_worker_voice = false;
+}
 }
 
-void gex_lock_audio_stream() {}
-void gex_unlock_audio_stream() {}
+void gex_lock_audio_stream() {
+    assert(!stream_locked);
+    stream_locked = true;
+}
+void gex_unlock_audio_stream() {
+    assert(stream_locked);
+    stream_locked = false;
+}
+uint32_t gex_worker_milliseconds() {
+    static uint32_t now;
+    return now += 100;
+}
 void gex_sleep(uint32_t) {
     std::fputs("FAIL: in-memory music fixture unexpectedly requested a sleep\n", stderr);
     std::abort();
@@ -59,6 +81,15 @@ void *gex_cdio_open(const char *) {
 }
 bool gex_cdio_read(void *file, void *destination, uint32_t size, uint32_t *count) {
     assert(file == &input && input.open);
+    if (check_worker_refill) {
+        assert(!stream_locked);
+        gex_lock_audio_stream();
+        assert(gMusicStreamReady);
+        gMusicPlaybackPaused = 1;
+        gAudioWorkerStopRequested = 1;
+        gex_unlock_audio_stream();
+        check_worker_refill = false;
+    }
     *count = std::min(size, input.size - input.cursor);
     std::memcpy(destination, input.data.data() + input.cursor, *count);
     input.cursor += *count;
@@ -76,6 +107,9 @@ bool gex_cdio_close(void *file) {
     input.open = false;
     ++closes;
     return true;
+}
+int audio_open(AudioDevice **) {
+    std::abort();
 }
 int audio_create(AudioDevice *, uint32_t bytes, uint32_t rate, AudioBuffer **buffer) {
     assert(bytes == output.data.size() && rate == 0x5622);
@@ -119,6 +153,11 @@ int audio_position(AudioBuffer *buffer, uint32_t *play, uint32_t *write) {
     assert(buffer == &output);
     *play = buffer->position;
     *write = 0;
+    return 0;
+}
+int audio_status(AudioBuffer *buffer, uint32_t *status) {
+    assert(buffer == &output);
+    *status = buffer->playing ? audio_playing : 0;
     return 0;
 }
 void audio_release(AudioBuffer *buffer) {
@@ -192,5 +231,26 @@ int main() {
     output.position = 0;
     SoundThreadCloseMusic();
     assert(!music_stream_audio_buffer && releases == 1 && !gMusicStreamDrainPending && !errors);
+
+    input.open = true;
+    input.cursor = 0;
+    gMusicStreamFileHandle = &input;
+    gMusicStreamWriteOffset = gMusicStreamReadOffset = 0;
+    music_stream_buffer_half_state = 0;
+    gAudioDevice = reinterpret_cast<AudioDevice *>(&output);
+    gAudioWorkerStopRequested = gMusicPlaybackPaused = 0;
+    gMusicStreamReady = 1;
+    check_worker_refill = true;
+    SoundThread();
+    assert(!check_worker_refill && !stream_locked && !gMusicStreamReady && gMusicStreamReadOffset == 0x2000);
+    gex_cdio_close(gMusicStreamFileHandle);
+    gMusicStreamFileHandle = nullptr;
+    gVoiceEffectRequestPending = 49;
+    gAudioWorkerStopRequested = gMusicPlaybackPaused = 0;
+    gMusicStreamReady = 1;
+    check_worker_voice = true;
+    SoundThread();
+    assert(!check_worker_voice && !stream_locked && !gMusicStreamReady && !gVoiceEffectRequestPending);
+    gAudioDevice = nullptr;
     return 0;
 }

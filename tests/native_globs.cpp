@@ -131,6 +131,19 @@ int main() {
         good = false;
     } catch (const InvalidGlob &) {
     }
+    // Sharing packed bytes must not merge ownership across different archives.
+    for (unsigned iteration = 0; iteration < 2; ++iteration) {
+        auto **other = gex::allocate_sector_table(2);
+        if (!other)
+            return 1;
+        other[0] = asset;
+        other[1] = second + 1;
+        auto *copy = gex::build_glob(other, asset);
+        good &= copy != glob && gex::glob_frame(copy, 0, 0) != frame &&
+                gex::glob_frame(copy, 0, 0) == gex::glob_frame(copy, 1, 0) && resolves == iteration + 2;
+        gex::release_sector_table(other);
+        good &= gex::build_glob(sectors, asset) == glob && gex::glob_frame(glob, 0, 0) == frame;
+    }
     gex::release_sector_table(sectors);
     good &=
         !gex::find_glob(asset) && !gex::find_sector_table(asset) && std::memcmp(asset, expected, sizeof(expected)) == 0;

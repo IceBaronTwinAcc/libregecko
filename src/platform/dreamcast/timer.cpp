@@ -1,5 +1,6 @@
 #include "dc_platform.h"
 #include "pal_frame_pacer.h"
+#include "frame_diagnostics.h"
 
 #include "gex/engine/perf_overlay.h"
 #include "gex/platform/dreamcast_video.h"
@@ -24,6 +25,7 @@ bool g_pal_frame_pending = false;
 gex::dc::PalFramePacer g_pal_pacer;
 
 void vblank_callback(std::uint32_t /*code*/, void * /*data*/) {
+    gex::dc::sample_frame_cpu();
     g_vblank_ticks = g_vblank_ticks + 1;
     genwait_wake_all(&g_vblank_wait_obj);
 }
@@ -106,6 +108,7 @@ std::uint32_t gex_worker_milliseconds() {
 }
 
 void gex_sleep(std::uint32_t milliseconds) {
+    gex::dc::FrameWorkScope profile{gex::dc::FrameWork::sleep};
     if (milliseconds == 0)
         thd_pass();
     else

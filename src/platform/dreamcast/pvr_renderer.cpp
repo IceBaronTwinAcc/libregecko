@@ -1,7 +1,9 @@
 #include "dc_platform.h"
+#include "frame_diagnostics.h"
+#include "texture_memory.h"
+#include "texture_read_set.h"
 
 #include "gex/engine/archive_file.h"
-#include "gex/engine/graphics_storage.h"
 #include "gex/engine/audio_api.h"
 #include "gex/engine/perf_overlay.h"
 #include "gex/engine/render_api.h"
@@ -46,37 +48,6 @@ constexpr std::size_t kAtlasTableSize = 2048;
 constexpr int kNumAtlasShelves = 6;
 constexpr int kAtlasShelfHeights[kNumAtlasShelves] = {16, 32, 48, 64, 96, 128};
 
-// Precomputed Morton-order twiddle tables (512 bytes each; fits easily in SH-4 16 KB D-cache).
-// PowerVR2 Morton order: bit 0 = y0, bit 1 = x0, bit 2 = y1, bit 3 = x1, ...
-std::uint16_t g_twiddle_y[256];
-std::uint16_t g_twiddle_x[256];
-std::uint16_t g_twiddle_y_half[256];
-std::uint16_t g_twiddle_x_half[256];
-bool g_twiddle_ready = false;
-
-void init_twiddle_tables() {
-    if (g_twiddle_ready)
-        return;
-    for (unsigned i = 0; i < 256; ++i) {
-        std::uint16_t bits = 0;
-        for (unsigned b = 0; b < 8; ++b) {
-            if (i & (1u << b))
-                bits |= static_cast<std::uint16_t>(1u << (b * 2));
-        }
-        g_twiddle_y[i] = bits;
-        g_twiddle_x[i] = static_cast<std::uint16_t>(bits << 1);
-        g_twiddle_y_half[i] = static_cast<std::uint16_t>(bits >> 1);
-        g_twiddle_x_half[i] = bits;
-    }
-    g_twiddle_ready = true;
-}
-
-inline std::uint16_t ps1_to_argb1555(std::uint16_t c) {
-    if (c == 0)
-        return 0;
-    return static_cast<std::uint16_t>(0x8000u | ((c & 0x001Fu) << 10) | (c & 0x03E0u) | ((c >> 10) & 0x001Fu));
-}
-
 inline std::uint16_t ps1_to_argb4444(std::uint16_t c, bool semi) {
     if (c == 0)
         return 0;
@@ -102,7 +73,7 @@ inline std::uint32_t ps1_to_argb8888(std::uint16_t c, bool semi) {
 
 inline std::uint32_t clut_offset_8bpp(std::uint16_t clut) {
     const std::uint32_t offset = (static_cast<std::uint32_t>(clut) << 4) & 0x7FFF0u;
-    const std::uint32_t max_off = static_cast<std::uint32_t>(gex::vram.size() - 256u);
+    constexpr std::uint32_t max_off = NativeTextureMemory::width * NativeTextureMemory::height - 256u;
     return offset <= max_off ? offset : max_off;
 }
 
@@ -149,145 +120,21 @@ constexpr std::uint8_t kFlagSemiTransparent = 1u << 1;
 
 struct TexturePageSlot {
     pvr_ptr_t vram_addr[2]{nullptr, nullptr};
-    std::uint64_t dirty_mask[2][4]{{0, 0, 0, 0}, {0, 0, 0, 0}}; // 256 bits = 16x16 grid of 16x16-pixel Morton blocks
+    TextureBlockMask dirty_mask[2]{};                           // 256 bits = 16x16 grid of 16x16-pixel Morton blocks
     std::uint32_t buf_last_frame[2]{0, 0};                      // 1-based frame stamp when buffer was submitted to PVR
     std::uint32_t last_used_frame{0};
     std::uint8_t active_buf{0};
-    std::uint8_t mode{0}; // 0=4bpp, 1=8bpp, 2=15bpp
 };
+using TextureViewRequests = std::array<std::array<TextureBlockMask, 32>, 2>;
 
-// 32-byte aligned staging buffer for twiddling dirty VRAM pages/blocks (32 KB; avoids 64 KB static arrays per JM-5).
-alignas(32) std::uint8_t g_twiddle_stage_4bpp[32768];
+// Bounded 16-row source band for the widest 8-bit atlas sprite.
+alignas(32) std::uint16_t g_atlas_source_stage[128 * 16];
 alignas(32) std::uint16_t g_atlas_row_stage[256];
 
-void twiddle_block_4bpp_to_stage(int page_x, int page_y, int bx, int by, std::uint8_t *stage_128) {
-    const std::uint8_t *vram_bytes = reinterpret_cast<const std::uint8_t *>(gex::vram.data());
-    const std::size_t base_row_byte =
-        static_cast<std::size_t>(page_y * 256 + by * 16) * 2048u + static_cast<std::size_t>(page_x) * 128u +
-        static_cast<std::size_t>(bx) * 8u;
-    for (int y = 0; y < 16; y += 2) {
-        const std::uint8_t *row0 = vram_bytes + base_row_byte + static_cast<std::size_t>(y) * 2048u;
-        const std::uint8_t *row1 = row0 + 2048u;
-        const std::uint16_t ty_pair = g_twiddle_y_half[y];
-        for (int x = 0; x < 16; x += 2) {
-            const std::uint8_t p0 = row0[x >> 1];
-            const std::uint8_t p1 = row1[x >> 1];
-            const std::uint16_t idx0 = static_cast<std::uint16_t>(ty_pair | g_twiddle_x_half[x]);
-            const std::uint16_t idx1 = static_cast<std::uint16_t>(ty_pair | g_twiddle_x_half[x + 1]);
-            stage_128[idx0] = static_cast<std::uint8_t>((p0 & 0x0Fu) | ((p1 & 0x0Fu) << 4));
-            stage_128[idx1] = static_cast<std::uint8_t>((p0 >> 4) | (p1 & 0xF0u));
-        }
-    }
-}
-
-void twiddle_block_8bpp_to_stage(int page_x, int page_y, int bx, int by, std::uint8_t *stage_256) {
-    const std::uint8_t *vram_bytes = reinterpret_cast<const std::uint8_t *>(gex::vram.data());
-    const std::size_t base_row_byte =
-        static_cast<std::size_t>(page_y * 256 + by * 16) * 2048u + static_cast<std::size_t>(page_x) * 128u;
-    const int max_cols = std::min(256, (16 - page_x) * 128);
-    const int x_base = bx * 16;
-    const int x_end = std::min(16, std::max(0, max_cols - x_base));
-    if (x_end < 16)
-        std::memset(stage_256, 0, 256u);
-    for (int y = 0; y < 16; ++y) {
-        const std::uint8_t *row = vram_bytes + base_row_byte + static_cast<std::size_t>(y) * 2048u + x_base;
-        const std::uint16_t ty = g_twiddle_y[y];
-        for (int x = 0; x < x_end; ++x)
-            stage_256[ty | g_twiddle_x[x]] = row[x];
-    }
-}
-
-void twiddle_block_15bpp_to_stage(int page_x, int page_y, int bx, int by, std::uint16_t *stage_256) {
-    const int base_x = page_x * 64 + bx * 16;
-    const int base_y = page_y * 256 + by * 16;
-    const int x_end = std::min(16, std::max(0, gex::vram_pitch - base_x));
-    if (x_end < 16)
-        std::memset(stage_256, 0, 512u);
-    for (int y = 0; y < 16; ++y) {
-        const std::uint16_t *row = gex::vram.data() + static_cast<std::size_t>(base_y + y) * gex::vram_pitch + base_x;
-        const std::uint16_t ty = g_twiddle_y[y];
-        for (int x = 0; x < x_end; ++x)
-            stage_256[ty | g_twiddle_x[x]] = ps1_to_argb1555(row[x]);
-    }
-}
-
-void twiddle_page_4bpp(int page_x, int page_y, pvr_ptr_t dst) {
-    const std::uint8_t *vram_bytes = reinterpret_cast<const std::uint8_t *>(gex::vram.data());
-    const std::size_t base_row_byte = static_cast<std::size_t>(page_y * 256) * 2048u + static_cast<std::size_t>(page_x) * 128u;
-    for (int y = 0; y < 256; y += 2) {
-        const std::uint8_t *row0 = vram_bytes + base_row_byte + static_cast<std::size_t>(y) * 2048u;
-        const std::uint8_t *row1 = row0 + 2048u;
-        const std::uint16_t ty_pair = g_twiddle_y_half[y];
-        for (int x = 0; x < 256; x += 2) {
-            const std::uint8_t p0 = row0[x >> 1];
-            const std::uint8_t p1 = row1[x >> 1];
-            // Even x -> low nibble of PS1 byte; odd x -> high nibble of PS1 byte.
-            // In PowerVR2 PAL4BPP: even y -> low nibble, odd y -> high nibble of twiddled byte.
-            const std::uint16_t idx0 = static_cast<std::uint16_t>(ty_pair | g_twiddle_x_half[x]);
-            const std::uint16_t idx1 = static_cast<std::uint16_t>(ty_pair | g_twiddle_x_half[x + 1]);
-            g_twiddle_stage_4bpp[idx0] = static_cast<std::uint8_t>((p0 & 0x0Fu) | ((p1 & 0x0Fu) << 4));
-            g_twiddle_stage_4bpp[idx1] = static_cast<std::uint8_t>((p0 >> 4) | (p1 & 0xF0u));
-        }
-    }
-    sq_cpy(dst, g_twiddle_stage_4bpp, sizeof(g_twiddle_stage_4bpp));
-}
-
-void twiddle_page_8bpp(int page_x, int page_y, pvr_ptr_t dst) {
-    // Twiddle in four 128x128 Morton quadrants (16 KB each) using g_twiddle_stage_4bpp (zero heap alloc).
-    const std::uint8_t *vram_bytes = reinterpret_cast<const std::uint8_t *>(gex::vram.data());
-    const std::size_t base_row_byte = static_cast<std::size_t>(page_y * 256) * 2048u + static_cast<std::size_t>(page_x) * 128u;
-    const int max_cols = std::min(256, (16 - page_x) * 128);
-    auto *dst_bytes = reinterpret_cast<std::uint8_t *>(dst);
-    for (int qx = 0; qx < 2; ++qx) {
-        const int x_base = qx * 128;
-        const int x_end = std::min(128, std::max(0, max_cols - x_base));
-        for (int qy = 0; qy < 2; ++qy) {
-            const int y_base = qy * 128;
-            if (x_end < 128)
-                std::memset(g_twiddle_stage_4bpp, 0, 16384u);
-            for (int y = 0; y < 128; ++y) {
-                const std::uint8_t *row = vram_bytes + base_row_byte + static_cast<std::size_t>(y_base + y) * 2048u + x_base;
-                const std::uint16_t ty = g_twiddle_y[y];
-                for (int x = 0; x < x_end; ++x)
-                    g_twiddle_stage_4bpp[ty | g_twiddle_x[x]] = row[x];
-            }
-            const std::size_t quad = static_cast<std::size_t>((qx << 1) | qy);
-            sq_cpy(dst_bytes + quad * 16384u, g_twiddle_stage_4bpp, 16384u);
-        }
-    }
-}
-
-void twiddle_page_15bpp(int page_x, int page_y, pvr_ptr_t dst) {
-    // Twiddle in four 128x128 Morton quadrants (32 KB each) using g_twiddle_stage_4bpp (zero heap alloc).
-    const int base_x = page_x * 64;
-    const int base_y = page_y * 256;
-    const int max_w = std::min(256, gex::vram_pitch - base_x);
-    auto *stage16 = reinterpret_cast<std::uint16_t *>(g_twiddle_stage_4bpp);
-    auto *dst_bytes = reinterpret_cast<std::uint8_t *>(dst);
-    for (int qx = 0; qx < 2; ++qx) {
-        const int x_base = qx * 128;
-        const int x_end = std::min(128, std::max(0, max_w - x_base));
-        for (int qy = 0; qy < 2; ++qy) {
-            const int y_base = qy * 128;
-            if (x_end < 128)
-                std::memset(stage16, 0, 32768u);
-            for (int y = 0; y < 128; ++y) {
-                const std::uint16_t *row =
-                    gex::vram.data() + static_cast<std::size_t>(base_y + y_base + y) * gex::vram_pitch + base_x + x_base;
-                const std::uint16_t ty = g_twiddle_y[y];
-                for (int x = 0; x < x_end; ++x)
-                    stage16[ty | g_twiddle_x[x]] = ps1_to_argb1555(row[x]);
-            }
-            const std::size_t quad = static_cast<std::size_t>((qx << 1) | qy);
-            sq_cpy(dst_bytes + quad * 32768u, stage16, 32768u);
-        }
-    }
-}
-
-class DreamcastPvrRenderer final : public RendererBackend {
+class DreamcastPvrRenderer final : public RendererBackend, private NativeTextureMemory::Storage {
   public:
     DreamcastPvrRenderer() {
-        init_twiddle_tables();
+        init_frame_diagnostics();
         // ARGB8888 palette format gives full 5-5-5 PS1 color depth + exact 8-bit alpha at full speed with PVR_FILTER_NONE.
         pvr_set_pal_format(PVR_PAL_ARGB8888);
         pvr_set_bg_color(0.0f, 0.0f, 0.0f);
@@ -456,39 +303,21 @@ class DreamcastPvrRenderer final : public RendererBackend {
         loading_card_active_ = true;
     }
 
-    bool upload_vram(Rect16 rect, const void *pixels, VramPixelEncoding /*encoding*/) override {
-        if (rect.x < 0 || rect.y < 0 || rect.w < 0 || rect.h < 0 ||
-            rect.x + rect.w > gex::vram_pitch || rect.y + rect.h > gex::vram_height)
+    bool upload_vram(Rect16 rect, const void *pixels, VramPixelEncoding encoding) override {
+        FrameWorkScope profile{FrameWork::texture_upload};
+        bool changed;
+        if (!texture_memory_.upload(rect, pixels, encoding, changed))
             return false;
-        if (!rect.w || !rect.h)
-            return true;
-
-        // SH-4 is little-endian, so both VramPixelEncoding::little_endian and ::native are
-        // identical little-endian 16-bit words; skip invalidation when bytes are unchanged.
-        const auto *src = static_cast<const unsigned char *>(pixels);
-        const std::size_t row_bytes = static_cast<std::size_t>(rect.w) * sizeof(std::uint16_t);
-        bool changed = false;
-        for (int row = 0; row < rect.h; ++row) {
-            auto *dst = gex::vram.data() + static_cast<std::size_t>(rect.y + row) * gex::vram_pitch + rect.x;
-            if (std::memcmp(dst, src, row_bytes) != 0) {
-                std::memcpy(dst, src, row_bytes);
-                changed = true;
-            }
-            src += row_bytes;
-        }
         if (!changed)
             return true;
 
         prepared_for_current_frame_ = false;
 
-        // CLUT uploads live at y >= 480 as 1-row 16- or 256-entry strips; avoid invalidating full
-        // 64x256 texture pages when only palette rows change (e.g. during fades or palette animations).
-        const bool is_clut_only = (rect.y >= 480 && rect.h == 1 && (rect.w == 16 || rect.w == 256));
         const int rx0 = rect.x;
         const int rx1 = rect.x + rect.w - 1;
         const int ry0 = rect.y;
         const int ry1 = rect.y + rect.h - 1;
-        if (!is_clut_only) {
+        {
             // Update 16-word x 16-row VRAM cell generations for UV-scoped atlas invalidation.
             const int cx0 = rx0 >> 4;
             const int cx1 = rx1 >> 4;
@@ -520,19 +349,10 @@ class DreamcastPvrRenderer final : public RendererBackend {
             for (int py = py0; py <= py1; ++py) {
                 const int by0 = std::max(0, (ry0 - py * 256) >> 4);
                 const int by1 = std::min(15, (ry1 - py * 256) >> 4);
-                // 4bpp pages: 1 column (64 words = 256 px), 4 words per 16px block.
-                for (int px = col0; px <= col1; ++px) {
-                    auto &slot = pages_[0][py * 16 + px];
-                    if (slot.vram_addr[0] || slot.vram_addr[1]) {
-                        const int bx0 = std::max(0, (rx0 - px * 64) >> 2);
-                        const int bx1 = std::min(15, (rx1 - px * 64) >> 2);
-                        mark_dirty_blocks(slot, bx0, bx1, by0, by1);
-                    }
-                }
                 // 8bpp pages: 2 columns (128 words = 256 px), 8 words per 16px block.
                 const int p8_lo = std::max(0, col0 - 1);
                 for (int px = p8_lo; px <= col1; ++px) {
-                    auto &slot = pages_[1][py * 16 + px];
+                    auto &slot = pages_[0][py * 16 + px];
                     if (slot.vram_addr[0] || slot.vram_addr[1]) {
                         const int bx0 = std::max(0, (rx0 - px * 64) >> 3);
                         const int bx1 = std::min(15, (rx1 - px * 64) >> 3);
@@ -543,7 +363,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 // 15bpp pages: 4 columns (256 words = 256 px), 16 words per 16px block.
                 const int p15_lo = std::max(0, col0 - 3);
                 for (int px = p15_lo; px <= col1; ++px) {
-                    auto &slot = pages_[2][py * 16 + px];
+                    auto &slot = pages_[1][py * 16 + px];
                     if (slot.vram_addr[0] || slot.vram_addr[1]) {
                         const int bx0 = std::max(0, (rx0 - px * 64) >> 4);
                         const int bx1 = std::min(15, (rx1 - px * 64) >> 4);
@@ -570,6 +390,10 @@ class DreamcastPvrRenderer final : public RendererBackend {
 
     void reset_vram() override {
         wait_for_pvr_idle();
+        render_idle_ = true;
+        // Engine cache resets invalidate derived views, not resident image uploads
+        // (terrain/font sources may already have been freed).
+        texture_memory_.clear_palette_cache();
         for (auto &mode_slots : pages_) {
             for (auto &slot : mode_slots) {
                 for (int b = 0; b < 2; ++b) {
@@ -679,7 +503,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         cmd.step_dx = draw.step_dx;
         cmd.step_dy = draw.step_dy;
         const int mode = (draw.tpage >> 7) & 3;
-        // Route all semi-transparent draws directly to TR_POLY without inspecting gex::vram
+        // Route all semi-transparent draws directly to TR_POLY without inspecting texture pixels
         // (queued palette uploads haven't flushed yet when draw_sprite is called).
         const bool needs_tr = draw.semi_transparent;
         cmd.flags = (draw.textured ? kFlagTextured : 0) | (needs_tr ? kFlagSemiTransparent : 0);
@@ -830,19 +654,22 @@ class DreamcastPvrRenderer final : public RendererBackend {
         pvr_dr_finish();
     }
 
-    static void wait_for_pvr_idle() {
+    void wait_for_pvr_idle() {
         pvr_wait_ready();
         pvr_wait_render_done();
+        native_readers_.clear();
+        render_idle_ = true;
     }
 
     void ensure_render_idle() {
         if (!render_idle_) {
+            FrameWorkScope profile{FrameWork::gpu_wait};
             if (track_idle_timing_) {
                 const std::uint64_t t0 = timer_us_gettime64();
-                pvr_wait_render_done();
+                wait_for_pvr_idle();
                 frame_idle_us_ += timer_us_gettime64() - t0;
             } else {
-                pvr_wait_render_done();
+                wait_for_pvr_idle();
             }
             render_idle_ = true;
         }
@@ -903,6 +730,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         pvr_dr_finish();
         pvr_list_finish();
         pvr_scene_finish();
+        render_idle_ = false;
         return 1;
     }
 
@@ -1101,6 +929,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
         }
 
         pvr_scene_finish();
+        render_idle_ = false;
 
         gex::perf_overlay_add_wait_us((t_wait - t0) + frame_idle_us_);
         gex::perf_overlay_on_frame();
@@ -1113,7 +942,11 @@ class DreamcastPvrRenderer final : public RendererBackend {
         accum_prep_us_ += prep_work;
         accum_dr_us_ += (t1 - t_prep);
         ++frame_count_;
+#ifdef GEX_DC_FRAME_DIAGNOSTICS
+        record_frame_diagnostics(t0, t_wait, t_prep, t1, full_step, sample_timing);
+#endif
         if (sample_timing) {
+#ifdef GEX_DC_RENDER_STATS
             const std::uint32_t vb = vblank_count();
             const std::uint32_t dvb = vb - last_log_vb_;
             last_log_vb_ = vb;
@@ -1139,6 +972,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
                          static_cast<unsigned>(accum_atlas_bakes_), static_cast<unsigned>(accum_atlas_resets_),
                          static_cast<unsigned>(pvr_mem_available() / 1024u),
                          static_cast<unsigned>(accum_oom_), static_cast<unsigned>(accum_skip_));
+#endif
             accum_uploads_ = 0;
             accum_atlas_bakes_ = 0;
             accum_atlas_resets_ = 0;
@@ -1151,6 +985,92 @@ class DreamcastPvrRenderer final : public RendererBackend {
         }
         return 1;
     }
+#ifdef GEX_DC_FRAME_DIAGNOSTICS
+    void record_frame_diagnostics(std::uint64_t start, std::uint64_t ready, std::uint64_t prepared, std::uint64_t end,
+                                  bool full_step, bool log_frame) {
+        const auto vb = vblank_count();
+        const auto dvb = vb - diagnostic_last_vb_;
+        const auto elapsed = end - diagnostic_last_us_;
+        const auto cpu = thd_get_cpu_time(frame_diagnostic_thread) / 1000;
+        const int old = irq_disable();
+        const auto work = frame_work_samples;
+        const auto background = background_work_samples;
+        const auto cpu_samples = frame_cpu_samples;
+        frame_work_samples = {};
+        background_work_samples = {};
+        frame_cpu_samples = {};
+        frame_cpu_sample_count = 0;
+        irq_restore(old);
+        if (diagnostic_last_us_ && dvb > 1) {
+            if (diagnostic_hitch_count_ < diagnostic_hitches_.size()) {
+                diagnostic_hitches_[diagnostic_hitch_count_++] = {frame_count_,
+                                                                  dvb,
+                                                                  diagnostic_after_log_,
+                                                                  full_step,
+                                                                  elapsed,
+                                                                  cpu - diagnostic_last_cpu_,
+                                                                  start - diagnostic_last_us_,
+                                                                  ready - start,
+                                                                  prepared - ready,
+                                                                  frame_idle_us_,
+                                                                  end - prepared,
+                                                                  work,
+                                                                  background,
+                                                                  cpu_samples};
+            } else {
+                ++diagnostic_overflow_;
+            }
+        }
+        diagnostic_last_us_ = end;
+        diagnostic_last_cpu_ = cpu;
+        diagnostic_last_vb_ = vb;
+        diagnostic_after_log_ = false;
+#ifdef GEX_DC_RENDER_STATS
+        diagnostic_after_log_ = log_frame;
+#else
+        (void)log_frame;
+#endif
+        // Defer serial output until gameplay is paused: logging can itself miss a refresh.
+        if (gMusicPlaybackPaused && !diagnostic_paused_) {
+            dbgio_printf("[GEX TRACE] frame=%u hitches=%u overflow=%u\n", static_cast<unsigned>(frame_count_),
+                         diagnostic_hitch_count_, diagnostic_overflow_);
+            for (unsigned index = 0; index < diagnostic_hitch_count_; ++index) {
+                const auto &f = diagnostic_hitches_[index];
+                const auto &upload = f.work[static_cast<unsigned>(FrameWork::texture_upload)];
+                const auto &disc = f.work[static_cast<unsigned>(FrameWork::disc_read)];
+                const auto &spu = f.work[static_cast<unsigned>(FrameWork::spu_upload)];
+                const auto &gpu = f.work[static_cast<unsigned>(FrameWork::gpu_wait)];
+                const auto &audio = f.work[static_cast<unsigned>(FrameWork::audio_lock)];
+                const auto &device = f.work[static_cast<unsigned>(FrameWork::audio_device)];
+                const auto &background_disc = f.background[static_cast<unsigned>(FrameWork::disc_read)];
+                const auto &background_spu = f.background[static_cast<unsigned>(FrameWork::spu_upload)];
+                const auto &views = f.work[static_cast<unsigned>(FrameWork::texture_view)];
+                const auto &bakes = f.work[static_cast<unsigned>(FrameWork::atlas_bake)];
+                const auto &sleep = f.work[static_cast<unsigned>(FrameWork::sleep)];
+                dbgio_printf(
+                    "[GEX FRAME] f=%u vb=%u full=%u afterlog=%u us=%u cpu=%u game=%u wait=%u prep=%u idle=%u draw=%u "
+                    "upload=%u/%u disc=%u/%u spu=%u/%u gpu=%u/%u audio=%u/%u device=%u/%u "
+                    "bgdisc=%u/%u bgspu=%u/%u views=%u/%u bakes=%u/%u sleep=%u/%u "
+                    "pc=%08x/%08x,%08x/%08x,%08x/%08x,%08x/%08x\n",
+                    f.frame, f.vblanks, f.full, f.after_log, static_cast<unsigned>(f.elapsed),
+                    static_cast<unsigned>(f.cpu), static_cast<unsigned>(f.game), static_cast<unsigned>(f.wait),
+                    static_cast<unsigned>(f.prep), static_cast<unsigned>(f.idle), static_cast<unsigned>(f.draw),
+                    static_cast<unsigned>(upload.us), upload.calls, static_cast<unsigned>(disc.us), disc.calls,
+                    static_cast<unsigned>(spu.us), spu.calls, static_cast<unsigned>(gpu.us), gpu.calls,
+                    static_cast<unsigned>(audio.us), audio.calls, static_cast<unsigned>(device.us), device.calls,
+                    static_cast<unsigned>(background_disc.us), background_disc.calls,
+                    static_cast<unsigned>(background_spu.us), background_spu.calls, static_cast<unsigned>(views.us),
+                    views.calls, static_cast<unsigned>(bakes.us), bakes.calls, static_cast<unsigned>(sleep.us),
+                    sleep.calls, f.cpu_samples[0].pc, f.cpu_samples[0].pr, f.cpu_samples[1].pc, f.cpu_samples[1].pr,
+                    f.cpu_samples[2].pc, f.cpu_samples[2].pr, f.cpu_samples[3].pc, f.cpu_samples[3].pr);
+            }
+            diagnostic_hitch_count_ = 0;
+            diagnostic_overflow_ = 0;
+            diagnostic_after_log_ = true;
+        }
+        diagnostic_paused_ = gMusicPlaybackPaused != 0;
+    }
+#endif
     struct PalCacheEntry {
         std::uint32_t key{0}; // clut | (semi ? 0x10000 : 0)
         std::uint32_t gen{0};
@@ -1302,6 +1222,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
     }
 
     bool bake_to_atlas(const DrawCmd &cmd, bool is_tr, AtlasRemap &out) {
+        FrameWorkScope profile{FrameWork::atlas_bake};
         out.active = false;
         out.is_tr = is_tr;
         const int mode = (cmd.tpage >> 7) & 3;
@@ -1397,25 +1318,36 @@ class DreamcastPvrRenderer final : public RendererBackend {
         // Appending into unused regions of the double-buffered atlas never overlaps pixels sampled by
         // the previous frame's ISP pass, so no ensure_render_idle() stall is needed here.
 
-        const std::uint8_t *vram_bytes = reinterpret_cast<const std::uint8_t *>(gex::vram.data());
-        const std::size_t base_row_byte =
-            static_cast<std::size_t>(py * 256) * 2048u + static_cast<std::size_t>(px) * 128u;
         std::uint8_t *atlas_bytes = reinterpret_cast<std::uint8_t *>(atlas.vram[atlas.active_buf]);
         const std::size_t row_copy_bytes = static_cast<std::size_t>(w_alloc) * sizeof(std::uint16_t);
+        const int pixels_per_word = mode == 0 ? 4 : 2;
+        const int start_word = u_min / pixels_per_word;
+        const int source_pitch = (u_min + w + pixels_per_word - 1) / pixels_per_word - start_word;
+        auto *source_words = g_atlas_source_stage;
+        int band_start = 0, band_end = 0;
+        const auto source_row = [&](int row) {
+            if (row >= band_end) {
+                band_start = row;
+                band_end = std::min(h, row + 16 - ((v_min + row) & 15));
+                // Read each native Morton block once, not once per baked row.
+                texture_memory_.read_words(px * 64 + start_word, py * 256 + v_min + row, source_pitch,
+                                           band_end - band_start, source_words, source_pitch);
+            }
+            return source_words + (row - band_start) * source_pitch;
+        };
 
         if (mode == 0) {
             std::uint16_t pal[16];
             const std::uint32_t offset = static_cast<std::uint32_t>(cmd.clut) << 4;
-            const std::uint16_t *clut_src = gex::vram.data() + (offset & 0x7FFF0u);
+            const std::uint16_t *clut_src = texture_memory_.palette(offset & 0x7FFF0u, 16);
             for (int c = 0; c < 16; ++c)
                 pal[c] = is_tr ? ps1_to_argb4444(clut_src[c], true) : ps1_to_argb1555(clut_src[c]);
 
             for (int row = 0; row < h; ++row) {
-                const std::uint8_t *vrow = vram_bytes + base_row_byte + static_cast<std::size_t>(v_min + row) * 2048u;
+                const auto *words = source_row(row);
                 for (int col = 0; col < w; ++col) {
                     const int sx = static_cast<int>(u_min) + col;
-                    const std::uint8_t b = vrow[sx >> 1];
-                    g_atlas_row_stage[col] = pal[(sx & 1) ? (b >> 4) : (b & 0x0Fu)];
+                    g_atlas_row_stage[col] = pal[(words[sx / 4 - start_word] >> ((sx & 3) * 4)) & 15u];
                 }
                 const std::uint16_t pad = g_atlas_row_stage[w - 1];
                 for (int col = w; col < w_alloc; ++col)
@@ -1425,15 +1357,16 @@ class DreamcastPvrRenderer final : public RendererBackend {
             }
         } else {
             std::uint16_t pal[256];
-            const std::uint16_t *clut_src = gex::vram.data() + clut_offset_8bpp(cmd.clut);
+            const std::uint16_t *clut_src = texture_memory_.palette(clut_offset_8bpp(cmd.clut), 256);
             for (int c = 0; c < 256; ++c)
                 pal[c] = is_tr ? ps1_to_argb4444(clut_src[c], true) : ps1_to_argb1555(clut_src[c]);
-            const int max_cols = std::min(256, (16 - px) * 128);
             for (int row = 0; row < h; ++row) {
-                const std::uint8_t *vrow = vram_bytes + base_row_byte + static_cast<std::size_t>(v_min + row) * 2048u;
+                const auto *words = source_row(row);
                 for (int col = 0; col < w; ++col) {
                     const int sx = static_cast<int>(u_min) + col;
-                    g_atlas_row_stage[col] = (sx < max_cols) ? pal[vrow[sx]] : 0;
+                    g_atlas_row_stage[col] = px * 64 + sx / 2 < NativeTextureMemory::width
+                                                 ? pal[(words[sx / 2 - start_word] >> ((sx & 1) * 8)) & 255u]
+                                                 : 0;
                 }
                 const std::uint16_t pad = g_atlas_row_stage[w - 1];
                 for (int col = w; col < w_alloc; ++col)
@@ -1580,9 +1513,38 @@ class DreamcastPvrRenderer final : public RendererBackend {
         }
     }
 
-    pvr_ptr_t ensure_texture_page(int mode, int page_x, int page_y) {
+    void *allocate(std::size_t bytes) override {
+        void *result = pvr_mem_malloc(bytes);
+        if (!result)
+            result = evict_lru_page_and_alloc(bytes);
+        if (!result)
+            ++accum_oom_;
+        return result;
+    }
+
+    void release(void *page) override {
+        pvr_mem_free(page);
+    }
+
+    void prepare_write(Rect16 rect) override {
+        if (native_readers_.overlaps(rect))
+            ensure_render_idle();
+    }
+
+    void write(void *destination, const void *source, std::size_t bytes) override {
+        sq_cpy(destination, source, bytes);
+    }
+
+    void write_pair(void *destination, std::uint32_t first, std::uint32_t second) override {
+        auto *words = static_cast<volatile std::uint32_t *>(destination);
+        words[0] = first;
+        words[1] = second;
+    }
+
+    pvr_ptr_t ensure_texture_view(int mode, int page_x, int page_y, const TextureBlockMask &needed) {
+        FrameWorkScope profile{FrameWork::texture_view};
         const int slot_idx = page_y * 16 + page_x;
-        TexturePageSlot &slot = pages_[mode][slot_idx];
+        TexturePageSlot &slot = pages_[mode - 1][slot_idx];
         const std::uint32_t cur_stamp = frame_count_ + 1u;
         slot.last_used_frame = frame_count_;
 
@@ -1592,7 +1554,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
 
         int buf = slot.active_buf;
         if (!slot.vram_addr[buf]) {
-            const std::size_t bytes = (mode == 0) ? 32768u : (mode == 1 ? 65536u : 131072u);
+            const std::size_t bytes = mode == 1 ? 65536u : 131072u;
             slot.vram_addr[buf] = pvr_mem_malloc(bytes);
             if (!slot.vram_addr[buf])
                 slot.vram_addr[buf] = evict_lru_page_and_alloc(bytes);
@@ -1600,22 +1562,13 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 ++accum_oom_;
                 return nullptr;
             }
-            slot.mode = static_cast<std::uint8_t>(mode);
-            slot.dirty_mask[buf][0] = slot.dirty_mask[buf][1] = slot.dirty_mask[buf][2] = slot.dirty_mask[buf][3] = 0;
-            slot.buf_last_frame[buf] = cur_stamp;
-            // Brand-new VRAM allocation is never referenced by the previous frame's ISP pass.
-            ++frame_uploads_;
-            if (mode == 0)
-                twiddle_page_4bpp(page_x, page_y, slot.vram_addr[buf]);
-            else if (mode == 1)
-                twiddle_page_8bpp(page_x, page_y, slot.vram_addr[buf]);
-            else
-                twiddle_page_15bpp(page_x, page_y, slot.vram_addr[buf]);
-            return slot.vram_addr[buf];
+            for (auto &word : slot.dirty_mask[buf])
+                word = ~std::uint64_t{0};
         }
 
-        const std::uint64_t any_dirty = slot.dirty_mask[buf][0] | slot.dirty_mask[buf][1] | slot.dirty_mask[buf][2] |
-                                        slot.dirty_mask[buf][3];
+        std::uint64_t any_dirty = 0;
+        for (unsigned i = 0; i < needed.size(); ++i)
+            any_dirty |= slot.dirty_mask[buf][i] & needed[i];
         if (!any_dirty) {
             slot.buf_last_frame[buf] = cur_stamp;
             return slot.vram_addr[buf];
@@ -1623,122 +1576,42 @@ class DreamcastPvrRenderer final : public RendererBackend {
 
         // If the active buffer is currently being read by the previous frame's ISP pass,
         // ping-pong to the other buffer so we never stall on pvr_wait_render_done().
-        bool need_sync = false;
         if (is_buf_busy(buf)) {
             const int other = buf ^ 1;
             if (!slot.vram_addr[other]) {
-                const std::size_t bytes = (mode == 0) ? 32768u : (mode == 1 ? 65536u : 131072u);
+                const std::size_t bytes = mode == 1 ? 65536u : 131072u;
                 pvr_ptr_t mem = pvr_mem_malloc(bytes);
                 if (mem) {
                     slot.vram_addr[other] = mem;
-                    slot.active_buf = static_cast<std::uint8_t>(other);
-                    slot.dirty_mask[other][0] = slot.dirty_mask[other][1] = slot.dirty_mask[other][2] =
-                        slot.dirty_mask[other][3] = 0;
-                    slot.buf_last_frame[other] = cur_stamp;
-                    ++frame_uploads_;
-                    if (mode == 0)
-                        twiddle_page_4bpp(page_x, page_y, mem);
-                    else if (mode == 1)
-                        twiddle_page_8bpp(page_x, page_y, mem);
-                    else
-                        twiddle_page_15bpp(page_x, page_y, mem);
-                    return mem;
+                    for (auto &word : slot.dirty_mask[other])
+                        word = ~std::uint64_t{0};
                 }
-                need_sync = true;
-            } else if (!is_buf_busy(other)) {
+            }
+            if (slot.vram_addr[other] && !is_buf_busy(other)) {
                 buf = other;
                 slot.active_buf = static_cast<std::uint8_t>(other);
             } else {
-                need_sync = true;
-            }
-        }
-
-        const std::uint64_t *dmask = slot.dirty_mask[buf];
-        const int dirty_count = __builtin_popcountll(dmask[0]) + __builtin_popcountll(dmask[1]) +
-                                __builtin_popcountll(dmask[2]) + __builtin_popcountll(dmask[3]);
-        const int max_partial = (mode == 2) ? 64 : 96;
-        ++frame_uploads_;
-
-        if (dirty_count >= max_partial) {
-            if (mode == 0) {
-                const std::uint8_t *vram_bytes = reinterpret_cast<const std::uint8_t *>(gex::vram.data());
-                const std::size_t base_row_byte =
-                    static_cast<std::size_t>(page_y * 256) * 2048u + static_cast<std::size_t>(page_x) * 128u;
-                for (int y = 0; y < 256; y += 2) {
-                    const std::uint8_t *row0 = vram_bytes + base_row_byte + static_cast<std::size_t>(y) * 2048u;
-                    const std::uint8_t *row1 = row0 + 2048u;
-                    const std::uint16_t ty_pair = g_twiddle_y_half[y];
-                    for (int x = 0; x < 256; x += 2) {
-                        const std::uint8_t p0 = row0[x >> 1];
-                        const std::uint8_t p1 = row1[x >> 1];
-                        const std::uint16_t idx0 = static_cast<std::uint16_t>(ty_pair | g_twiddle_x_half[x]);
-                        const std::uint16_t idx1 = static_cast<std::uint16_t>(ty_pair | g_twiddle_x_half[x + 1]);
-                        g_twiddle_stage_4bpp[idx0] = static_cast<std::uint8_t>((p0 & 0x0Fu) | ((p1 & 0x0Fu) << 4));
-                        g_twiddle_stage_4bpp[idx1] = static_cast<std::uint8_t>((p0 >> 4) | (p1 & 0xF0u));
-                    }
-                }
-                if (need_sync)
-                    ensure_render_idle();
-                sq_cpy(slot.vram_addr[buf], g_twiddle_stage_4bpp, sizeof(g_twiddle_stage_4bpp));
-            } else {
-                if (need_sync)
-                    ensure_render_idle();
-                if (mode == 1)
-                    twiddle_page_8bpp(page_x, page_y, slot.vram_addr[buf]);
-                else
-                    twiddle_page_15bpp(page_x, page_y, slot.vram_addr[buf]);
-            }
-        } else {
-            const std::size_t block_bytes = (mode == 0) ? 128u : (mode == 1 ? 256u : 512u);
-            std::uint32_t dst_offsets[96];
-            int count = 0;
-            for (int w = 0; w < 4; ++w) {
-                std::uint64_t m = dmask[w];
-                while (m) {
-                    const int bit = __builtin_ctzll(m);
-                    m &= m - 1u;
-                    const int idx = w * 64 + bit;
-                    const int bx = idx & 15;
-                    const int by = idx >> 4;
-                    const std::uint32_t morton_block = static_cast<std::uint32_t>(g_twiddle_y[by] | g_twiddle_x[bx]);
-                    dst_offsets[count] = morton_block * static_cast<std::uint32_t>(block_bytes);
-                    std::uint8_t *stage_ptr = g_twiddle_stage_4bpp + static_cast<std::size_t>(count) * block_bytes;
-                    if (mode == 0)
-                        twiddle_block_4bpp_to_stage(page_x, page_y, bx, by, stage_ptr);
-                    else if (mode == 1)
-                        twiddle_block_8bpp_to_stage(page_x, page_y, bx, by, stage_ptr);
-                    else
-                        twiddle_block_15bpp_to_stage(page_x, page_y, bx, by,
-                                                     reinterpret_cast<std::uint16_t *>(stage_ptr));
-                    ++count;
-                }
-            }
-            if (need_sync)
                 ensure_render_idle();
-            auto *dst_bytes = reinterpret_cast<std::uint8_t *>(slot.vram_addr[buf]);
-            for (int i = 0; i < count; ++i)
-                sq_cpy(dst_bytes + dst_offsets[i], g_twiddle_stage_4bpp + static_cast<std::size_t>(i) * block_bytes,
-                       block_bytes);
+            }
         }
 
-        slot.dirty_mask[buf][0] = slot.dirty_mask[buf][1] = slot.dirty_mask[buf][2] = slot.dirty_mask[buf][3] = 0;
+        if (texture_memory_.update_view(mode, page_x, page_y, slot.vram_addr[buf], slot.dirty_mask[buf], needed))
+            ++frame_uploads_;
         slot.buf_last_frame[buf] = cur_stamp;
         return slot.vram_addr[buf];
     }
 
     std::uint32_t clut_generation(int mode, std::uint16_t clut) const {
-        const std::uint32_t y = (clut >> 6) & 511u;
-        if (y < 480u)
-            return clut_row_gen_[y];
-        const std::uint32_t base = (y - 480u) * 64u;
-        const std::uint32_t x_slot = clut & 0x3Fu;
-        if (mode == 0)
-            return clut_slot_gen_[base + x_slot];
-        std::uint32_t sum = 0;
-        const std::uint32_t end = std::min<std::uint32_t>(64u, x_slot + 16u);
-        for (std::uint32_t s = x_slot; s < end; ++s)
-            sum += clut_slot_gen_[base + s];
-        return sum;
+        const auto first = mode == 0 ? (static_cast<std::uint32_t>(clut) << 4) & 0x7fff0u : clut_offset_8bpp(clut);
+        const unsigned count = mode == 0 ? 16 : 256;
+        std::uint32_t hash = 2166136261u;
+        for (unsigned i = 0; i < count; i += 16) {
+            const auto address = first + i;
+            const auto y = address / 1024;
+            const auto generation = y < 480 ? clut_row_gen_[y] : clut_slot_gen_[(address - 480 * 1024) / 16];
+            hash = (hash ^ generation) * 16777619u;
+        }
+        return hash;
     }
 
     static std::uint32_t make_pal_key(std::uint16_t clut, bool semi) {
@@ -1751,9 +1624,9 @@ class DreamcastPvrRenderer final : public RendererBackend {
 
     static std::uint32_t hash_pal4_words(const std::uint16_t *words, bool semi) {
         std::uint32_t h = semi ? 0x811C9DC5u : 0x01000193u;
-        const auto *w32 = reinterpret_cast<const std::uint32_t *>(words);
-        for (int i = 0; i < 8; ++i)
-            h = (h ^ w32[i]) * 16777619u;
+        for (int i = 0; i < 16; i += 2)
+            h = (h ^ (static_cast<std::uint32_t>(words[i]) | (static_cast<std::uint32_t>(words[i + 1]) << 16))) *
+                16777619u;
         return h;
     }
 
@@ -1780,7 +1653,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 e.gen = pal4_lut_gen_;
                 e.key = key;
                 const std::uint32_t offset = (static_cast<std::uint32_t>(clut) << 4) & 0x7FFF0u;
-                const std::uint16_t *src = gex::vram.data() + offset;
+                const std::uint16_t *src = texture_memory_.palette(offset, 16);
                 const std::uint32_t chash = hash_pal4_words(src, semi);
                 const std::uint8_t s8 = semi ? 1u : 0u;
                 // Deduplicate identical 16-color palettes across distinct VRAM CLUT addresses.
@@ -1829,21 +1702,11 @@ class DreamcastPvrRenderer final : public RendererBackend {
         return -1;
     }
 
-    void collect_palettes_from(const std::vector<DrawCmd> &cmds, std::uint32_t seen_pages[3]) {
+    void collect_palettes_from(const std::vector<DrawCmd> &cmds) {
         for (const auto &cmd : cmds) {
             if (!(cmd.flags & kFlagTextured))
                 continue;
             const int mode = (cmd.tpage >> 7) & 3;
-            const int px = cmd.tpage & 0xF;
-            const int py = (cmd.tpage >> 4) & 1;
-            if (mode <= 2) {
-                const std::uint32_t bit = 1u << (py * 16 + px);
-                if ((seen_pages[mode] & bit) == 0u) {
-                    seen_pages[mode] |= bit;
-                    ensure_texture_page(mode, px, py);
-                }
-            }
-
             const bool semi = (cmd.flags & kFlagSemiTransparent) != 0;
             const std::uint32_t area = cmd_uv_area(cmd);
 
@@ -1882,9 +1745,8 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 e.gen = 0;
             pal4_lut_gen_ = 1;
         }
-        std::uint32_t seen_pages[3] = {0u, 0u, 0u};
-        collect_palettes_from(pt, seen_pages);
-        collect_palettes_from(tr, seen_pages);
+        collect_palettes_from(pt);
+        collect_palettes_from(tr);
 
         // Order 4bpp and 8bpp candidates by total drawn pixel area descending so the largest/hottest
         // sprites stay in hardware palette RAM and only small/rare sprites spill to the ARGB1555 atlas.
@@ -1980,7 +1842,7 @@ class DreamcastPvrRenderer final : public RendererBackend {
             auto &cache = pal8_cache_[bank];
             if (!cache.valid || cache.key != cand.key || cache.gen != row_gen) {
                 ensure_render_idle();
-                const std::uint16_t *src = gex::vram.data() + clut_offset_8bpp(cand.clut);
+                const std::uint16_t *src = texture_memory_.palette(clut_offset_8bpp(cand.clut), 256);
                 const std::uint32_t base = static_cast<std::uint32_t>(bank) * 256u;
                 const bool semi = cand.semi != 0;
                 for (std::uint32_t c = 0; c < 256u; ++c)
@@ -2046,11 +1908,21 @@ class DreamcastPvrRenderer final : public RendererBackend {
             swap_and_reset_atlas(atlas_tr_);
         }
 
-        prepare_atlas_remaps(pt, false, pt_remap_);
-        prepare_atlas_remaps(tr, true, tr_remap_);
+        std::uint32_t seen_native_pages = 0;
+        TextureViewRequests needed_views{};
+        prepare_draw_textures(pt, false, pt_remap_, seen_native_pages, needed_views);
+        prepare_draw_textures(tr, true, tr_remap_, seen_native_pages, needed_views);
+        for (unsigned mode = 1; mode <= 2; ++mode) {
+            for (unsigned page = 0; page < 32; ++page) {
+                const auto &needed = needed_views[mode - 1][page];
+                if (std::any_of(needed.begin(), needed.end(), [](auto word) { return word != 0; }))
+                    ensure_texture_view(mode, page % 16, page / 16, needed);
+            }
+        }
     }
 
-    void prepare_atlas_remaps(const std::vector<DrawCmd> &cmds, bool is_tr, std::vector<AtlasRemap> &remaps) {
+    void prepare_draw_textures(const std::vector<DrawCmd> &cmds, bool is_tr, std::vector<AtlasRemap> &remaps,
+                               std::uint32_t &seen_native_pages, TextureViewRequests &needed_views) {
         remaps.resize(cmds.size());
         const bool any_overflow = (frame_pal4_overflow_ > 0 || frame_pal8_overflow_ > 0);
         for (std::size_t i = 0; i < cmds.size(); ++i) {
@@ -2073,6 +1945,23 @@ class DreamcastPvrRenderer final : public RendererBackend {
                 r.bank = static_cast<std::int8_t>(bank);
                 if (bank < 0 && any_overflow)
                     bake_to_atlas(cmd, is_tr, r);
+            }
+            // Baked draws sample the atlas, not a separately reconstructed texture page.
+            if (mode <= 2 && !r.active) {
+                const int px = cmd.tpage & 0xf;
+                const int py = (cmd.tpage >> 4) & 1;
+                const unsigned page = py * 16 + px;
+                const std::uint32_t bit = 1u << page;
+                if (mode == 0) {
+                    if (!(seen_native_pages & bit)) {
+                        seen_native_pages |= bit;
+                        texture_memory_.ensure_page(px, py);
+                    }
+                } else {
+                    const auto needed = sampled_texture_blocks(cmd.u, cmd.v);
+                    for (unsigned word = 0; word < needed.size(); ++word)
+                        needed_views[mode - 1][page][word] |= needed[word];
+                }
             }
         }
     }
@@ -2217,12 +2106,19 @@ class DreamcastPvrRenderer final : public RendererBackend {
         const int py = (cmd.tpage >> 4) & 1;
         if (mode > 2)
             return 0;
-        auto &slot = pages_[mode][py * 16 + px];
-        const pvr_ptr_t addr = slot.vram_addr[slot.active_buf];
+        pvr_ptr_t addr;
+        if (mode == 0) {
+            addr = texture_memory_.page(px, py);
+        } else {
+            auto &view = pages_[mode - 1][py * 16 + px];
+            addr = view.vram_addr[view.active_buf];
+            // Full-step presentation can reuse preparation from the preceding half-step.
+            view.buf_last_frame[view.active_buf] = frame_count_ + 1u;
+        }
         if (!addr)
             return 0;
-        // Full-step presentation can reuse preparation from the preceding half-step.
-        slot.buf_last_frame[slot.active_buf] = frame_count_ + 1u;
+        if (mode == 0)
+            native_readers_.include_pal4(px, py, cmd.u, cmd.v);
         std::uint32_t m3 = to_pvr_txr_ptr(addr);
         if (mode == 0) {
             m3 |= PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(bank >= 0 ? bank : 0);
@@ -2525,8 +2421,28 @@ class DreamcastPvrRenderer final : public RendererBackend {
     std::uint64_t accum_dr_us_{0};
     std::uint64_t frame_idle_us_{0};
     bool track_idle_timing_{false};
+#ifdef GEX_DC_FRAME_DIAGNOSTICS
+    struct FrameDiagnostic {
+        unsigned frame{}, vblanks{};
+        bool after_log{}, full{};
+        std::uint64_t elapsed{}, cpu{}, game{}, wait{}, prep{}, idle{}, draw{};
+        decltype(frame_work_samples) work{};
+        decltype(background_work_samples) background{};
+        decltype(frame_cpu_samples) cpu_samples{};
+    };
+    std::array<FrameDiagnostic, 256> diagnostic_hitches_{};
+    unsigned diagnostic_hitch_count_{}, diagnostic_overflow_{};
+    bool diagnostic_paused_{};
+    std::uint64_t diagnostic_last_us_{};
+    std::uint64_t diagnostic_last_cpu_{};
+    std::uint32_t diagnostic_last_vb_{};
+    bool diagnostic_after_log_{};
+#endif
 
-    std::array<std::array<TexturePageSlot, 32>, 3> pages_{};
+    NativeTextureMemory texture_memory_{*this};
+    // Union of all submitted native reads until both TA and ISP have finished.
+    TextureReadSet native_readers_;
+    std::array<std::array<TexturePageSlot, 32>, 2> pages_{};
     std::array<std::uint16_t, 64 * 32> vram_cell_gen_{};
     std::array<std::uint32_t, 512> clut_row_gen_{};
     std::array<std::uint16_t, 32 * 64> clut_slot_gen_{};

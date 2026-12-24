@@ -2,7 +2,7 @@
 #include "gex/engine/glob_runtime.h"
 #include "gex/engine/quarter_sine.h"
 #include "gex/engine/render_api.h"
-#include "gex/engine/render_records.h"
+#include "gex/engine/sprite_image.h"
 #include "gex/game/globals.h"
 #include "gex/game/input_api.h"
 #include "gex/game/input_bindings.h"
@@ -280,12 +280,12 @@ bool measure_glyph_y_bounds(GXObject *gob, int &rel_top_fp, int &rel_bot_fp) {
     if (!frame || !frame->extras || !frame->extras[0])
         return false;
     const auto *extra = frame->extras[0];
-    const auto *img = reinterpret_cast<const ImageStruct *>(extra->image);
-    if (!img)
+    if (!extra->image)
         return false;
+    const auto img = gex::read_sprite_image_header(extra->image);
     unsigned int drawFlags = (gob->gob_flags >> 2) | extra->flags;
     const int packed_dy = static_cast<int>(static_cast<std::int16_t>(extra->offset & 0xffffu)) << 16;
-    int top = ((drawFlags & 0x40000000u) == 0) ? img->y_offset : (img->height - img->y_offset);
+    int top = ((drawFlags & 0x40000000u) == 0) ? img.y_offset : (img.height - img.y_offset);
     if ((drawFlags & 0x10000000u) == 0)
         top += packed_dy;
     else
@@ -293,10 +293,10 @@ bool measure_glyph_y_bounds(GXObject *gob, int &rel_top_fp, int &rel_bot_fp) {
     drawFlags ^= drawFlags * 4u;
     int bot;
     if ((drawFlags & 0x40000000u) == 0) {
-        bot = top + img->height;
+        bot = top + img.height;
     } else {
         bot = top;
-        top -= img->height;
+        top -= img.height;
     }
     rel_top_fp = top;
     rel_bot_fp = bot;

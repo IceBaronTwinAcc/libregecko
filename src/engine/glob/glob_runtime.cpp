@@ -7,6 +7,7 @@
 
 #include <cstdlib>
 #include <new>
+#include <unordered_map>
 
 extern "C" {
 void assert_fail(const char *, ...);
@@ -15,6 +16,22 @@ void gob_resolve_extra_texture_materials(unsigned char *);
 
 namespace {
 enum class Kind { glob, frame, extra, frame_links, array };
+struct AllocationKey {
+    unsigned char **sectors;
+    const unsigned char *asset;
+    Kind kind;
+
+    bool operator==(const AllocationKey &other) const {
+        return sectors == other.sectors && asset == other.asset && kind == other.kind;
+    }
+};
+struct AllocationHash {
+    size_t operator()(const AllocationKey &key) const {
+        const std::hash<const void *> hash;
+        return hash(key.sectors) ^ (hash(key.asset) << 1) ^ static_cast<size_t>(key.kind);
+    }
+};
+std::unordered_map<AllocationKey, void *, AllocationHash> allocation_index;
 struct Allocation {
     Allocation *next;
     unsigned char **sectors;
@@ -45,14 +62,14 @@ template <class T> T *allocate(unsigned char **sectors, const unsigned char *ass
         invalid("GLOB runtime ownership allocation failed");
     }
     allocations = owner;
+    if (asset)
+        allocation_index.emplace(AllocationKey{sectors, asset, kind}, data);
     return data;
 }
 
 template <class T> T *existing(unsigned char **sectors, const unsigned char *asset, Kind kind) {
-    for (auto *owner = allocations; owner; owner = owner->next)
-        if (owner->sectors == sectors && owner->asset == asset && owner->kind == kind)
-            return static_cast<T *>(owner->data);
-    return nullptr;
+    const auto found = allocation_index.find({sectors, asset, kind});
+    return found == allocation_index.end() ? nullptr : static_cast<T *>(found->second);
 }
 
 unsigned char *reference(unsigned char **sectors, const unsigned char *field) {
@@ -192,6 +209,8 @@ void gex::release_glob_runtime(unsigned char **sectors) {
             continue;
         }
         *link = owner->next;
+        if (owner->asset)
+            allocation_index.erase({owner->sectors, owner->asset, owner->kind});
         owner->destroy(owner->data);
         delete owner;
     }

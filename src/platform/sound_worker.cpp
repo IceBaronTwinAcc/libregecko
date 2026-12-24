@@ -1,4 +1,7 @@
 #include "gex/engine/sound_worker.h"
+#ifdef GEX_DC_FRAME_DIAGNOSTICS
+#include "dreamcast/frame_diagnostics.h"
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include "gex/platform/timer.h"
@@ -99,6 +102,9 @@ void gex_join_audio_thread() {
 }
 
 void gex_lock_audio_stream() {
+#ifdef GEX_DC_FRAME_DIAGNOSTICS
+    gex::dc::FrameWorkScope profile{gex::dc::FrameWork::audio_lock};
+#endif
     stream_mutex.lock();
 }
 void gex_unlock_audio_stream() {

@@ -4,6 +4,7 @@
 #include "gex/engine/debug.h"
 #include "gex/game/object.h"
 #include "gex/game/ui_api.h"
+#include "gex/engine/unaligned.h"
 
 // --- menu_advance_random_generators ---
 extern "C" {
@@ -35,7 +36,8 @@ extern unsigned char gMenuButtonRemapTableEnd[];
 void menu_apply_button_remap(void) {
     unsigned char *mappingEntry = gMenuButtonRemapTable;
     do {
-        unsigned int selector = *(unsigned int *)(mappingEntry - 4);
+        unsigned int selector = gex::load_native_u32(mappingEntry - 4);
+        const auto action = static_cast<unsigned char>(gex::load_native_u32(mappingEntry));
         int value;
         switch (selector) {
         default:
@@ -57,21 +59,21 @@ void menu_apply_button_remap(void) {
             value = 4;
             break;
         }
-        if (*mappingEntry == 4)
+        if (action == 4)
             gInputActionButtonBindings[4] = value;
-        else if (*mappingEntry == 5)
+        else if (action == 5)
             gInputActionButtonBindings[5] = value;
-        else if (*mappingEntry == 6)
+        else if (action == 6)
             gInputActionButtonBindings[6] = value;
-        else if (*mappingEntry == 8)
+        else if (action == 8)
             gInputActionButtonBindings[8] = value;
-        else if (*mappingEntry == 9)
+        else if (action == 9)
             gInputActionButtonBindings[9] = value;
-        else if (*mappingEntry == 12)
+        else if (action == 12)
             gInputActionButtonBindings[12] = value;
-        else if (*mappingEntry == 13)
+        else if (action == 13)
             gInputActionButtonBindings[13] = value;
-        else if (*mappingEntry == 14)
+        else if (action == 14)
             gInputActionButtonBindings[14] = value;
         mappingEntry += 12;
     } while (mappingEntry < gMenuButtonRemapTableEnd);

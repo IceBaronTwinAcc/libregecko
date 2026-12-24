@@ -4,6 +4,7 @@
 #include "gex/engine/image_cache.h"
 #include "gex/engine/render_api.h"
 #include "gex/engine/render_records.h"
+#include "gex/engine/archive_file.h"
 #include "gex/engine/sound_bank.h"
 #include "gex/game/globals.h"
 #include "gex/game/level_api.h"
@@ -122,13 +123,14 @@ bool test_direct_renderer_preserves_vram() {
 
 bool test_remote_beam() {
     Renderer renderer;
-    ImageStruct image{};
-    image.width = image.height = 4 << 16;
-    image.flags = 0x42;
-    image.firstTile = 1;
-    image.pad16[0] = image.pad16[1] = 4;
+    unsigned char image[32]{};
+    gex::write_archive_word(image, 4 << 16);
+    gex::write_archive_word(image + 4, 4 << 16);
+    image[16] = 0x42;
+    gex::write_archive_half(image + 20, 1);
+    image[22] = image[23] = 4;
     GlobExtra cel{};
-    cel.image = reinterpret_cast<unsigned char *>(&image);
+    cel.image = image;
     GlobExtra *cels[]{&cel, nullptr};
     GXObFrame frame{};
     frame.extras = cels;

@@ -1,5 +1,7 @@
 #include "gex/platform/audio.h"
+#include "audio_gain.h"
 #include "spu_transfer.h"
+#include "frame_diagnostics.h"
 
 #include <arch/timer.h>
 #include <arch/types.h>
@@ -10,7 +12,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -55,8 +56,6 @@ constexpr unsigned max_direct_samples = 65504;
 constexpr unsigned stream_half = 16384;
 constexpr unsigned stream_length = 2 * stream_half;
 constexpr unsigned command_grace_ms = 25;
-constexpr int music_voice_gain = 65;
-constexpr int one_shot_voice_gain = 56;
 
 std::mutex audio_mutex;
 std::condition_variable stream_changed;
@@ -106,9 +105,8 @@ void send_voice_command(const AudioBuffer &buffer, unsigned command) {
     channel->loopend = buffer.length;
     channel->freq = buffer.rate;
     // AICA sums hardware voices before clipping. Leave room for music and overlapping full-scale effects.
-    const int base_volume = buffer.loop ? music_voice_gain : one_shot_voice_gain;
-    if (buffer.level > -10000 && master_volume)
-        channel->vol = std::lround(base_volume * (master_volume / 100.0) * std::pow(10.0, buffer.level / 2000.0));
+    const int base_volume = buffer.loop ? gex::dc::music_voice_gain : gex::dc::one_shot_voice_gain;
+    channel->vol = gex::dc::voice_volume(base_volume, master_volume, buffer.level);
     channel->pan = std::clamp(128 + buffer.pan * 8 / 300, 0, 255);
     snd_sh4_to_aica(packet, cmd->size);
 }
@@ -356,6 +354,7 @@ int audio_upload(AudioBuffer *buffer, std::uint32_t offset, const void *data, st
 }
 
 int audio_play(AudioBuffer *buffer, bool loop) {
+    const gex::dc::FrameWorkScope profile(gex::dc::FrameWork::audio_device);
     std::lock_guard<std::mutex> guard(audio_mutex);
     stop_voice(*buffer);
     return start_voice(*buffer, loop);
@@ -379,6 +378,7 @@ int audio_seek(AudioBuffer *buffer, std::uint32_t position) {
 }
 
 int audio_position(AudioBuffer *buffer, std::uint32_t *play, std::uint32_t *write) {
+    const gex::dc::FrameWorkScope profile(gex::dc::FrameWork::audio_device);
     std::lock_guard<std::mutex> guard(audio_mutex);
     advance_voice(*buffer);
     if (play)
@@ -389,6 +389,7 @@ int audio_position(AudioBuffer *buffer, std::uint32_t *play, std::uint32_t *writ
 }
 
 int audio_status(AudioBuffer *buffer, std::uint32_t *flags) {
+    const gex::dc::FrameWorkScope profile(gex::dc::FrameWork::audio_device);
     if (!flags)
         return invalid_parameter;
     std::lock_guard<std::mutex> guard(audio_mutex);
@@ -398,6 +399,7 @@ int audio_status(AudioBuffer *buffer, std::uint32_t *flags) {
 }
 
 int audio_volume(AudioBuffer *buffer, std::int32_t level) {
+    const gex::dc::FrameWorkScope profile(gex::dc::FrameWork::audio_device);
     if (level < -10000 || level > 0)
         return invalid_parameter;
     std::lock_guard<std::mutex> guard(audio_mutex);
@@ -408,6 +410,7 @@ int audio_volume(AudioBuffer *buffer, std::int32_t level) {
 }
 
 int audio_pan(AudioBuffer *buffer, std::int32_t pan) {
+    const gex::dc::FrameWorkScope profile(gex::dc::FrameWork::audio_device);
     if (pan < -10000 || pan > 10000)
         return invalid_parameter;
     std::lock_guard<std::mutex> guard(audio_mutex);

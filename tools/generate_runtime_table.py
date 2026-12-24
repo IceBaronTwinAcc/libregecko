@@ -101,6 +101,39 @@ RESULTS_UI_SHA256 = "1f1748f504e812f921bdb72db3b53b7013f72bf6d5f02b122dbbb2e2dee
 RESULTS_UI_SPANS = ((0x4560f0, 0x4561c8), (0x456208, 0x4562a8))
 ENCOUNTER_MOTION_SHA256 = "14382800683cef02f0fe6939712e50978fac5687ab088855bee675daccc2627a"
 ENCOUNTER_MOTION_SPANS = ((0x45c990, 0x45ca38), (0x45f200, 0x45fb0c), (0x45ff10, 0x460028))
+# Only fields consumed as native scalars are decoded. Strings, byte selectors and
+# serialized palette headers/colors retain their little-endian representation.
+RUNTIME_NATIVE_SCALARS = (
+    (0x453510, 0x454f50, 2),  # Window color-keyed bitmap.
+    (0x456160, 0x4561c8, 4),  # Results VoiceAnim records.
+    (0x456208, 0x45624c, 4),
+    (0x456b08, 0x457378, 4),  # Six player state arrays.
+    (0x457ee8, 0x4588d0, 4),  # Corner and player motion.
+    (0x4588d8, 0x458b90, 4),  # Skip the eight byte-sized remote masks.
+    (0x458edc, 0x458ee0, 4),
+    (0x459048, 0x459080, 4),  # Remote mask at 0x459080 is byte-addressed.
+    (0x459118, 0x4591cc, 4),
+    (0x4592b0, 0x4593b8, 4),
+    (0x45a6d8, 0x45a6e0, 4),
+    (0x45a6f8, 0x45aa70, 4),
+    (0x45aa80, 0x45aa9c, 4),
+    (0x45acc8, 0x45add0, 4),
+    (0x45ae18, 0x45ae78, 4),  # Remote labels before this remain bytes.
+    (0x45b08c, 0x45b098, 4),
+    (0x45b0b0, 0x45b0d8, 4),
+    (0x45b268, 0x45b2e0, 4),
+    (0x45b328, 0x45b3a8, 4),  # Eight four-word spark records; strings follow.
+    (0x45b5e8, 0x45b5f0, 4),
+    (0x45b628, 0x45b6a8, 4),
+    (0x45b798, 0x45b808, 4),
+    (0x45c960, 0x45c9dc, 4),
+    (0x45f200, 0x45fe30, 4),
+    (0x45ff10, 0x45ffb8, 4),
+    (0x45ffd4, 0x460028, 4),
+) + tuple(
+    (0x4560f4 + i * 12, 0x4560fc + i * 12, 4)
+    for i in range(8)  # Four name bytes, then two native fields in each remap row.
+)
 CORNER_LABELS = """
 DAT_00457EE8 FUN_00457F28 DAT_00457F68 DAT_00457F6C DAT_00457fe8 DAT_00457FEC DAT_00458068
 DAT_004580a8 DAT_004580A8 DAT_00458148 DAT_0045814C DAT_004581c8 D_00458208 DAT_00458208
@@ -964,6 +997,7 @@ def generate_runtime_loader(inventory, source_root):
         '#include "gex/game/object_definitions.h"',
         '#include "gex/game/retail_data.h"',
         '#include "gex/game/tile_attributes.h"',
+        '#include "gex/engine/retail_scalar_data.h"',
         '',
         '#include <algorithm>',
         '#include <array>',
@@ -1031,6 +1065,7 @@ def generate_runtime_loader(inventory, source_root):
     # Callback extern declarations (skip functions already declared in included headers)
     included_decls = set()
     for rel in (
+        "include/gex/engine/archive_file.h",
         "include/gex/engine/script_native.h",
         "include/gex/game/object.h",
         "include/gex/game/object_intro.h",
@@ -1226,6 +1261,16 @@ def generate_runtime_loader(inventory, source_root):
 
     for anchor, start, size in span_decls:
         out.append(f'    if (!read_exe_span(file, data_offset({start:#010x}u), {anchor}, {size}u, exe_path)) return false;')
+        for first, last, width in RUNTIME_NATIVE_SCALARS:
+            begin, end = max(start, first), min(start + size, last)
+            if begin >= end:
+                continue
+            if (begin - first) % width or (end - begin) % width:
+                raise ValueError(f"unaligned native scalar range at {begin:#x}..{end:#x}")
+            out.append(
+                f'    gex::decode_retail_scalars<uint{width * 8}_t>('
+                f'{anchor} + {begin - start}u, {(end - begin) // width}u);'
+            )
 
     out.extend([
         '',
@@ -1413,6 +1458,7 @@ def generate_runtime_loader(inventory, source_root):
         '    // 13. menu-graphics (0x4517f0..0x45350c, 0x460258..0x460710)',
         '    {',
         f'        if (!read_exe_span(file, data_offset(0x4517f0u), {sym("D_004517F0")}, {PAUSE_BYTES}u, exe_path)) return false;',
+        f'        gex::decode_retail_scalars<uint16_t>({sym("D_004517F0")}, {PAUSE_BYTES // 2}u);',
         f'        std::array<uint8_t, {STATIC_END - STATIC_START}> buf{{}};',
         f'        if (!read_exe_span(file, data_offset({STATIC_START:#010x}u), buf.data(), buf.size(), exe_path)) return false;',
         '        auto read_words = [&](uint32_t va, uint32_t *dst, std::size_t count) {',
@@ -1422,9 +1468,9 @@ def generate_runtime_loader(inventory, source_root):
         f'        read_words(0x460258u, {sym("DAT_00460258")}, {(0x460674 - 0x460258) // 4}u);',
         f'        read_words(0x460674u, &{sym("DAT_00460674")}, 1u);',
         f'        read_words(0x460678u, {sym("DAT_00460678")}, {(0x460688 - 0x460678) // 4}u);',
-        '        read_words(0x460688u, gStaticPalette_460688, 10u);',
-        '        read_words(0x4606b0u, gStaticPalette_4606b0, 10u);',
-        '        read_words(0x4606d8u, gStaticPalette_4606d8, 10u);',
+        f'        std::memcpy(gStaticPalette_460688, buf.data() + (0x460688u - {STATIC_START:#010x}u), 40u);',
+        f'        std::memcpy(gStaticPalette_4606b0, buf.data() + (0x4606b0u - {STATIC_START:#010x}u), 40u);',
+        f'        std::memcpy(gStaticPalette_4606d8, buf.data() + (0x4606d8u - {STATIC_START:#010x}u), 40u);',
         '        for (std::size_t i = 0; i < 3; ++i) {',
         f'            const uint32_t v = read_le32(buf.data() + (0x460700u - {STATIC_START:#010x}u) + i * 4u);',
         f'            if (v == 0x460688u) {sym("PTR_UINT_00460700")}[i] = gStaticPalette_460688;',

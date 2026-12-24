@@ -25,11 +25,13 @@ uint16_t native_color(const unsigned char *bytes) {
 }
 } // namespace
 
+bool test_animated_palette();
+
 int main() {
     unsigned char packed[517]{}, native[517]{};
     auto *source = packed + 5;
     auto *destination = native + 5;
-    bool good = true;
+    bool good = test_animated_palette();
     for (unsigned count : {16u, 256u}) {
         std::memset(native, 0xcc, sizeof(native));
         gex::write_archive_word(packed + 1, count == 256 ? 1 : 0);

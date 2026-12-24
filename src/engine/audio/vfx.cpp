@@ -17,35 +17,49 @@ int vfx_load_from_file(AudioBuffer *, void *, uint32_t);
 }
 extern "C" void VFX_DoPlay(void) {
     char filename[256];
-    void *hFile;
-    uint32_t fileSize;
-    int result;
-    if (gVoiceEffectBuffer) {
-        audio_release(gVoiceEffectBuffer);
-        gVoiceEffectBuffer = 0;
-    }
-    gex_cdio_format_path(filename, kStrAudioRuntimeVFXGex3VFX, gVoiceEffectRequestPending);
-    hFile = gex_cdio_open(filename);
-    if (hFile) {
-        if (!gex_cdio_size(hFile, &fileSize)) {
-            gex_cdio_debug("GEX voice asset size unavailable\n");
-            gex_cdio_close(hFile);
-            return;
-        }
-        result = SND_CreateDirectSoundBuffer(gAudioDevice, &gVoiceEffectBuffer, fileSize, 0x5622);
-        if (result) {
-            result = vfx_load_from_file(gVoiceEffectBuffer, hFile, fileSize);
-            if (result) {
-                gex_cdio_close(hFile);
-                audio_volume(gVoiceEffectBuffer, voice_playback_state);
-                audio_play(gVoiceEffectBuffer, false);
-                return;
-            }
+    int request;
+    {
+        const gex::AudioStreamGuard lock;
+        request = gVoiceEffectRequestPending;
+        if (gVoiceEffectBuffer) {
             audio_release(gVoiceEffectBuffer);
+            gVoiceEffectBuffer = nullptr;
         }
-        gVoiceEffectBuffer = 0;
-        gex_cdio_close(hFile);
     }
+    gex_cdio_format_path(filename, kStrAudioRuntimeVFXGex3VFX, request);
+    void *hFile = gex_cdio_open(filename);
+    if (!hFile)
+        return;
+    uint32_t fileSize;
+    if (!gex_cdio_size(hFile, &fileSize)) {
+        gex_cdio_debug("GEX voice asset size unavailable\n");
+        gex_cdio_close(hFile);
+        return;
+    }
+
+    AudioBuffer *buffer = nullptr;
+    AudioDevice *device = nullptr;
+    {
+        const gex::AudioStreamGuard lock;
+        if (gAudioDevice && gVoiceEffectRequestPending == request) {
+            device = gAudioDevice;
+            SND_CreateDirectSoundBuffer(device, &buffer, fileSize, 0x5622);
+        }
+    }
+    // The local buffer retains its device while disc I/O runs without the stream lock.
+    const bool loaded = buffer && vfx_load_from_file(buffer, hFile, fileSize);
+    gex_cdio_close(hFile);
+    if (loaded) {
+        const gex::AudioStreamGuard lock;
+        if (gAudioDevice == device && gVoiceEffectRequestPending == request) {
+            gVoiceEffectBuffer = buffer;
+            buffer = nullptr;
+            audio_volume(gVoiceEffectBuffer, voice_playback_state);
+            audio_play(gVoiceEffectBuffer, false);
+        }
+    }
+    if (buffer)
+        audio_release(buffer);
 }
 
 // --- vfx_is_playing ---

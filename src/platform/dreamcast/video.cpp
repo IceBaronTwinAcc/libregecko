@@ -1,4 +1,5 @@
 #include "dc_platform.h"
+#include "audio_gain.h"
 #include "spu_transfer.h"
 
 #include "gex/game/settings.h"
@@ -518,10 +519,10 @@ class DreamcastVideoPlayer final : public gex::VideoPlayerBackend {
                 if (!audio_started) {
                     audio_started = true;
                     if (shnd != SND_STREAM_INVALID) {
-                        snd_stream_start(shnd, kAudioSampleRate, audio_channels == 2);
                         const GexSettings *settings = gex_settings_get();
-                        const int master_pct = settings ? std::clamp(settings->master_volume, 0, 100) : 100;
-                        snd_stream_volume(shnd, (150 * master_pct) / 100);
+                        const int master_pct = settings ? settings->master_volume : 100;
+                        snd_stream_start(shnd, kAudioSampleRate, audio_channels == 2);
+                        snd_stream_volume(shnd, gex::dc::voice_volume(gex::dc::music_voice_gain, master_pct));
                     }
                     start_us = timer_us_gettime64();
                     last_audio_poll_us = start_us;

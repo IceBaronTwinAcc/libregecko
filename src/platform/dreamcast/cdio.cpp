@@ -1,4 +1,5 @@
 #include "gex/platform/fs.h"
+#include "frame_diagnostics.h"
 
 #include <kos/dbgio.h>
 #include <kos/fs.h>
@@ -307,6 +308,7 @@ void gex_cdio_prefetch_range(void *handle, std::uint32_t offset, std::uint32_t l
 }
 
 void *gex_cdio_open(const char *path) {
+    gex::dc::FrameWorkScope profile{gex::dc::FrameWork::disc_read};
     if (!path || !*path) {
         errno = EINVAL;
         return nullptr;
@@ -323,6 +325,7 @@ void *gex_cdio_open(const char *path) {
 }
 
 bool gex_cdio_read(void *handle, void *data, std::uint32_t size, std::uint32_t *count) {
+    gex::dc::FrameWorkScope profile{gex::dc::FrameWork::disc_read};
     if (!count)
         return false;
     *count = 0;
@@ -481,6 +484,7 @@ bool gex_cdio_seek(void *handle, std::int64_t distance, AssetOrigin origin) {
 }
 
 bool gex_cdio_size(void *handle, std::uint32_t *size) {
+    gex::dc::FrameWorkScope profile{gex::dc::FrameWork::disc_read};
     const file_t fd = handle_to_fd(handle);
     if (fd == FILEHND_INVALID || !size)
         return false;

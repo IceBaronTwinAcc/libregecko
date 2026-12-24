@@ -44,6 +44,8 @@ Read this when editing `src/engine/`, `src/game/`, `include/gex/engine/`, `inclu
 The `linux-native` and `linux-alignment` presets compile with `-fsanitize=alignment`, and the port targets 32-bit, 64-bit, ARM, x86, SH-4, and WebAssembly:
 
 - **No unaligned pointer casts:** Read/write packed binary data (maps, GLOBs, palettes, script streams) bytewise with little-endian helpers, never via `*(uint32_t *)ptr`.
+- **Retail scalar boundaries:** `RUNTIME_NATIVE_SCALARS` in the runtime table generator describes native numeric fields, including mixed name/key rows. Do not swap an entire mixed span: byte selectors, strings and serialized palette headers/colors must remain unchanged.
+- **Sprite assets:** Use `read_sprite_image_header` and `read_sprite_image_segment` rather than native struct overlays. Image segments advance by eight serialized bytes; texture cache IDs are native numeric values.
 - **No pointer-to-`int` / `int`-to-pointer casts:** Use native pointers or cache IDs/indices (64-bit hosts truncate pointers in 32-bit integers).
 - **No signed overflow or UB shifts:** Use unsigned arithmetic for wrapping/bit-shifts.
 - **Function pointers:** Use the declared callback signature when invoking a function. Keep erasure (`ErasedFn`) inside the existing generated lookup; do not call an erased pointer or store it as a `void *`. The Emscripten build flag is not a reason to add new mismatched call signatures.

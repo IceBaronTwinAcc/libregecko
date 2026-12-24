@@ -22,6 +22,8 @@ Read this when editing `include/gex/platform/` or shared files in `src/platform/
 - `SOFTWARE` (default except on Dreamcast): builds `gex_renderer_software` (`src/engine/render/software/*.cpp`) and defines `GEX_RENDERER_SOFTWARE=1` for the platform target.
 - `CUSTOM`: omits `gex_renderer_software` and defines `GEX_NO_SOFTWARE_FRAMEBUFFER=1`. The platform must bind a `gex::RendererBackend` before the first frame (see `src/platform/dreamcast/pvr_renderer.cpp`).
 - Any PAL change to `video.h` or `renderer.h` must compile under BOTH `SOFTWARE` and `CUSTOM`.
+- Dreamcast has no CPU VRAM shadow. `NativeTextureMemory` owns resident PAL4 pages in video RAM; cached 8-bit/ARGB1555 views and overflow atlases can be rebuilt from them. Cache resets must retain those pages because upload sources may already be freed. Synchronize native writes with GPU readers, invalidate overlapping derived views, and keep palette caches coherent with uploads. Use store queues for complete Morton blocks and aligned 32-bit read/modify/write pairs for partial uploads; never use byte/halfword bus writes. Reconstruct views only for draws that sample them; atlas baking reads bounded Morton-aligned row bands through the shared scratch buffer.
+- Native write hazards retain the union of submitted source blocks until both TA and ISP are idle. Do not clear that union at scene boundaries or on TA readiness alone. Derived views start entirely dirty and reconstruct only the union of blocks sampled by the current draw lists; unsampled blocks must remain dirty across updates and ping-pong buffers.
 
 ### 2. Pixel Scaler & Debanding Pipeline (`src/platform/pixel_scaler.cpp`)
 - Debanding (`bilateral-2p`) runs **before** 2× pixel-art upscaling on the native-resolution RGB framebuffer, never after upscaling. Scale2x tests color equality on the original pixels and takes output colors from the debanded pixels.
@@ -55,6 +57,8 @@ Read this when editing `include/gex/platform/` or shared files in `src/platform/
 - `src/platform/dreamcast/audio.cpp` implements the buffer API directly with AICA voices. The Dreamcast target does not link `src/platform/pcm.cpp` or run its SH-4 PCM mixer. Music updates the hardware loop in place; long voice clips refill a two-half AICA buffer.
 - The movie player uses a separate KallistiOS PCM stream; both paths serialize their SPU RAM uploads through `spu_transfer.cpp`. Keep volume and pan on the hardware channels, and use the AICA playhead for music half-buffer refills.
 - For timing comparisons, measure SH-4 mixing separately from sample uploads and disc I/O. Flycast guest timings are useful for comparing builds; confirm real-hardware timing and listening quality separately.
+- Music input-ring refills are worker-owned and run outside the shared stream mutex. Voice loading likewise keeps an unpublished buffer alive across disc I/O before publishing it under the mutex. Publish the paused acknowledgement only after pending I/O finishes, so shutdown cannot release an in-flight file or device.
+- `GEX_DC_FRAME_DIAGNOSTICS` buffers missed-frame timings and VBlank CPU samples until music is paused. `GEX_DC_RENDER_STATS` enables periodic serial renderer statistics. Both default off: synchronous serial output can itself miss refreshes and must not run during cadence measurements.
 
 ## Verification Checklist
 

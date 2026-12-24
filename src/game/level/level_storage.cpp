@@ -53,8 +53,10 @@ int gCameraVerticalFollowTransitionState, gLevelCameraHorizontalSpeedHistoryInde
 int gLevelPlayerCollisionFlags[16] = {0x1001, 0x1001, 1, 0x101, 0x110, 0x110, 0,    0x1010,
                                       0x1010, 0x1010, 0, 0x101, 0x101, 0x110, 0x10, 0x1010};
 int gLevelStreamTransitionActive = 1;
-unsigned int gLevelTileHorizontalFlipMasks[4] = {0, 0x10000}, gLevelTileVerticalFlipMasks[4] = {0, 0x10000};
-unsigned int gLevelTileRotationMasks[4], gLevelTileDiagonalFlipMasks[4] = {0, 0x40000};
+unsigned char gLevelBoundaryLeftBlock[16] = {0, 0, 0, 0, 0, 0, 1};
+unsigned char gLevelBoundaryRightBlock[16] = {0, 0, 0, 0, 0, 0, 1};
+unsigned char gLevelBoundaryTopBlock[16]{};
+unsigned char gLevelBoundaryBottomBlock[16] = {0, 0, 0, 0, 0, 0, 4};
 unsigned int gPlayerMotionCategory;
 int gPlayerCurrentTransitionState, gLevelCameraHorizontalSpeedAccumulator, gLevelCameraVerticalDeltaAccumulator,
     gLevelCameraVerticalSpeedAccumulator, gLevelCameraHorizontalFollowTarget, gLevelCameraHorizontalDeltaAccumulator,

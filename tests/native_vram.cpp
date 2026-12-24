@@ -1,5 +1,6 @@
 #include "gex/engine/vram_uploads.h"
 #include "gex/engine/render_api.h"
+#include "gex/engine/perf_overlay.h"
 #include "gex/platform/video.h"
 
 #include <cstdio>
@@ -59,6 +60,18 @@ bool gex_present_rgb32_frame(const uint32_t *, int, int) {
     std::abort();
 }
 }
+
+namespace gex {
+void perf_overlay_on_frame() {
+    std::abort();
+}
+void perf_overlay_draw_rgb555(std::uint16_t *, int, int, int) {
+    std::abort();
+}
+void perf_overlay_draw_rgb32(std::uint32_t *, int, int, int) {
+    std::abort();
+}
+} // namespace gex
 
 void gex_debug_break() {
     std::abort();

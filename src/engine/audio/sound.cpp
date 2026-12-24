@@ -106,6 +106,8 @@ void SoundThread() {
     for (;;) {
         const auto start = gex_worker_milliseconds();
         bool suspend;
+        bool refillMusic = false;
+        bool playVoice = false;
         {
             const gex::AudioStreamGuard lock;
             if (gAudioWorkerStopRequested)
@@ -123,8 +125,7 @@ void SoundThread() {
                     }
                 } else if (gVoiceEffectRequestPending) {
                     SoundThreadCloseMusic();
-                    VFX_DoPlay();
-                    gVoiceEffectRequestPending = 0;
+                    playVoice = true;
                 } else {
                     if (gVoiceEffectBuffer) {
                         if (audio_status(gVoiceEffectBuffer, &status) || !(status & audio_playing)) {
@@ -133,7 +134,7 @@ void SoundThread() {
                         }
                     }
                     SoundThreadCloseMusic();
-                    music_refill_stream_buffer();
+                    refillMusic = true;
                 }
                 const int targetVolume = gex_music_effective_volume();
                 if (gMusicAppliedVolume != targetVolume) {
@@ -145,6 +146,17 @@ void SoundThread() {
                 music_stream_buffer_half_state = 0;
                 gVoiceEffectRequestPending = 0;
             }
+        }
+        if (refillMusic)
+            music_refill_stream_buffer();
+        if (playVoice) {
+            VFX_DoPlay();
+            const gex::AudioStreamGuard lock;
+            gVoiceEffectRequestPending = 0;
+        }
+        {
+            const gex::AudioStreamGuard lock;
+            // Publish the paused state only after worker-owned I/O has finished.
             suspend = gMusicPlaybackPaused != 0 && !gex_music_pause_fading();
             if (suspend) {
                 if (music_stream_audio_buffer)
