@@ -254,6 +254,7 @@ int main() {
         bindings->pad_stick_as_dpad = profile & 1;
         bindings->pad_trigger_threshold = 35 + profile * 5;
     }
+    opt->controller_profiles[0].pad[GEX_BIND_LASH][0] = GEX_PAD_STICK_UP;
     assert(gex_settings_save() == 1);
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
     assert(raw[kFilterOffset] == 5); // Historical Scale2x ID.
@@ -270,11 +271,33 @@ int main() {
     assert(reloaded->bindings.pad_trigger_threshold == 55);
     for (int profile = 1; profile < GEX_CONTROLLER_PROFILE_COUNT; ++profile) {
         const auto *bindings = gex_settings_controller_bindings(profile);
-        assert(bindings->pad[GEX_BIND_JUMP][0] == GEX_PAD_WEST << (profile - 1));
+        assert(bindings->pad[GEX_BIND_JUMP][0] == static_cast<std::uint32_t>(GEX_PAD_WEST) << (profile - 1));
         assert(bindings->pad_deadzone == 30 + profile * 5);
         assert(bindings->pad_stick_as_dpad == (profile & 1));
         assert(bindings->pad_trigger_threshold == 35 + profile * 5);
     }
+    assert(reloaded->controller_profiles[0].pad[GEX_BIND_LASH][0] == GEX_PAD_STICK_UP);
+
+    constexpr std::size_t kV12Size = 756;
+    const auto downgrade_bindings = [&](unsigned version) {
+        std::uint8_t modern[sizeof(raw)];
+        std::memcpy(modern, raw, sizeof(raw));
+        std::size_t source = 8 + 96 + GEX_BIND_ACTION_COUNT * GEX_BIND_MAX_SLOTS * 2;
+        std::size_t destination = source;
+        for (int profile = 0; profile < GEX_CONTROLLER_PROFILE_COUNT; ++profile) {
+            for (int slot = 0; slot < GEX_BIND_ACTION_COUNT * GEX_BIND_MAX_SLOTS; ++slot) {
+                raw[destination++] = modern[source];
+                raw[destination++] = modern[source + 1];
+                source += 4;
+            }
+            std::memcpy(raw + destination, modern + source, 12);
+            source += 12;
+            destination += 12;
+        }
+        assert(destination == kV12Size - 4);
+        raw[4] = version;
+        set_checksum(kV12Size - 4);
+    };
 
     auto *nunchuk = gex_settings_controller_bindings_mut(GEX_CONTROLLER_WII_NUNCHUK);
     gex_input_bindings_set_pad_preset(nunchuk, GEX_PAD_PRESET_DEFAULT);
@@ -282,25 +305,29 @@ int main() {
     assert(gex_settings_reload() == 1);
     assert(gex_input_bindings_detect_pad_preset(nunchuk) == GEX_PAD_PRESET_DEFAULT);
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1);
-    raw[4] = 12;
-    set_checksum(sizeof(raw) - 4);
-    assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
+    downgrade_bindings(12);
+    assert(gex_platform_settings_write(raw, kV12Size) == 1);
     assert(gex_settings_reload() == 1);
     assert(gex_input_bindings_detect_controller_preset(nunchuk, GEX_CONTROLLER_WII_NUNCHUK) == GEX_PAD_PRESET_DEFAULT);
     assert(nunchuk->pad_deadzone == 35 && nunchuk->pad_trigger_threshold == 40 && nunchuk->pad_stick_as_dpad == 1);
+    assert(gex_settings_save() == 1);
+    assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1);
+    downgrade_bindings(13);
+    assert(gex_platform_settings_write(raw, kV12Size) == 1);
+    assert(gex_settings_reload() == 1);
+    assert(gex_input_bindings_detect_controller_preset(nunchuk, GEX_CONTROLLER_WII_NUNCHUK) == GEX_PAD_PRESET_DEFAULT);
     nunchuk->pad[GEX_BIND_JUMP][0] = GEX_PAD_NORTH;
     assert(gex_settings_save() == 1);
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1);
-    raw[4] = 12;
-    set_checksum(sizeof(raw) - 4);
-    assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
+    downgrade_bindings(13);
+    assert(gex_platform_settings_write(raw, kV12Size) == 1);
     assert(gex_settings_reload() == 1);
     assert(nunchuk->pad[GEX_BIND_JUMP][0] == GEX_PAD_NORTH);
 
-    raw[sizeof(raw) - 5] ^= 1;
-    assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
+    raw[kV12Size - 5] ^= 1;
+    assert(gex_platform_settings_write(raw, kV12Size) == 1);
     assert(gex_settings_reload() == 0);
-    raw[sizeof(raw) - 5] ^= 1;
+    raw[kV12Size - 5] ^= 1;
 
     // The original V11 writer stored zero in the refresh-rate word.
     constexpr std::size_t kRefreshOffset = 8 + 48;

@@ -185,10 +185,10 @@ Remote, and Wii Remote with Nunchuk. A connected Wii Remote takes precedence
 over the GameCube controller in the same slot. Home exits; GameCube uses
 Z+Start. Plus/Start pauses.
 
-The W + N profile defaults to Nunchuk stick and Wii Remote D-pad for movement
+The Nunchuck profile defaults to Nunchuk stick and Wii Remote D-pad for movement
 and menu navigation, A for jump/confirm, B for run/back, Z for whip, and C for
 lash. Each controller family has independently saved bindings and stick
-settings. Older untouched W + N defaults upgrade to this layout; custom
+settings. Older untouched Nunchuk defaults upgrade to this layout; custom
 bindings and tuning are preserved. Sideways Wii Remote uses its rotated
 D-pad for movement and 2/A/B/1 for jump/lash/run/whip under these defaults.
 

@@ -90,6 +90,52 @@ wait("g_options_page == 4")
 settled()
 expected_tab = {"nunchuk": 0, "gamecube": 1, "classic": 2}[os.environ["GEX_WII_CONTROLLER"]]
 assert value("g_controls_tab") == expected_tab, "Controls did not select the connected controller family"
+labels = gdb.parse_and_eval("(char **)&'(anonymous namespace)::render_page(GXObject*)::kTabLabels'")
+assert [labels[index].string() for index in range(3)] == ["Nunchuck", "Gamecube", "Classic"], (
+    "Incorrect Wii controller tab labels")
+if nunchuk:
+    memory = value("(void *)malloc(4)")
+    assert memory, "Input capture allocation failed"
+    try:
+        for index, direction in enumerate(("UP", "DOWN", "LEFT", "RIGHT")):
+            for analog in (False, True):
+                code = 1 << (index + (16 if analog else 0))
+                gdb.execute("call gex_input_capture_controller(1)", to_string=True)
+                if analog:
+                    x = {"LEFT": 0, "RIGHT": 1}.get(direction, 0.5)
+                    y = {"DOWN": 0, "UP": 1}.get(direction, 0.5)
+                    os.write(pipe, f"SET MAIN {x} {y}\n".encode())
+                else:
+                    os.write(pipe, f"PRESS D_{direction}\n".encode())
+                tick(12)
+                assert value(f"gex_input_capture_poll((unsigned int *){memory})") == 1, "Direction not captured"
+                assert value(f"*(unsigned int *){memory}") == code, "Stick and D-pad capture codes were merged"
+                if analog:
+                    os.write(pipe, b"SET MAIN 0.5 0.5\n")
+                else:
+                    os.write(pipe, f"RELEASE D_{direction}\n".encode())
+                tick(12)
+        assert value("gex_input_bindings_apply(&g_settings.controller_profiles[0], 1, 4, 1, 1, 1)") == 1
+        for analog, expected in ((True, 1), (False, 1 << 4)):
+            os.write(pipe, b"SET MAIN 0.5 1\n" if analog else b"PRESS D_UP\n")
+            tick(12)
+            assert value("g_live_actions[1]") & ((1 << 0) | (1 << 4)) == expected, (
+                "Rebinding D-pad changed the Nunchuck stick action")
+            os.write(pipe, b"SET MAIN 0.5 0.5\n" if analog else b"RELEASE D_UP\n")
+            tick(12)
+        assert value("gex_settings_save()") == 1 and value("gex_settings_reload()") == 1
+        assert value("g_settings.controller_profiles[0].pad[0][0]") == 1 << 16, "Stick binding did not persist"
+        assert value("g_settings.controller_profiles[0].pad[4][1]") == 1, "D-pad binding did not persist"
+        gdb.execute("call gex_input_bindings_set_controller_preset("
+                    "&'(anonymous namespace)::g_settings'.controller_profiles[0], 1, 0)",
+                    to_string=True)
+        gdb.execute("set variable '(anonymous namespace)::g_options_cursor' = 0", to_string=True)
+        settled()
+        capture("options-nunchuck-directions")
+        print("WII INPUT PASS: eight distinct directions, independent remapping and FAT persistence", flush=True)
+    finally:
+        gdb.execute("call gex_input_capture_cancel()", to_string=True)
+        gdb.execute(f"call (void)free((void *){memory})", to_string=True)
 profiles = (1, 2, 3)
 expected = {}
 presets = {}

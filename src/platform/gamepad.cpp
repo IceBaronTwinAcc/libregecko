@@ -80,14 +80,15 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
 
     if (bindings.pad_stick_as_dpad) {
         const int deadzone = (bindings.pad_deadzone * 32767) / 100;
+        const bool separate_stick = pad.profile == GEX_CONTROLLER_WII_NUNCHUK;
         if (pad.y < -deadzone)
-            pad.buttons |= PadUp;
+            pad.buttons |= separate_stick ? PadStickUp : PadUp;
         if (pad.y > deadzone)
-            pad.buttons |= PadDown;
+            pad.buttons |= separate_stick ? PadStickDown : PadDown;
         if (pad.x < -deadzone)
-            pad.buttons |= PadLeft;
+            pad.buttons |= separate_stick ? PadStickLeft : PadLeft;
         if (pad.x > deadzone)
-            pad.buttons |= PadRight;
+            pad.buttons |= separate_stick ? PadStickRight : PadRight;
     }
 
     // Buttons already held when a replacement connects are not new presses.
@@ -101,10 +102,10 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
         const int profile = gex_input_capture_controller_profile();
         if (gex_input_capture_device() == GEX_INPUT_DEVICE_CONTROLLER && pressed != 0 &&
             (profile == GEX_CONTROLLER_SHARED || profile == pad.profile)) {
-            for (unsigned bit = 0; bit < 16; ++bit) {
+            for (unsigned bit = 0; bit < 20; ++bit) {
                 const unsigned mask = 1u << bit;
                 if (pressed & mask) {
-                    gex_input_capture_submit(GEX_INPUT_DEVICE_CONTROLLER, static_cast<uint16_t>(mask));
+                    gex_input_capture_submit(GEX_INPUT_DEVICE_CONTROLLER, mask);
                     break;
                 }
             }

@@ -13,20 +13,20 @@ int clamp_int(int v, int lo, int hi) {
     return v;
 }
 
-uint16_t *action_slots(GexInputBindings *b, int device, int action) {
+uint32_t *action_slots(GexInputBindings *b, int device, int action) {
     if (!b || action < 0 || action >= GEX_BIND_ACTION_COUNT)
         return nullptr;
     return (device == GEX_INPUT_DEVICE_CONTROLLER) ? b->pad[action] : b->kb[action];
 }
 
-const uint16_t *action_slots_const(const GexInputBindings *b, int device, int action) {
+const uint32_t *action_slots_const(const GexInputBindings *b, int device, int action) {
     if (!b || action < 0 || action >= GEX_BIND_ACTION_COUNT)
         return nullptr;
     return (device == GEX_INPUT_DEVICE_CONTROLLER) ? b->pad[action] : b->kb[action];
 }
 
-void compact_slots(uint16_t slots[GEX_BIND_MAX_SLOTS]) {
-    uint16_t out[GEX_BIND_MAX_SLOTS]{};
+void compact_slots(uint32_t slots[GEX_BIND_MAX_SLOTS]) {
+    uint32_t out[GEX_BIND_MAX_SLOTS]{};
     int w = 0;
     for (int i = 0; i < GEX_BIND_MAX_SLOTS; ++i) {
         if (slots[i] == 0)
@@ -44,7 +44,7 @@ void compact_slots(uint16_t slots[GEX_BIND_MAX_SLOTS]) {
     std::memcpy(slots, out, sizeof(out));
 }
 
-void set_slots(uint16_t slots[GEX_BIND_MAX_SLOTS], uint16_t a, uint16_t b = 0, uint16_t c = 0, uint16_t d = 0) {
+void set_slots(uint32_t slots[GEX_BIND_MAX_SLOTS], uint32_t a, uint32_t b = 0, uint32_t c = 0, uint32_t d = 0) {
     slots[0] = a;
     slots[1] = b;
     slots[2] = c;
@@ -56,11 +56,11 @@ bool is_menu_action(int action) {
     return action >= GEX_BIND_MENU_UP && action < GEX_BIND_ACTION_COUNT;
 }
 
-bool is_valid_pad_bit(uint16_t code) {
-    return code != 0 && (code & (code - 1u)) == 0;
+bool is_valid_pad_bit(uint32_t code) {
+    return code != 0 && code <= GEX_PAD_STICK_RIGHT && (code & (code - 1u)) == 0;
 }
 
-bool is_valid_key_code(uint16_t code) {
+bool is_valid_key_code(uint32_t code) {
     return code > 0 && code < 256;
 }
 
@@ -68,7 +68,7 @@ bool is_valid_key_code(uint16_t code) {
 bool g_capture_active = false;
 int g_capture_device = GEX_INPUT_DEVICE_KEYBOARD;
 bool g_capture_ready = false;
-uint16_t g_capture_code = 0;
+uint32_t g_capture_code = 0;
 int g_capture_controller_profile = GEX_CONTROLLER_SHARED;
 int g_controller_profile = GEX_CONTROLLER_SHARED;
 
@@ -167,7 +167,17 @@ void gex_input_bindings_set_defaults(GexInputBindings *b) {
 
 void gex_input_bindings_set_controller_preset(GexInputBindings *b, int profile, int preset) {
     gex_input_bindings_set_pad_preset(b, preset);
-    if (!b || profile != GEX_CONTROLLER_WII_NUNCHUK || preset != GEX_PAD_PRESET_DEFAULT)
+    if (!b || profile != GEX_CONTROLLER_WII_NUNCHUK)
+        return;
+    set_slots(b->pad[GEX_BIND_UP], GEX_PAD_UP, GEX_PAD_STICK_UP);
+    set_slots(b->pad[GEX_BIND_DOWN], GEX_PAD_DOWN, GEX_PAD_STICK_DOWN);
+    set_slots(b->pad[GEX_BIND_LEFT], GEX_PAD_LEFT, GEX_PAD_STICK_LEFT);
+    set_slots(b->pad[GEX_BIND_RIGHT], GEX_PAD_RIGHT, GEX_PAD_STICK_RIGHT);
+    set_slots(b->pad[GEX_BIND_MENU_UP], GEX_PAD_UP, GEX_PAD_STICK_UP);
+    set_slots(b->pad[GEX_BIND_MENU_DOWN], GEX_PAD_DOWN, GEX_PAD_STICK_DOWN);
+    set_slots(b->pad[GEX_BIND_MENU_LEFT], GEX_PAD_LEFT, GEX_PAD_STICK_LEFT);
+    set_slots(b->pad[GEX_BIND_MENU_RIGHT], GEX_PAD_RIGHT, GEX_PAD_STICK_RIGHT);
+    if (preset != GEX_PAD_PRESET_DEFAULT)
         return;
     set_slots(b->pad[GEX_BIND_JUMP], GEX_PAD_SOUTH);
     set_slots(b->pad[GEX_BIND_RUN], GEX_PAD_RT);
@@ -226,7 +236,7 @@ int gex_input_bindings_detect_pad_preset(const GexInputBindings *b) {
 }
 
 int gex_input_bindings_count(const GexInputBindings *b, int device, int action) {
-    const uint16_t *slots = action_slots_const(b, device, action);
+    const uint32_t *slots = action_slots_const(b, device, action);
     if (!slots)
         return 0;
     int n = 0;
@@ -237,10 +247,10 @@ int gex_input_bindings_count(const GexInputBindings *b, int device, int action) 
     return n;
 }
 
-int gex_input_bindings_has(const GexInputBindings *b, int device, int action, uint16_t code) {
+int gex_input_bindings_has(const GexInputBindings *b, int device, int action, uint32_t code) {
     if (code == 0)
         return 0;
-    const uint16_t *slots = action_slots_const(b, device, action);
+    const uint32_t *slots = action_slots_const(b, device, action);
     if (!slots)
         return 0;
     for (int i = 0; i < GEX_BIND_MAX_SLOTS; ++i) {
@@ -251,7 +261,7 @@ int gex_input_bindings_has(const GexInputBindings *b, int device, int action, ui
 }
 
 int gex_input_bindings_can_remove(const GexInputBindings *b, int device, int action, int slot) {
-    const uint16_t *slots = action_slots_const(b, device, action);
+    const uint32_t *slots = action_slots_const(b, device, action);
     if (!slots || slot < 0 || slot >= GEX_BIND_MAX_SLOTS || slots[slot] == 0)
         return 0;
     if (action == GEX_BIND_MENU_CONFIRM && gex_input_bindings_count(b, device, action) <= 1)
@@ -262,13 +272,13 @@ int gex_input_bindings_can_remove(const GexInputBindings *b, int device, int act
 int gex_input_bindings_remove(GexInputBindings *b, int device, int action, int slot) {
     if (!gex_input_bindings_can_remove(b, device, action, slot))
         return 0;
-    uint16_t *slots = action_slots(b, device, action);
+    uint32_t *slots = action_slots(b, device, action);
     slots[slot] = 0;
     compact_slots(slots);
     return 1;
 }
 
-int gex_input_bindings_find_overlap(const GexInputBindings *b, int device, int target_action, uint16_t code) {
+int gex_input_bindings_find_overlap(const GexInputBindings *b, int device, int target_action, uint32_t code) {
     if (!b || code == 0 || target_action < 0 || target_action >= GEX_BIND_ACTION_COUNT)
         return -1;
     const int scope_start = is_menu_action(target_action) ? GEX_BIND_MENU_UP : 0;
@@ -282,15 +292,15 @@ int gex_input_bindings_find_overlap(const GexInputBindings *b, int device, int t
     return -1;
 }
 
-int gex_input_bindings_apply(GexInputBindings *b, int device, int target_action, int slot, uint16_t code,
+int gex_input_bindings_apply(GexInputBindings *b, int device, int target_action, int slot, uint32_t code,
                              int overlap_mode) {
-    uint16_t *target_slots = action_slots(b, device, target_action);
+    uint32_t *target_slots = action_slots(b, device, target_action);
     if (!target_slots || slot < 0 || slot >= GEX_BIND_MAX_SLOTS)
         return 0;
     if (device == GEX_INPUT_DEVICE_CONTROLLER ? !is_valid_pad_bit(code) : !is_valid_key_code(code))
         return 0;
 
-    const uint16_t old_code = target_slots[slot];
+    const uint32_t old_code = target_slots[slot];
 
     if (overlap_mode == GEX_OVERLAP_REPLACE || overlap_mode == GEX_OVERLAP_SWAP) {
         const int scope_start = is_menu_action(target_action) ? GEX_BIND_MENU_UP : 0;
@@ -298,7 +308,7 @@ int gex_input_bindings_apply(GexInputBindings *b, int device, int target_action,
         for (int a = scope_start; a < scope_end; ++a) {
             if (a == target_action)
                 continue;
-            uint16_t *other_slots = action_slots(b, device, a);
+            uint32_t *other_slots = action_slots(b, device, a);
             for (int s = 0; s < GEX_BIND_MAX_SLOTS; ++s) {
                 if (other_slots[s] != code)
                     continue;
@@ -379,7 +389,7 @@ const char *gex_input_pad_preset_name(int preset) {
     }
 }
 
-const char *gex_input_key_name(uint16_t vk) {
+const char *gex_input_key_name(uint32_t vk) {
     static char single_buf[4][8];
     static int buf_idx = 0;
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
@@ -438,7 +448,7 @@ const char *gex_input_key_name(uint16_t vk) {
     }
 }
 
-const char *gex_input_pad_button_name(uint16_t bit) {
+const char *gex_input_pad_button_name(uint32_t bit) {
     switch (bit) {
     case GEX_PAD_UP:
         return "D-Up";
@@ -472,12 +482,20 @@ const char *gex_input_pad_button_name(uint16_t bit) {
         return "L3";
     case GEX_PAD_R3:
         return "R3";
+    case GEX_PAD_STICK_UP:
+        return "N-Up";
+    case GEX_PAD_STICK_DOWN:
+        return "N-Down";
+    case GEX_PAD_STICK_LEFT:
+        return "N-Left";
+    case GEX_PAD_STICK_RIGHT:
+        return "N-Right";
     default:
         return "Btn";
     }
 }
 
-const char *gex_input_code_name(int device, uint16_t code) {
+const char *gex_input_code_name(int device, uint32_t code) {
     if (code == 0)
         return "None";
     return (device == GEX_INPUT_DEVICE_CONTROLLER) ? gex_input_pad_button_name(code) : gex_input_key_name(code);
@@ -514,14 +532,14 @@ int gex_input_capture_device(void) {
     return g_capture_device;
 }
 
-void gex_input_capture_submit(int device, uint16_t code) {
+void gex_input_capture_submit(int device, uint32_t code) {
     if (!g_capture_active || device != g_capture_device || g_capture_ready || code == 0)
         return;
     g_capture_code = code;
     g_capture_ready = true;
 }
 
-int gex_input_capture_poll(uint16_t *out_code) {
+int gex_input_capture_poll(uint32_t *out_code) {
     if (!g_capture_active || !g_capture_ready)
         return 0;
     if (out_code)

@@ -46,12 +46,12 @@ extern "C" unsigned char *SCRIPT_SwitchBlocks(unsigned char *script, void *scrip
                 continue;
             unsigned char *cells = block + 8;
             for (int i = 0; i < 64; ++i) {
-                const uint16_t index = gex::load_native_u16(cells + i * 2);
+                const uint16_t index = gex::archive_half(cells + i * 2);
                 unsigned char *wall = gex::block_for_tile(*level, index);
-                const uint16_t attribute = gex::load_native_u16(wall + 6);
+                const uint16_t attribute = gex::archive_half(wall + 6);
                 if ((gex::tile_attribute_table()[attribute].flags & 0x300000) >> 20 == number) {
-                    const uint16_t switched = gex::load_native_u16(wall + 10);
-                    gex::store_native_u16(cells + i * 2, switched);
+                    const uint16_t switched = gex::archive_half(wall + 10);
+                    gex::write_archive_half(cells + i * 2, switched);
                 }
             }
         }

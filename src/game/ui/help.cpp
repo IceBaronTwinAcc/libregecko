@@ -10,6 +10,7 @@
 #include "gex/engine/glob_runtime.h"
 #include "gex/engine/globals.h"
 #include "gex/engine/unaligned.h"
+#include "gex/engine/sprite_image.h"
 #include "gex/game/settings.h"
 
 // --- help_box_clid ---
@@ -50,9 +51,9 @@ void HelpBoxComputeExtents(GXObject *gob) {
     gob->gob_xVel |= 1;
     gob->gob_work2 &= 0xfffffff0;
     if (gLevelHelpBoxDisplayMode == 4 && anim) {
-        const unsigned char *image = anim->gxlob_anims[0][0]->extras[0]->image;
-        width = (static_cast<int32_t>(gex::load_native_u32(image)) >> 16) + 0x20;
-        height = (static_cast<int32_t>(gex::load_native_u32(image + 4)) >> 16) + 0x20;
+        const auto image = gex::read_sprite_image_header(anim->gxlob_anims[0][0]->extras[0]->image);
+        width = (image.width >> 16) + 0x20;
+        height = (image.height >> 16) + 0x20;
         if (width < 5 || height < 5) {
             width = 100;
             height = 100;

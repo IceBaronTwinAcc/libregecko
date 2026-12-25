@@ -26,6 +26,7 @@ constexpr std::uint32_t kSettingsVersionV10 = 10u;
 constexpr std::uint32_t kSettingsVersionV11 = 11u;
 constexpr std::uint32_t kSettingsVersionV12 = 12u;
 constexpr std::uint32_t kSettingsVersionV13 = 13u;
+constexpr std::uint32_t kSettingsVersionV14 = 14u;
 constexpr std::size_t kSettingsFileSizeV1 = 4 + 4 + 10 * 4 + 4; // 52 bytes
 constexpr std::size_t kSettingsFileSizeV2 = 4 + 4 + 11 * 4 + 4; // 56 bytes
 constexpr std::size_t kSettingsFileSizeV3 = 4 + 4 + 12 * 4 + 4; // 60 bytes
@@ -42,7 +43,9 @@ constexpr std::size_t kSettingsFileSizeV11 = kSettingsFileSizeV10 + kSettingsBin
 constexpr std::size_t kControllerPayloadSize = GEX_BIND_ACTION_COUNT * GEX_BIND_MAX_SLOTS * 2 + 3 * 4;
 constexpr std::size_t kSettingsFileSizeV12 =
     kSettingsFileSizeV11 + (GEX_CONTROLLER_PROFILE_COUNT - 1) * kControllerPayloadSize;
-static_assert(kSettingsFileSizeV12 == GEX_SETTINGS_FILE_SIZE);
+constexpr std::size_t kSettingsFileSizeV14 =
+    kSettingsFileSizeV12 + GEX_CONTROLLER_PROFILE_COUNT * GEX_BIND_ACTION_COUNT * GEX_BIND_MAX_SLOTS * 2;
+static_assert(kSettingsFileSizeV14 == GEX_SETTINGS_FILE_SIZE);
 
 int default_aspect_ratio() {
 #ifdef __DREAMCAST__
@@ -116,11 +119,11 @@ std::uint32_t fnv1a_32(const std::uint8_t *data, std::size_t len) {
     return h;
 }
 
-const std::uint8_t *read_controller_bindings(const std::uint8_t *p, GexInputBindings &bindings) {
+const std::uint8_t *read_controller_bindings(const std::uint8_t *p, GexInputBindings &bindings, bool wide) {
     for (auto &action : bindings.pad)
         for (auto &slot : action) {
-            slot = read_u16(p);
-            p += 2;
+            slot = wide ? read_u32(p) : read_u16(p);
+            p += wide ? 4 : 2;
         }
     bindings.pad_deadzone = static_cast<std::int32_t>(read_u32(p));
     bindings.pad_stick_as_dpad = static_cast<std::int32_t>(read_u32(p + 4));
@@ -131,8 +134,8 @@ const std::uint8_t *read_controller_bindings(const std::uint8_t *p, GexInputBind
 std::uint8_t *write_controller_bindings(std::uint8_t *p, const GexInputBindings &bindings) {
     for (const auto &action : bindings.pad)
         for (auto slot : action) {
-            write_u16(p, slot);
-            p += 2;
+            write_u32(p, slot);
+            p += 4;
         }
     write_u32(p, static_cast<std::uint32_t>(bindings.pad_deadzone));
     write_u32(p + 4, static_cast<std::uint32_t>(bindings.pad_stick_as_dpad));
@@ -388,8 +391,10 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
         return true;
     }
     if (version == kSettingsVersionV8 || version == kSettingsVersionV9 || version == kSettingsVersionV10 ||
-        version == kSettingsVersionV11 || version == kSettingsVersionV12 || version == kSettingsVersionV13) {
-        const auto size = version >= kSettingsVersionV12 ? kSettingsFileSizeV12
+        version == kSettingsVersionV11 || version == kSettingsVersionV12 || version == kSettingsVersionV13 ||
+        version == kSettingsVersionV14) {
+        const auto size = version >= kSettingsVersionV14   ? kSettingsFileSizeV14
+                          : version >= kSettingsVersionV12 ? kSettingsFileSizeV12
                           : version == kSettingsVersionV11
                               ? kSettingsFileSizeV11
                               : (version == kSettingsVersionV10
@@ -434,10 +439,10 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
                     bp += 2;
                 }
             }
-            bp = read_controller_bindings(bp, out.bindings);
+            bp = read_controller_bindings(bp, out.bindings, version >= kSettingsVersionV14);
             if (version >= kSettingsVersionV12)
                 for (auto &profile : out.controller_profiles)
-                    bp = read_controller_bindings(bp, profile);
+                    bp = read_controller_bindings(bp, profile, version >= kSettingsVersionV14);
         }
         clamp_settings(out);
         return true;
@@ -450,7 +455,7 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     buf[1] = 'E';
     buf[2] = 'X';
     buf[3] = 'O';
-    write_u32(buf + 4, kSettingsVersionV13);
+    write_u32(buf + 4, kSettingsVersionV14);
     std::uint8_t *p = buf + 8;
     write_u32(p + 0, static_cast<std::uint32_t>(s.output_mode));
     write_u32(p + 4, static_cast<std::uint32_t>(s.aspect_ratio));
@@ -486,7 +491,7 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     bp = write_controller_bindings(bp, s.bindings);
     for (const auto &profile : s.controller_profiles)
         bp = write_controller_bindings(bp, profile);
-    write_u32(buf + kSettingsFileSizeV12 - 4, fnv1a_32(buf, kSettingsFileSizeV12 - 4));
+    write_u32(buf + kSettingsFileSizeV14 - 4, fnv1a_32(buf, kSettingsFileSizeV14 - 4));
 }
 
 } // namespace
@@ -509,7 +514,7 @@ int gex_settings_reload(void) {
     set_defaults(g_settings);
 
     int loaded_from_storage = 0;
-    std::uint8_t raw[kSettingsFileSizeV12]{};
+    std::uint8_t raw[kSettingsFileSizeV14]{};
     std::size_t got = 0;
     if (gex_platform_settings_read(raw, sizeof(raw), &got)) {
         GexSettings loaded{};
@@ -522,6 +527,21 @@ int gex_settings_reload(void) {
             if (read_u32(raw + 4) < kSettingsVersionV13 &&
                 gex_input_bindings_detect_pad_preset(&nunchuk) == GEX_PAD_PRESET_DEFAULT)
                 gex_input_bindings_set_controller_preset(&nunchuk, GEX_CONTROLLER_WII_NUNCHUK, GEX_PAD_PRESET_DEFAULT);
+            if (read_u32(raw + 4) < kSettingsVersionV14) {
+                for (int preset = 0; preset < GEX_PAD_PRESET_COUNT; ++preset) {
+                    GexInputBindings current{};
+                    gex_input_bindings_set_controller_preset(&current, GEX_CONTROLLER_WII_NUNCHUK, preset);
+                    auto legacy = current;
+                    for (auto &action : legacy.pad)
+                        for (auto &slot : action)
+                            if (slot >= GEX_PAD_STICK_UP)
+                                slot = 0;
+                    if (std::memcmp(nunchuk.pad, legacy.pad, sizeof(legacy.pad)) == 0) {
+                        std::memcpy(nunchuk.pad, current.pad, sizeof(current.pad));
+                        break;
+                    }
+                }
+            }
             loaded_from_storage = 1;
         }
     }
@@ -593,7 +613,7 @@ void gex_settings_apply_all(void) {
 
 int gex_settings_save(void) {
     clamp_settings(g_settings);
-    std::uint8_t raw[kSettingsFileSizeV12]{};
+    std::uint8_t raw[kSettingsFileSizeV14]{};
     serialize_settings(g_settings, raw);
     return gex_platform_settings_write(raw, sizeof(raw));
 }

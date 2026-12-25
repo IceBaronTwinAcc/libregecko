@@ -36,11 +36,6 @@ union PackedPoint {
 struct QuadCommand {
     int words[10];
 };
-struct DirectTexture {
-    unsigned short mode;
-    unsigned char u, v;
-    unsigned int pad;
-};
 
 extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
     [[maybe_unused]] short *unusedSpriteData;
@@ -97,7 +92,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
     unsigned int colorValue;
     unsigned int transformedCornerY;
     DrawCacheEntry *linkedTextureCursor = nullptr;
-    unsigned short *directTextureCursor = nullptr;
+    const ImageCacheEntry *directTextureCursor = nullptr;
     [[maybe_unused]] short unusedQuadScratch19;
     [[maybe_unused]] short unusedQuadCoordinateScratch10;
     [[maybe_unused]] short unusedQuadScratch18;
@@ -652,7 +647,7 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                         if (direct)
                             direct_texture.tile = gGobTextureCacheEntries + slot;
                         else
-                            directTextureCursor = (unsigned short *)(gGobTextureCacheEntries + slot);
+                            directTextureCursor = gGobTextureCacheEntries + slot;
                     } else {
                         auto *asset = reinterpret_cast<unsigned char *>(imageRecord);
                         auto *cache = image.expanded ? image_operation(asset) : image_clean_one(asset);
@@ -910,21 +905,22 @@ extern "C" void GOB_DisplayObjectScaleAndRotate(GXObject *displayObject) {
                             continue;
                         }
                         if ((*(unsigned char *)(imageRecord + 4) & 0x40) != 0) {
-                            DirectTexture *tile = (DirectTexture *)directTextureCursor;
-                            unsigned short mode = tile->mode;
+                            const auto id = static_cast<uint32_t>(directTextureCursor++->id);
+                            unsigned short mode = static_cast<uint16_t>(id);
+                            const auto u = static_cast<uint8_t>(id >> 16);
+                            const auto v = static_cast<uint8_t>(id >> 24);
                             if ((colorValue & 1) == 0)
                                 mode |= 0x20;
                             *(unsigned short *)(command + 22) = mode;
                             gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag = *(unsigned short *)(command + 22);
-                            command[12] = tile->u;
-                            command[13] = tile->v;
-                            directTextureCursor += 4;
-                            command[20] = ((DirectTexture *)directTextureCursor)[-1].u + segment.width - 1;
-                            command[21] = ((DirectTexture *)directTextureCursor)[-1].v;
-                            command[28] = ((DirectTexture *)directTextureCursor)[-1].u;
-                            command[29] = ((DirectTexture *)directTextureCursor)[-1].v + segment.height - 1;
-                            command[36] = ((DirectTexture *)directTextureCursor)[-1].u + segment.width - 1;
-                            command[37] = ((DirectTexture *)directTextureCursor)[-1].v + segment.height - 1;
+                            command[12] = u;
+                            command[13] = v;
+                            command[20] = u + segment.width - 1;
+                            command[21] = v;
+                            command[28] = u;
+                            command[29] = v + segment.height - 1;
+                            command[36] = u + segment.width - 1;
+                            command[37] = v + segment.height - 1;
                         } else {
                             DrawCacheEntry *tile = linkedTextureCursor;
                             unsigned short mode = tile->clut;

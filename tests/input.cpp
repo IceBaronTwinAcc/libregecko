@@ -423,7 +423,7 @@ bool test_input_remapping() {
     gex_input_capture_begin(GEX_INPUT_DEVICE_KEYBOARD);
     kb.key('Q', true);
     auto cap_frame = kb.read_actions(true);
-    uint16_t captured = 0;
+    uint32_t captured = 0;
     ok &= cap_frame.primary == 0 && cap_frame.character == 0;
     ok &= gex_input_capture_poll(&captured) == 1 && captured == 'Q';
     ok &= gex_input_capture_active() == 0;
@@ -484,11 +484,45 @@ bool test_controller_profiles() {
     stick.merge(gex::GamepadState{0, 25000, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, movement);
     ok &= movement.primary == gex::action(gex::Action::Right) && movement.direction == gex::MenuDirection::Right;
     ok &= gex_input_bindings_detect_controller_preset(nunchuk, GEX_CONTROLLER_WII_NUNCHUK) == GEX_PAD_PRESET_DEFAULT;
+    const int axes[][2] = {{0, -25000}, {0, 25000}, {-25000, 0}, {25000, 0}};
+    const uint32_t stick_bits[] = {GEX_PAD_STICK_UP, GEX_PAD_STICK_DOWN, GEX_PAD_STICK_LEFT, GEX_PAD_STICK_RIGHT};
+    for (int direction = 0; direction < 4; ++direction) {
+        gex::GamepadActions moving;
+        gex::InputFrame directional{};
+        moving.merge(gex::GamepadState{0, axes[direction][0], axes[direction][1], 0, 0, GEX_CONTROLLER_WII_NUNCHUK},
+                     true, directional);
+        ok &=
+            directional.primary == gex::action(actions[direction]) && directional.direction != gex::MenuDirection::None;
+        gex::GamepadActions capture;
+        gex_input_capture_controller(GEX_CONTROLLER_WII_NUNCHUK);
+        gex::InputFrame frame{};
+        capture.merge(gex::GamepadState{0, axes[direction][0], axes[direction][1], 0, 0, GEX_CONTROLLER_WII_NUNCHUK},
+                      true, frame);
+        uint32_t code = 0;
+        ok &= gex_input_capture_poll(&code) && code == stick_bits[direction];
+        gex_input_capture_cancel();
+        capture.merge(gex::GamepadState{}, true, frame);
+        gex_input_capture_controller(GEX_CONTROLLER_WII_NUNCHUK);
+        capture.merge(gex::GamepadState{buttons[direction], 0, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, frame);
+        ok &= gex_input_capture_poll(&code) && code == buttons[direction];
+        gex_input_capture_cancel();
+    }
+    ok &= gex_input_bindings_apply(nunchuk, GEX_INPUT_DEVICE_CONTROLLER, GEX_BIND_JUMP, 1, GEX_PAD_STICK_UP,
+                                   GEX_OVERLAP_REPLACE) == 1;
+    gex::GamepadActions remapped;
+    gex::InputFrame stick_jump{};
+    remapped.merge(gex::GamepadState{0, 0, -25000, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, stick_jump);
+    ok &= stick_jump.primary == gex::action(gex::Action::Jump);
+    gex::InputFrame dpad_up{};
+    remapped.merge(gex::GamepadState{GEX_PAD_UP, 0, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, dpad_up);
+    ok &= dpad_up.primary == gex::action(gex::Action::Up) && dpad_up.direction == gex::MenuDirection::Up;
+    gex_input_bindings_set_controller_preset(nunchuk, GEX_CONTROLLER_WII_NUNCHUK, GEX_PAD_PRESET_DEFAULT);
     (void)gex_input_consume_ui_clear();
     (void)gex_input_consume_ui_tab();
     for (int profile = 1; profile < GEX_CONTROLLER_PROFILE_COUNT; ++profile) {
         auto *bindings = gex_settings_controller_bindings_mut(profile);
         gex_input_bindings_set_defaults(bindings);
+        gex_input_bindings_set_controller_preset(bindings, profile, GEX_PAD_PRESET_DEFAULT);
         bindings->pad[GEX_BIND_JUMP][0] = GEX_PAD_WEST << (profile - 1);
         bindings->pad_deadzone = 30 + profile * 15;
         bindings->pad_trigger_threshold = 10 + profile * 20;
@@ -510,7 +544,7 @@ bool test_controller_profiles() {
     gex_input_capture_controller(GEX_CONTROLLER_WII_NUNCHUK);
     gex::InputFrame frame{};
     pad.merge(gex::GamepadState{GEX_PAD_WEST, 0, 0, 0, 0, GEX_CONTROLLER_GAMECUBE}, true, frame);
-    uint16_t code = 0;
+    uint32_t code = 0;
     ok &= !gex_input_capture_poll(&code) && !frame.primary && !frame.character;
     pad.merge(gex::GamepadState{0, 0, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, frame);
     pad.merge(gex::GamepadState{GEX_PAD_WEST, 0, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, frame);

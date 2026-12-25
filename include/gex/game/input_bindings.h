@@ -64,6 +64,10 @@ enum GexPadBit {
     GEX_PAD_RT = 1u << 13,
     GEX_PAD_L3 = 1u << 14,
     GEX_PAD_R3 = 1u << 15,
+    GEX_PAD_STICK_UP = 1u << 16,
+    GEX_PAD_STICK_DOWN = 1u << 17,
+    GEX_PAD_STICK_LEFT = 1u << 18,
+    GEX_PAD_STICK_RIGHT = 1u << 19,
 };
 
 enum GexPadPreset {
@@ -80,8 +84,8 @@ enum GexOverlapResolution {
 };
 
 typedef struct GexInputBindings {
-    uint16_t kb[GEX_BIND_ACTION_COUNT][GEX_BIND_MAX_SLOTS];
-    uint16_t pad[GEX_BIND_ACTION_COUNT][GEX_BIND_MAX_SLOTS];
+    uint32_t kb[GEX_BIND_ACTION_COUNT][GEX_BIND_MAX_SLOTS];
+    uint32_t pad[GEX_BIND_ACTION_COUNT][GEX_BIND_MAX_SLOTS];
     int pad_deadzone;          /* 10..80 percent of full stick deflection, default 30 */
     int pad_stick_as_dpad;     /* 0 = off, 1 = on (default 1) */
     int pad_trigger_threshold; /* 10..90 percent of full trigger pull, default 25 */
@@ -96,18 +100,18 @@ void gex_input_bindings_clamp(GexInputBindings *b);
 int gex_input_bindings_detect_pad_preset(const GexInputBindings *b);
 
 int gex_input_bindings_count(const GexInputBindings *b, int device, int action);
-int gex_input_bindings_has(const GexInputBindings *b, int device, int action, uint16_t code);
+int gex_input_bindings_has(const GexInputBindings *b, int device, int action, uint32_t code);
 int gex_input_bindings_can_remove(const GexInputBindings *b, int device, int action, int slot);
 int gex_input_bindings_remove(GexInputBindings *b, int device, int action, int slot);
-int gex_input_bindings_find_overlap(const GexInputBindings *b, int device, int target_action, uint16_t code);
-int gex_input_bindings_apply(GexInputBindings *b, int device, int target_action, int slot, uint16_t code,
+int gex_input_bindings_find_overlap(const GexInputBindings *b, int device, int target_action, uint32_t code);
+int gex_input_bindings_apply(GexInputBindings *b, int device, int target_action, int slot, uint32_t code,
                              int overlap_mode);
 
 const char *gex_input_action_name(int action);
 const char *gex_input_pad_preset_name(int preset);
-const char *gex_input_key_name(uint16_t vk);
-const char *gex_input_pad_button_name(uint16_t bit);
-const char *gex_input_code_name(int device, uint16_t code);
+const char *gex_input_key_name(uint32_t vk);
+const char *gex_input_pad_button_name(uint32_t bit);
+const char *gex_input_code_name(int device, uint32_t code);
 
 /* Raw capture & live input telemetry for the Controls UI */
 void gex_input_capture_begin(int device);
@@ -116,8 +120,8 @@ int gex_input_capture_controller_profile(void);
 void gex_input_capture_cancel(void);
 int gex_input_capture_active(void);
 int gex_input_capture_device(void);
-void gex_input_capture_submit(int device, uint16_t code);
-int gex_input_capture_poll(uint16_t *out_code);
+void gex_input_capture_submit(int device, uint32_t code);
+int gex_input_capture_poll(uint32_t *out_code);
 
 void gex_input_set_last_device(int device);
 int gex_input_last_device(void);

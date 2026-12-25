@@ -37,7 +37,7 @@ def main():
     parser.add_argument("--display-aspect", choices=("4:3", "16:9"), default="4:3")
     parser.add_argument("--video-standard", choices=("NTSC", "PAL", "MPAL"),
                         help="Override the cached console video standard for mode-selection testing")
-    parser.add_argument("--scenario", choices=("gameplay", "demos", "av", "options", "fmv", "title", "shutdown"),
+    parser.add_argument("--scenario", choices=("gameplay", "demos", "av", "options", "fmv", "title", "shutdown", "camera", "endian"),
                         default="gameplay")
     parser.add_argument("--accurate-cpu-cache", action="store_true", help="Emulate the PowerPC data cache")
     parser.add_argument("--avi-dir", type=Path, help="Copy original retail AVI files into the isolated test SD image")
@@ -122,6 +122,8 @@ def main():
     env = dict(os.environ, QT_QPA_PLATFORM="xcb", SDL_AUDIODRIVER="dummy", TMPDIR=str(state / "tmp"),
                XDG_RUNTIME_DIR=str(state), GEX_WII_SMOKE_DIR=str(state), GEX_WII_PYTHON=sys.executable,
                GEX_WII_CONTROLLER=args.controller, GEX_WII_SMOKE_SCENARIO=args.scenario)
+    env["GEX_WII_CAMERA_SCRIPT"] = str(root / "tools/wii_dolphin_camera.gdb")
+    env["GEX_WII_ENDIAN_SCRIPT"] = str(root / "tools/wii_dolphin_endian.gdb")
     if args.demo_reference:
         env["GEX_WII_DEMO_REFERENCE"] = str(args.demo_reference.resolve())
     if args.video_standard:
@@ -199,6 +201,8 @@ def main():
                                           "av": "wii_dolphin_av.gdb",
                                           "title": "wii_dolphin_title.gdb",
                                           "shutdown": "wii_dolphin_shutdown.gdb",
+                                          "camera": "wii_dolphin_smoke.gdb",
+                                          "endian": "wii_dolphin_smoke.gdb",
                                           "options": "wii_dolphin_options.gdb",
                                           "fmv": "wii_dolphin_fmv.gdb"}[args.scenario])],
                     env=env, stdout=debug_log, stderr=subprocess.STDOUT, start_new_session=True,
@@ -217,6 +221,12 @@ def main():
         print("\n".join(output.splitlines()[-30:]))
         if result or "WII SMOKE PASS" not in output or "WII VIDEO: verified 240p VI output " not in output:
             raise RuntimeError("Wii smoke failed; inspect gdb.log")
+        if args.scenario == "camera" and "WII CAMERA PASS" not in output:
+            raise RuntimeError("Wii camera activation failed; inspect gdb.log")
+        if args.scenario == "endian" and "WII ENDIAN PASS" not in output:
+            raise RuntimeError("Wii endian regression failed; inspect gdb.log")
+        if args.scenario == "options" and args.controller == "nunchuk" and "WII INPUT PASS" not in output:
+            raise RuntimeError("Wii independent direction bindings failed; inspect gdb.log")
         return 0
     finally:
         for process in reversed(processes):

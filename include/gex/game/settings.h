@@ -87,7 +87,7 @@ struct GexSettings {
     GexInputBindings controller_profiles[GEX_CONTROLLER_PROFILE_COUNT - 1];
 };
 
-inline constexpr std::size_t GEX_SETTINGS_FILE_SIZE = 756;
+inline constexpr std::size_t GEX_SETTINGS_FILE_SIZE = 1236;
 
 extern "C" {
 void gex_settings_init(void);

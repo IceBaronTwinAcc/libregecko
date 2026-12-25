@@ -130,6 +130,9 @@ def hub_button():
 
 stage, ticks = "title", 0
 audio_cursor = None
+if os.environ.get("GEX_WII_SMOKE_SCENARIO") == "camera":
+    gdb.execute("set gCurrentLevelIndex = 1", to_string=True)
+    gdb.execute("set gLevelTransitionRequested = 1", to_string=True)
 for step in range(2000):
     function = gdb.newest_frame().name()
     if function != "gex_present_frame_sized":
@@ -173,6 +176,8 @@ for step in range(2000):
             if nunchuk:
                 checks = [("FACE_UP", 1 << 0), ("FACE_DOWN", 1 << 1),
                           ("FACE_LEFT", 1 << 2), ("FACE_RIGHT", 1 << 3),
+                          ("D_UP", 1 << 16), ("D_DOWN", 1 << 17),
+                          ("D_LEFT", 1 << 18), ("D_RIGHT", 1 << 19),
                           ("A", 1 << 4), ("B", 1 << 13), ("Z", 1 << 12), ("X", 1 << 10)]
             elif controller == "classic":
                 checks = [("FACE_UP", 1 << 0), ("FACE_DOWN", 1 << 1),
@@ -184,7 +189,7 @@ for step in range(2000):
                 profile = 1 if nunchuk else 3
                 assert value("gex_input_controller_profile()") == profile, "Incorrect connected controller profile"
                 check_index = 0
-                scratch = value("(void *)malloc(2)")
+                scratch = value("(void *)malloc(4)")
                 assert scratch, "Controller verification allocation failed"
                 gdb.execute(f"call gex_input_capture_controller({profile})")
                 stage, ticks = "input-check", 0
@@ -197,8 +202,8 @@ for step in range(2000):
         ticks += 1
         if ticks >= 12:
             button, expected = checks[check_index]
-            assert value(f"gex_input_capture_poll((uint16_t *){scratch})") == 1, f"No {controller} input for {button}"
-            actual = struct.unpack(">H", bytes(gdb.selected_inferior().read_memory(scratch, 2)))[0]
+            assert value(f"gex_input_capture_poll((uint32_t *){scratch})") == 1, f"No {controller} input for {button}"
+            actual = struct.unpack(">I", bytes(gdb.selected_inferior().read_memory(scratch, 4)))[0]
             assert actual == expected, f"{controller} {button}: {actual:#x} != {expected:#x}"
             check_index += 1
             ticks = 0
@@ -261,6 +266,12 @@ for step in range(2000):
             buttons()
         if ticks >= 40:
             assert value("gGraphicsRedrawRequested") == 0 and frame > paused_frame, "Resume failed"
+            if os.environ.get("GEX_WII_SMOKE_SCENARIO") == "camera":
+                buttons()
+                gdb.execute("source " + os.environ["GEX_WII_CAMERA_SCRIPT"])
+            if os.environ.get("GEX_WII_SMOKE_SCENARIO") == "endian":
+                buttons()
+                gdb.execute("source " + os.environ["GEX_WII_ENDIAN_SCRIPT"])
             assert value("gex_save_commit_slot(0)") == 1, "FAT save write failed"
             scratch = value("(void *)malloc(32)")
             assert scratch, "Save verification allocation failed"

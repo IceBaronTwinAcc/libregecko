@@ -174,7 +174,7 @@ ControlsModalMode g_controls_modal = kControlsModalNone;
 int g_controls_capture_frames = 0;
 int g_controls_pending_action = 0;
 int g_controls_pending_slot = 0;
-uint16_t g_controls_pending_code = 0;
+uint32_t g_controls_pending_code = 0;
 int g_controls_conflict_action = -1;
 int g_controls_overlap_cursor = 0;
 char g_controls_status_msg[32]{};
@@ -221,11 +221,19 @@ ControlsRows controls_rows() {
     return {kControllerRows, kControllerRowCount};
 }
 
-const char *controls_code_name(int device, uint16_t code, int profile = controls_profile()) {
+const char *controls_code_name(int device, uint32_t code, int profile = controls_profile()) {
 #ifdef GEX_WII
     if (code) {
         if (profile == GEX_CONTROLLER_WII_NUNCHUK) {
             switch (code) {
+            case GEX_PAD_UP:
+                return "D-Up";
+            case GEX_PAD_DOWN:
+                return "D-Down";
+            case GEX_PAD_LEFT:
+                return "D-Left";
+            case GEX_PAD_RIGHT:
+                return "D-Right";
             case GEX_PAD_LB:
                 return "C";
             case GEX_PAD_LT:
@@ -1086,7 +1094,7 @@ void handle_controls_input(gex::menu::Keys keys) {
     if (g_controls_modal == kControlsModalCapture) {
         (void)gex_input_consume_ui_clear();
         (void)gex_input_consume_ui_tab();
-        uint16_t captured = 0;
+        uint32_t captured = 0;
         if (gex_input_capture_poll(&captured)) {
             const int conflict = gex_input_bindings_find_overlap(bindings, device, g_controls_pending_action, captured);
             if (conflict >= 0) {
@@ -1542,7 +1550,7 @@ void render_page(GXObject *gob) {
         // The active tab smoothly enlarges.
         static const char *const kTabLabels[kControlsTabCount] = {
 #ifdef GEX_WII
-            "W + N",
+            "Nunchuck",
             "Gamecube",
             "Classic",
 #else
@@ -1696,7 +1704,7 @@ void render_page(GXObject *gob) {
                         draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, label_wave,
                                   gex_input_action_name(row.action), true);
 
-                        const uint16_t *slots = (device == GEX_INPUT_DEVICE_CONTROLLER) ? bindings->pad[row.action]
+                        const uint32_t *slots = (device == GEX_INPUT_DEVICE_CONTROLLER) ? bindings->pad[row.action]
                                                                                         : bindings->kb[row.action];
                         const int bind_count = gex_input_bindings_count(bindings, device, row.action);
                         const bool show_add = row_sel && g_controls_chip_editing && bind_count < GEX_BIND_MAX_SLOTS;

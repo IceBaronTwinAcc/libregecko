@@ -23,6 +23,10 @@ enum PadButton : unsigned {
     PadRT = 1u << 13,
     PadL3 = 1u << 14,
     PadR3 = 1u << 15,
+    PadStickUp = 1u << 16,
+    PadStickDown = 1u << 17,
+    PadStickLeft = 1u << 18,
+    PadStickRight = 1u << 19,
 };
 
 struct GamepadState {
