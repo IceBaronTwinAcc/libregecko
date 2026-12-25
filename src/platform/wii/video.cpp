@@ -18,19 +18,24 @@ constexpr int texture_width = 640, texture_height = 480;
 class WiiVideoWindow final : public gex::VideoWindow {
   public:
     bool init() {
-        render_mode = *VIDEO_GetPreferredMode(nullptr);
-        mode = &render_mode;
-        if (mode->xfbHeight != mode->efbHeight) {
-            // PAL's fractional EFB-to-XFB copy would undo integer pixel sizing.
-            const auto vi_height = mode->viHeight * mode->efbHeight / mode->xfbHeight;
-            mode->viYOrigin += (mode->viHeight - vi_height) / 2;
-            mode->viHeight = vi_height;
-            mode->xfbHeight = mode->efbHeight;
+        switch (CONF_GetVideo()) {
+        case CONF_VIDEO_PAL:
+            render_mode = TVEurgb60Hz240Ds;
+            break;
+        case CONF_VIDEO_MPAL:
+            render_mode = TVMpal240Ds;
+            break;
+        default:
+            render_mode = TVNtsc240Ds;
+            break;
         }
+        mode = &render_mode;
         for (auto &buffer : buffers) {
             buffer = SYS_AllocateFramebuffer(mode);
             if (!buffer)
                 return false;
+            // GX owns these buffers; dirty allocator cache lines must not overwrite its output.
+            DCInvalidateRange(buffer, VIDEO_GetFrameBufferSize(mode));
             VIDEO_ClearFrameBuffer(mode, MEM_K0_TO_K1(buffer), COLOR_BLACK);
         }
         fifo = memalign(32, fifo_size);
@@ -86,6 +91,11 @@ class WiiVideoWindow final : public gex::VideoWindow {
         if (initialized) {
             GX_DrawDone();
             GX_AbortFrame();
+            for (auto buffer : buffers)
+                VIDEO_ClearFrameBuffer(mode, MEM_K0_TO_K1(buffer), COLOR_BLACK);
+            // Scan out a complete black frame before the loader can reuse our buffers.
+            VIDEO_WaitVSync();
+            VIDEO_WaitVSync();
             VIDEO_SetBlack(true);
             VIDEO_Flush();
             VIDEO_WaitVSync();
@@ -97,8 +107,7 @@ class WiiVideoWindow final : public gex::VideoWindow {
     }
 
     bool pump() override {
-        gex::wii::scan_controllers();
-        return SYS_MainLoop();
+        return gex::wii::scan_controllers() && SYS_MainLoop();
     }
 
     bool gamepad_skip_pressed() override {
@@ -161,9 +170,10 @@ class WiiVideoWindow final : public gex::VideoWindow {
         GX_InitTexObjLOD(&texture, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
         GX_LoadTexObj(&texture, GX_TEXMAP0);
         const float u = static_cast<float>(width) / tw, v = static_cast<float>(height) / th;
-        const auto fitted = integer_scale ? gex::wii::integer_viewport(width, height, mode->fbWidth, mode->efbHeight,
-                                                                       display_wide, viewport)
-                                          : viewport;
+        const auto fitted = integer_scale
+                                ? gex::wii::integer_viewport(width, height, mode->fbWidth, mode->efbHeight,
+                                                             display_wide, viewport, mode->viHeight / mode->efbHeight)
+                                : gex::wii::movie_viewport(width, height, display_wide);
         GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
         GX_Position3f32(fitted.left, fitted.top, 0);
         GX_TexCoord2f32(0, 0);

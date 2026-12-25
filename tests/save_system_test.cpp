@@ -220,7 +220,7 @@ int main() {
 
     // Load checksum-valid settings with retired Super-xBR, 2xSaI, and MMPX IDs.
     constexpr int kRetiredFilters[] = {2, 3, 4};
-    std::uint8_t raw[360]{};
+    std::uint8_t raw[GEX_SETTINGS_FILE_SIZE]{};
     std::size_t bytes = 0;
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
     constexpr std::size_t kFilterOffset = 8 + 76;
@@ -243,28 +243,76 @@ int main() {
 
     opt->upscale_filter = GEX_UPSCALE_SCALE2X;
     opt->bindings.kb[GEX_BIND_JUMP][0] = 'K';
+    opt->bindings.pad[GEX_BIND_JUMP][0] = GEX_PAD_NORTH;
     opt->bindings.pad_deadzone = 45;
     opt->bindings.pad_stick_as_dpad = 0;
     opt->bindings.pad_trigger_threshold = 55;
+    for (int profile = 1; profile < GEX_CONTROLLER_PROFILE_COUNT; ++profile) {
+        auto *bindings = gex_settings_controller_bindings_mut(profile);
+        bindings->pad[GEX_BIND_JUMP][0] = GEX_PAD_WEST << (profile - 1);
+        bindings->pad_deadzone = 30 + profile * 5;
+        bindings->pad_stick_as_dpad = profile & 1;
+        bindings->pad_trigger_threshold = 35 + profile * 5;
+    }
     assert(gex_settings_save() == 1);
     assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1 && bytes == sizeof(raw));
     assert(raw[kFilterOffset] == 5); // Historical Scale2x ID.
     opt->upscale_filter = GEX_UPSCALE_NONE;
     gex_input_bindings_set_defaults(&opt->bindings);
+    for (auto &profile : opt->controller_profiles)
+        gex_input_bindings_set_defaults(&profile);
     assert(gex_settings_reload() == 1);
     assert(reloaded->upscale_filter == GEX_UPSCALE_SCALE2X);
     assert(reloaded->bindings.kb[GEX_BIND_JUMP][0] == 'K');
+    assert(reloaded->bindings.pad[GEX_BIND_JUMP][0] == GEX_PAD_NORTH);
     assert(reloaded->bindings.pad_deadzone == 45);
     assert(reloaded->bindings.pad_stick_as_dpad == 0);
     assert(reloaded->bindings.pad_trigger_threshold == 55);
+    for (int profile = 1; profile < GEX_CONTROLLER_PROFILE_COUNT; ++profile) {
+        const auto *bindings = gex_settings_controller_bindings(profile);
+        assert(bindings->pad[GEX_BIND_JUMP][0] == GEX_PAD_WEST << (profile - 1));
+        assert(bindings->pad_deadzone == 30 + profile * 5);
+        assert(bindings->pad_stick_as_dpad == (profile & 1));
+        assert(bindings->pad_trigger_threshold == 35 + profile * 5);
+    }
 
-    // The original V11 writer stored zero in the refresh-rate word.
-    constexpr std::size_t kRefreshOffset = 8 + 48;
-    raw[kRefreshOffset] = 0;
+    auto *nunchuk = gex_settings_controller_bindings_mut(GEX_CONTROLLER_WII_NUNCHUK);
+    gex_input_bindings_set_pad_preset(nunchuk, GEX_PAD_PRESET_DEFAULT);
+    assert(gex_settings_save() == 1);
+    assert(gex_settings_reload() == 1);
+    assert(gex_input_bindings_detect_pad_preset(nunchuk) == GEX_PAD_PRESET_DEFAULT);
+    assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1);
+    raw[4] = 12;
     set_checksum(sizeof(raw) - 4);
     assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
     assert(gex_settings_reload() == 1);
+    assert(gex_input_bindings_detect_controller_preset(nunchuk, GEX_CONTROLLER_WII_NUNCHUK) == GEX_PAD_PRESET_DEFAULT);
+    assert(nunchuk->pad_deadzone == 35 && nunchuk->pad_trigger_threshold == 40 && nunchuk->pad_stick_as_dpad == 1);
+    nunchuk->pad[GEX_BIND_JUMP][0] = GEX_PAD_NORTH;
+    assert(gex_settings_save() == 1);
+    assert(gex_platform_settings_read(raw, sizeof(raw), &bytes) == 1);
+    raw[4] = 12;
+    set_checksum(sizeof(raw) - 4);
+    assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
+    assert(gex_settings_reload() == 1);
+    assert(nunchuk->pad[GEX_BIND_JUMP][0] == GEX_PAD_NORTH);
+
+    raw[sizeof(raw) - 5] ^= 1;
+    assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
+    assert(gex_settings_reload() == 0);
+    raw[sizeof(raw) - 5] ^= 1;
+
+    // The original V11 writer stored zero in the refresh-rate word.
+    constexpr std::size_t kRefreshOffset = 8 + 48;
+    constexpr std::size_t kV11Size = 360;
+    raw[4] = 11;
+    raw[kRefreshOffset] = 0;
+    set_checksum(kV11Size - 4);
+    assert(gex_platform_settings_write(raw, kV11Size) == 1);
+    assert(gex_settings_reload() == 1);
     assert(reloaded->dreamcast_refresh_hz == 60);
+    for (const auto &profile : reloaded->controller_profiles)
+        assert(std::memcmp(&profile, &reloaded->bindings, sizeof(profile)) == 0);
 
     // V10 ends before V11 input bindings; upgrading preserves defaults.
     constexpr std::size_t kV10Size = 108;

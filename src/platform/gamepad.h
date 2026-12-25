@@ -31,6 +31,7 @@ struct GamepadState {
     int y{};  // Signed 16-bit range, positive down.
     int lt{}; // 0..32767 analog left trigger.
     int rt{}; // 0..32767 analog right trigger.
+    int profile{}; // GexControllerProfile; zero retains the shared desktop bindings.
 
     bool skip_pressed() const {
         return (buttons & (PadSouth | PadWest | PadEast | PadNorth | PadStart | PadBack | PadLB | PadRB | PadLT |

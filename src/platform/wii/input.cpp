@@ -1,4 +1,5 @@
 #include "wii_platform.h"
+#include "gex/game/input_bindings.h"
 
 #include <gccore.h>
 #include <wiiuse/wpad.h>
@@ -19,12 +20,15 @@ void stick(gex::GamepadState &pad, const joystick_t &stick) {
 
 } // namespace
 
-void gex::wii::scan_controllers() {
+bool gex::wii::scan_controllers() {
     WPAD_ScanPads();
     gamecube_connected = PAD_ScanPads();
     if ((WPAD_ButtonsDown(0) & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) ||
-        (PAD_ButtonsHeld(0) & (PAD_TRIGGER_Z | PAD_BUTTON_START)) == (PAD_TRIGGER_Z | PAD_BUTTON_START))
+        (PAD_ButtonsHeld(0) & (PAD_TRIGGER_Z | PAD_BUTTON_START)) == (PAD_TRIGGER_Z | PAD_BUTTON_START)) {
         gex_post_window_close();
+        return false;
+    }
+    return true;
 }
 
 std::optional<gex::GamepadState> gex::wii::read_gamepad(unsigned id) {
@@ -37,6 +41,7 @@ std::optional<gex::GamepadState> gex::wii::read_gamepad(unsigned id) {
         expansion_t expansion{};
         WPAD_Expansion(id, &expansion);
         if (type == WPAD_EXP_CLASSIC) {
+            pad.profile = GEX_CONTROLLER_WII_CLASSIC;
             constexpr struct {
                 unsigned native;
                 PadButton mapped;
@@ -45,19 +50,21 @@ std::optional<gex::GamepadState> gex::wii::read_gamepad(unsigned id) {
                             {WPAD_CLASSIC_BUTTON_B, PadSouth},    {WPAD_CLASSIC_BUTTON_A, PadEast},
                             {WPAD_CLASSIC_BUTTON_Y, PadWest},     {WPAD_CLASSIC_BUTTON_X, PadNorth},
                             {WPAD_CLASSIC_BUTTON_PLUS, PadStart}, {WPAD_CLASSIC_BUTTON_MINUS, PadBack},
-                            {WPAD_CLASSIC_BUTTON_FULL_L, PadLT},  {WPAD_CLASSIC_BUTTON_FULL_R, PadRT}};
+                            {WPAD_CLASSIC_BUTTON_FULL_L, PadLT},  {WPAD_CLASSIC_BUTTON_FULL_R, PadRT},
+                            {WPAD_CLASSIC_BUTTON_ZL, PadLB},      {WPAD_CLASSIC_BUTTON_ZR, PadRB}};
             for (const auto &binding : bindings)
                 if (buttons & binding.native)
                     pad.buttons |= binding.mapped;
             stick(pad, expansion.classic.ljs);
         } else {
+            pad.profile = GEX_CONTROLLER_WII_NUNCHUK;
             const bool nunchuk = type == WPAD_EXP_NUNCHUK;
             if (nunchuk) {
                 constexpr struct {
                     unsigned native;
                     PadButton mapped;
-                } bindings[] = {{WPAD_BUTTON_UP, PadNorth},     {WPAD_BUTTON_DOWN, PadSouth},
-                                {WPAD_BUTTON_LEFT, PadWest},    {WPAD_BUTTON_RIGHT, PadEast},
+                } bindings[] = {{WPAD_BUTTON_UP, PadUp},        {WPAD_BUTTON_DOWN, PadDown},
+                                {WPAD_BUTTON_LEFT, PadLeft},    {WPAD_BUTTON_RIGHT, PadRight},
                                 {WPAD_BUTTON_A, PadSouth},      {WPAD_BUTTON_B, PadRT},
                                 {WPAD_NUNCHUK_BUTTON_C, PadLB}, {WPAD_NUNCHUK_BUTTON_Z, PadLT}};
                 for (const auto &binding : bindings)
@@ -76,11 +83,11 @@ std::optional<gex::GamepadState> gex::wii::read_gamepad(unsigned id) {
                 if (buttons & WPAD_BUTTON_2)
                     pad.buttons |= PadSouth;
                 if (buttons & WPAD_BUTTON_1)
-                    pad.buttons |= PadWest;
+                    pad.buttons |= PadLT;
                 if (buttons & WPAD_BUTTON_B)
-                    pad.buttons |= PadEast;
+                    pad.buttons |= PadRT;
                 if (buttons & WPAD_BUTTON_A)
-                    pad.buttons |= PadNorth;
+                    pad.buttons |= PadLB;
             }
             if (buttons & WPAD_BUTTON_PLUS)
                 pad.buttons |= PadStart;
@@ -91,13 +98,15 @@ std::optional<gex::GamepadState> gex::wii::read_gamepad(unsigned id) {
     }
     if (!(gamecube_connected & (1u << id)))
         return std::nullopt;
+    pad.profile = GEX_CONTROLLER_GAMECUBE;
     const auto buttons = PAD_ButtonsHeld(id);
     constexpr struct {
         unsigned native;
         PadButton mapped;
     } bindings[] = {{PAD_BUTTON_UP, PadUp},       {PAD_BUTTON_DOWN, PadDown}, {PAD_BUTTON_LEFT, PadLeft},
                     {PAD_BUTTON_RIGHT, PadRight}, {PAD_BUTTON_A, PadSouth},   {PAD_BUTTON_B, PadWest},
-                    {PAD_BUTTON_X, PadEast},      {PAD_BUTTON_Y, PadNorth},   {PAD_BUTTON_START, PadStart}};
+                    {PAD_BUTTON_X, PadEast},      {PAD_BUTTON_Y, PadNorth},   {PAD_BUTTON_START, PadStart},
+                    {PAD_TRIGGER_Z, PadRB}};
     for (const auto &binding : bindings)
         if (buttons & binding.native)
             pad.buttons |= binding.mapped;
@@ -111,9 +120,10 @@ std::optional<gex::GamepadState> gex::wii::read_gamepad(unsigned id) {
 gex::InputFrame gex::wii::WiiInputBackend::poll(bool sample_primary) {
     InputFrame frame;
     auto pad = read_gamepad(0);
-    if (connected && !pad)
+    if (connected && (!pad || pad->profile != profile))
         actions.disconnect();
     connected = pad.has_value();
+    profile = pad ? pad->profile : GEX_CONTROLLER_SHARED;
     actions.merge(pad, sample_primary, frame);
     return frame;
 }

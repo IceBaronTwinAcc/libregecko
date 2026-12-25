@@ -113,6 +113,7 @@ class DemoWindow final : public gex::VideoWindow {
     DemoWindow() {
         if (const auto *interval = std::getenv("GEX_DEMO_TRACE_INTERVAL"))
             trace_interval = std::max(1, std::atoi(interval));
+        capture_directory = std::getenv("GEX_DEMO_CAPTURE_DIR");
     }
 
     bool pump() override {
@@ -143,6 +144,11 @@ class DemoWindow final : public gex::VideoWindow {
             std::printf("NATIVE DEMO START %d level=%d\n", active, gCurrentLevelIndex);
         }
         const int tick = gGameFrameCounter + 1;
+        if (capture_directory && (tick == 5 || tick % 300 == 0)) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "demo-%d-%05d.ppm", active, tick);
+            failed |= !capture(capture_directory, name, frame);
+        }
         if (gPlayerObject && tick % trace_interval == 0 && tick != last_checkpoint) {
             last_checkpoint = tick;
             std::printf("NATIVE DEMO CHECK {\"demo\":%d,\"level\":%d,\"frame\":%d,\"gob_xpos\":%d,"
@@ -168,6 +174,7 @@ class DemoWindow final : public gex::VideoWindow {
     }
 
   private:
+    const char *capture_directory{};
     unsigned frames{}, started{}, completed{};
     int active{-1}, last_checkpoint{-1}, trace_interval{300}, last_hp{};
     bool failed{};

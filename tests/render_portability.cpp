@@ -5,6 +5,11 @@
 #include "gex/engine/vram_uploads.h"
 #include "gex/engine/vram_pixels.h"
 #include "gex/platform/renderer.h"
+#include "gex/engine/glob_runtime.h"
+#include "gex/engine/image_cache.h"
+#include "gex/engine/tile_packet_links.h"
+#include "gex/engine/palette_source.h"
+#include "gex/game/object.h"
 #include "../src/platform/wii/video_layout.h"
 #include "gex/game/globals.h"
 
@@ -22,19 +27,48 @@ void graphics_reset_draw_packet_pool();
 void graphics_reset_neutral_modulation();
 void graphics_terminate_draw_lists();
 void draw_cache_initialize();
+void GOB_DisplayObject(GXObject *);
 extern unsigned gGraphicsBackgroundPreparationMode;
 extern int gCelDrawBuffers[];
 extern uint32_t *gGraphicsFrameBufferPointers[3];
 extern uint32_t gGraphicsViewportCount;
+extern unsigned short gRezColours[4][4];
+extern int gPlayerPaletteConversionFrame;
 }
 
 int main() {
     bool ok = graphics_init_vram_and_modulation_table() != 0;
+    for (const bool wide_display : {false, true}) {
+        for (const int width : {320, 640}) {
+            const int height = width == 320 ? 240 : 360;
+            const auto viewport = gex::wii::movie_viewport(width, height, wide_display);
+            const float screen_aspect = wide_display ? 16.0f / 9.0f : 4.0f / 3.0f;
+            const float movie_aspect =
+                (viewport.right - viewport.left) * screen_aspect / (viewport.bottom - viewport.top);
+            ok &= std::abs(movie_aspect - static_cast<float>(width) / height) < 0.001f;
+            ok &= viewport.left >= 0 && viewport.right <= 1 && viewport.top >= 0 && viewport.bottom <= 1;
+            ok &= (viewport.left == 0 && viewport.right == 1) || (viewport.top == 0 && viewport.bottom == 1);
+        }
+    }
     for (const int output_height : {448, 480, 528}) {
         const auto viewport = gex::wii::integer_viewport(320, 224, 640, output_height, false, {});
         ok &= std::abs(viewport.top * output_height - (output_height - 448) / 2.0f) < 0.001f;
         ok &= std::abs((viewport.bottom - viewport.top) * output_height - 448.0f) < 0.001f;
         ok &= viewport.left == 0 && viewport.right == 1;
+    }
+    for (const bool wide_display : {false, true}) {
+        const auto bounds = wide_display ? gex::wii::VideoViewport{0.125f, 0, 0.875f, 1} : gex::wii::VideoViewport{};
+        const auto viewport = gex::wii::integer_viewport(320, 224, 640, 240, wide_display, bounds, 2);
+        ok &= std::abs(viewport.top * 240 - 8) < 0.001f;
+        ok &= std::abs(viewport.bottom * 240 - 232) < 0.001f;
+        ok &= std::abs((viewport.left - bounds.left) * 640) < 0.001f;
+        ok &= std::abs((viewport.right - bounds.right) * 640) < 0.001f;
+    }
+    {
+        const auto viewport = gex::wii::integer_viewport(398, 224, 640, 240, true, {}, 2);
+        ok &= std::abs(viewport.top * 240 - 8) < 0.001f;
+        ok &= std::abs(viewport.bottom * 240 - 232) < 0.001f;
+        ok &= std::abs((viewport.right - viewport.left) * 640 - 597) < 0.001f;
     }
     for (const bool wide_display : {false, true}) {
         for (const bool wide_content : {false, true}) {
@@ -160,5 +194,69 @@ int main() {
     if (differences)
         std::fprintf(stderr, "TV static pixel differences: %u\n", differences);
     ok &= differences == 0;
+
+    std::array<unsigned char, 41> sprite_bytes{};
+    auto *sprite_image = sprite_bytes.data() + 1;
+    gex::write_archive_word(sprite_image, 7u << 16);
+    gex::write_archive_word(sprite_image + 4, 5u << 16);
+    gex::write_archive_word(sprite_image + 8, static_cast<uint32_t>(-3 * 65536));
+    gex::write_archive_word(sprite_image + 12, static_cast<uint32_t>(-2 * 65536));
+    sprite_image[16] = 0x40;
+    gex::write_archive_half(sprite_image + 20, 36);
+    sprite_image[22] = 7;
+    sprite_image[23] = 5;
+    GlobExtra extra{0, 0, sprite_image, static_cast<unsigned char *>(gCurrentPaletteData), 0x808080};
+    GlobExtra *extras[]{&extra, nullptr};
+    GXObFrame frame{};
+    frame.extras = extras;
+    GXObFrame *frames[]{&frame};
+    GXObFrame **groups[]{frames};
+    Glob glob{};
+    glob.gxlob_anims = groups;
+    GXObject object{};
+    object.set_load_data(&glob);
+    ImageCacheEntry texture{};
+    auto *previous_textures = gGobTextureCacheEntries;
+    gGobTextureCacheEntries = &texture;
+    gLevelM1PlayLevelStateFlag = gLevelM1PlayLevelStateFlagSlot3 = gRenderCameraOffsetX = 0;
+    for (const int x : {80, -2}) {
+        object.gob_xpos = x * 65536;
+        object.gob_ypos = 60 * 65536;
+        graphics_reset_draw_packet_pool();
+        gGraphicsGraphicsQueueSpriteDrawPacketsTable = gCelDrawBuffers;
+        *gGraphicsGraphicsQueueSpriteDrawPacketsTable = 0xffffff;
+        gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag = 0xffff;
+        GOB_DisplayObject(&object);
+        *gGraphicsGraphicsQueueSpriteDrawPacketsTable = 0xffffff;
+        auto *mode = tile_packet_at(gCelDrawBuffers[0]);
+        auto *packet = mode ? tile_packet_at(*mode) : nullptr;
+        const auto *draw = reinterpret_cast<const gex::SpriteCommand *>(packet);
+        const bool positioned = draw && (draw->opcode & ~gex::kFlagSemiTransparent) == gex::kOpcodeSprite &&
+                                draw->x == x - 3 && draw->y == 58 && draw->width == 7 && draw->height == 5;
+        if (!positioned)
+            std::fprintf(stderr, "Packed object sprite at x=%d: packet=%p, actual=(%d,%d), opcode=%02x\n", x,
+                         static_cast<const void *>(draw), draw ? draw->x : 0, draw ? draw->y : 0,
+                         draw ? draw->opcode : 0);
+        ok &= positioned;
+    }
+    gGobTextureCacheEntries = previous_textures;
+    for (const auto encoding : {VramPixelEncoding::native, VramPixelEncoding::little_endian}) {
+        std::array<unsigned char, 37> storage{};
+        auto *colors = storage.data() + 5;
+        gex::write_archive_word(colors - 4, 0x12345600);
+        gPlayerPaletteConversionFrame = gGameFrameCounter;
+        RezzifyPLUT(colors, encoding);
+        ok &= gex::archive_word(colors - 4) == 0xffff5600u;
+        for (unsigned i = 0; i < 16; ++i) {
+            const auto actual = encoding == VramPixelEncoding::native ? gex::load_native_u16(colors + i * 2)
+                                                                      : gex::archive_half(colors + i * 2);
+            const auto expected = i && i < 15 ? gRezColours[(i - 1) / 4][(i - 1) % 4] : 0;
+            if (actual != expected) {
+                std::fprintf(stderr, "Rez palette encoding %u entry %u: %04x != %04x\n",
+                             static_cast<unsigned>(encoding), i, actual, expected);
+                ok = false;
+            }
+        }
+    }
     return ok ? 0 : 1;
 }

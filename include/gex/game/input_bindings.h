@@ -12,6 +12,14 @@ enum GexInputDevice {
     GEX_INPUT_DEVICE_CONTROLLER = 1,
 };
 
+enum GexControllerProfile {
+    GEX_CONTROLLER_SHARED = 0,
+    GEX_CONTROLLER_WII_NUNCHUK,
+    GEX_CONTROLLER_GAMECUBE,
+    GEX_CONTROLLER_WII_CLASSIC,
+    GEX_CONTROLLER_PROFILE_COUNT,
+};
+
 enum GexBindAction {
     /* Gameplay actions (0..8) */
     GEX_BIND_UP = 0,
@@ -82,6 +90,8 @@ typedef struct GexInputBindings {
 void gex_input_bindings_set_defaults(GexInputBindings *b);
 void gex_input_bindings_set_kb_defaults(GexInputBindings *b);
 void gex_input_bindings_set_pad_preset(GexInputBindings *b, int preset);
+void gex_input_bindings_set_controller_preset(GexInputBindings *b, int profile, int preset);
+int gex_input_bindings_detect_controller_preset(const GexInputBindings *b, int profile);
 void gex_input_bindings_clamp(GexInputBindings *b);
 int gex_input_bindings_detect_pad_preset(const GexInputBindings *b);
 
@@ -101,6 +111,8 @@ const char *gex_input_code_name(int device, uint16_t code);
 
 /* Raw capture & live input telemetry for the Controls UI */
 void gex_input_capture_begin(int device);
+void gex_input_capture_controller(int profile);
+int gex_input_capture_controller_profile(void);
 void gex_input_capture_cancel(void);
 int gex_input_capture_active(void);
 int gex_input_capture_device(void);
@@ -109,6 +121,8 @@ int gex_input_capture_poll(uint16_t *out_code);
 
 void gex_input_set_last_device(int device);
 int gex_input_last_device(void);
+void gex_input_set_controller_profile(int profile);
+int gex_input_controller_profile(void);
 
 void gex_input_set_live_actions(int device, uint32_t action_mask);
 uint32_t gex_input_get_live_actions(int device);

@@ -24,6 +24,8 @@ constexpr std::uint32_t kSettingsVersionV8 = 8u;
 constexpr std::uint32_t kSettingsVersionV9 = 9u;
 constexpr std::uint32_t kSettingsVersionV10 = 10u;
 constexpr std::uint32_t kSettingsVersionV11 = 11u;
+constexpr std::uint32_t kSettingsVersionV12 = 12u;
+constexpr std::uint32_t kSettingsVersionV13 = 13u;
 constexpr std::size_t kSettingsFileSizeV1 = 4 + 4 + 10 * 4 + 4; // 52 bytes
 constexpr std::size_t kSettingsFileSizeV2 = 4 + 4 + 11 * 4 + 4; // 56 bytes
 constexpr std::size_t kSettingsFileSizeV3 = 4 + 4 + 12 * 4 + 4; // 60 bytes
@@ -37,7 +39,10 @@ constexpr std::size_t kSettingsFileSizeV10 = 4 + 4 + 24 * 4 + 4; // 108 bytes
 constexpr std::size_t kSettingsBindingsPayloadSize =
     static_cast<std::size_t>(GEX_BIND_ACTION_COUNT) * GEX_BIND_MAX_SLOTS * 2 * 2 + 3 * 4; // 252 bytes
 constexpr std::size_t kSettingsFileSizeV11 = kSettingsFileSizeV10 + kSettingsBindingsPayloadSize; // 360 bytes
-static_assert(kSettingsFileSizeV11 == GEX_SETTINGS_FILE_SIZE);
+constexpr std::size_t kControllerPayloadSize = GEX_BIND_ACTION_COUNT * GEX_BIND_MAX_SLOTS * 2 + 3 * 4;
+constexpr std::size_t kSettingsFileSizeV12 =
+    kSettingsFileSizeV11 + (GEX_CONTROLLER_PROFILE_COUNT - 1) * kControllerPayloadSize;
+static_assert(kSettingsFileSizeV12 == GEX_SETTINGS_FILE_SIZE);
 
 int default_aspect_ratio() {
 #ifdef __DREAMCAST__
@@ -51,33 +56,34 @@ bool g_settings_initialized = false;
 GexSettings g_settings = {
     GEX_OUTPUT_FULLSCREEN_WINDOW, // output_mode
 #ifdef __DREAMCAST__
-    GEX_ASPECT_ORIGINAL,          // aspect_ratio
+    GEX_ASPECT_ORIGINAL, // aspect_ratio
 #else
-    GEX_ASPECT_DISPLAY,           // aspect_ratio
+    GEX_ASPECT_DISPLAY, // aspect_ratio
 #endif
-    GEX_SCALING_NEAREST,          // scaling_filter
-    1,                            // framerate_60
-    1,                            // vsync
-    100,                          // master_volume
-    100,                          // music_volume
-    100,                          // sfx_volume
-    1,                            // company_logos
-    1,                            // intro
-    1,                            // hints_in_levels
-    1,                            // hints_on_level_map
-    GEX_TOUCH_PAD_DPAD,           // touch_dpad_style
-    70,                           // touch_opacity
-    100,                          // touch_scale
-    GEX_TOUCH_HAPTICS_PRESS,      // touch_haptics
-    1,                            // avoid_notch
-    3,                            // windowed_scale
-    GEX_UPSCALE_NONE,             // upscale_filter
-    GEX_IMAGE_FIT_FIT,            // image_fit
-    0,                            // deband
-    1,                            // pause_on_controller_disconnect
-    0,                            // performance_overlay
-    {},                           // bindings (populated by set_defaults)
-    60,                           // dreamcast_refresh_hz
+    GEX_SCALING_NEAREST,     // scaling_filter
+    1,                       // framerate_60
+    1,                       // vsync
+    100,                     // master_volume
+    100,                     // music_volume
+    100,                     // sfx_volume
+    1,                       // company_logos
+    1,                       // intro
+    1,                       // hints_in_levels
+    1,                       // hints_on_level_map
+    GEX_TOUCH_PAD_DPAD,      // touch_dpad_style
+    70,                      // touch_opacity
+    100,                     // touch_scale
+    GEX_TOUCH_HAPTICS_PRESS, // touch_haptics
+    1,                       // avoid_notch
+    3,                       // windowed_scale
+    GEX_UPSCALE_NONE,        // upscale_filter
+    GEX_IMAGE_FIT_FIT,       // image_fit
+    0,                       // deband
+    1,                       // pause_on_controller_disconnect
+    0,                       // performance_overlay
+    {},                      // bindings (populated by set_defaults)
+    60,                      // dreamcast_refresh_hz
+    {},                      // controller_profiles
 };
 
 void write_u16(std::uint8_t *dst, std::uint16_t v) {
@@ -108,6 +114,30 @@ std::uint32_t fnv1a_32(const std::uint8_t *data, std::size_t len) {
         h *= 16777619u;
     }
     return h;
+}
+
+const std::uint8_t *read_controller_bindings(const std::uint8_t *p, GexInputBindings &bindings) {
+    for (auto &action : bindings.pad)
+        for (auto &slot : action) {
+            slot = read_u16(p);
+            p += 2;
+        }
+    bindings.pad_deadzone = static_cast<std::int32_t>(read_u32(p));
+    bindings.pad_stick_as_dpad = static_cast<std::int32_t>(read_u32(p + 4));
+    bindings.pad_trigger_threshold = static_cast<std::int32_t>(read_u32(p + 8));
+    return p + 12;
+}
+
+std::uint8_t *write_controller_bindings(std::uint8_t *p, const GexInputBindings &bindings) {
+    for (const auto &action : bindings.pad)
+        for (auto slot : action) {
+            write_u16(p, slot);
+            p += 2;
+        }
+    write_u32(p, static_cast<std::uint32_t>(bindings.pad_deadzone));
+    write_u32(p + 4, static_cast<std::uint32_t>(bindings.pad_stick_as_dpad));
+    write_u32(p + 8, static_cast<std::uint32_t>(bindings.pad_trigger_threshold));
+    return p + 12;
 }
 
 void clamp_settings(GexSettings &s) {
@@ -147,6 +177,8 @@ void clamp_settings(GexSettings &s) {
     s.performance_overlay = s.performance_overlay ? 1 : 0;
     s.dreamcast_refresh_hz = s.dreamcast_refresh_hz == 50 ? 50 : 60;
     gex_input_bindings_clamp(&s.bindings);
+    for (auto &profile : s.controller_profiles)
+        gex_input_bindings_clamp(&profile);
 }
 
 void set_defaults(GexSettings &s) {
@@ -175,6 +207,10 @@ void set_defaults(GexSettings &s) {
     s.performance_overlay = 0;
     s.dreamcast_refresh_hz = 60;
     gex_input_bindings_set_defaults(&s.bindings);
+    for (auto &profile : s.controller_profiles)
+        profile = s.bindings;
+    gex_input_bindings_set_controller_preset(&s.controller_profiles[GEX_CONTROLLER_WII_NUNCHUK - 1],
+                                             GEX_CONTROLLER_WII_NUNCHUK, GEX_PAD_PRESET_DEFAULT);
 }
 
 bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings &out) {
@@ -352,8 +388,9 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
         return true;
     }
     if (version == kSettingsVersionV8 || version == kSettingsVersionV9 || version == kSettingsVersionV10 ||
-        version == kSettingsVersionV11) {
-        const auto size = version == kSettingsVersionV11
+        version == kSettingsVersionV11 || version == kSettingsVersionV12 || version == kSettingsVersionV13) {
+        const auto size = version >= kSettingsVersionV12 ? kSettingsFileSizeV12
+                          : version == kSettingsVersionV11
                               ? kSettingsFileSizeV11
                               : (version == kSettingsVersionV10
                                      ? kSettingsFileSizeV10
@@ -397,15 +434,10 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
                     bp += 2;
                 }
             }
-            for (int a = 0; a < GEX_BIND_ACTION_COUNT; ++a) {
-                for (int s = 0; s < GEX_BIND_MAX_SLOTS; ++s) {
-                    out.bindings.pad[a][s] = read_u16(bp);
-                    bp += 2;
-                }
-            }
-            out.bindings.pad_deadzone = static_cast<int>(static_cast<std::int32_t>(read_u32(bp + 0)));
-            out.bindings.pad_stick_as_dpad = static_cast<int>(static_cast<std::int32_t>(read_u32(bp + 4)));
-            out.bindings.pad_trigger_threshold = static_cast<int>(static_cast<std::int32_t>(read_u32(bp + 8)));
+            bp = read_controller_bindings(bp, out.bindings);
+            if (version >= kSettingsVersionV12)
+                for (auto &profile : out.controller_profiles)
+                    bp = read_controller_bindings(bp, profile);
         }
         clamp_settings(out);
         return true;
@@ -418,7 +450,7 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     buf[1] = 'E';
     buf[2] = 'X';
     buf[3] = 'O';
-    write_u32(buf + 4, kSettingsVersionV11);
+    write_u32(buf + 4, kSettingsVersionV13);
     std::uint8_t *p = buf + 8;
     write_u32(p + 0, static_cast<std::uint32_t>(s.output_mode));
     write_u32(p + 4, static_cast<std::uint32_t>(s.aspect_ratio));
@@ -451,16 +483,10 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
             bp += 2;
         }
     }
-    for (int a = 0; a < GEX_BIND_ACTION_COUNT; ++a) {
-        for (int slot = 0; slot < GEX_BIND_MAX_SLOTS; ++slot) {
-            write_u16(bp, s.bindings.pad[a][slot]);
-            bp += 2;
-        }
-    }
-    write_u32(bp + 0, static_cast<std::uint32_t>(s.bindings.pad_deadzone));
-    write_u32(bp + 4, static_cast<std::uint32_t>(s.bindings.pad_stick_as_dpad));
-    write_u32(bp + 8, static_cast<std::uint32_t>(s.bindings.pad_trigger_threshold));
-    write_u32(buf + kSettingsFileSizeV11 - 4, fnv1a_32(buf, kSettingsFileSizeV11 - 4));
+    bp = write_controller_bindings(bp, s.bindings);
+    for (const auto &profile : s.controller_profiles)
+        bp = write_controller_bindings(bp, profile);
+    write_u32(buf + kSettingsFileSizeV12 - 4, fnv1a_32(buf, kSettingsFileSizeV12 - 4));
 }
 
 } // namespace
@@ -483,12 +509,19 @@ int gex_settings_reload(void) {
     set_defaults(g_settings);
 
     int loaded_from_storage = 0;
-    std::uint8_t raw[kSettingsFileSizeV11]{};
+    std::uint8_t raw[kSettingsFileSizeV12]{};
     std::size_t got = 0;
     if (gex_platform_settings_read(raw, sizeof(raw), &got)) {
         GexSettings loaded{};
         if (deserialize_settings(raw, got, loaded)) {
             g_settings = loaded;
+            if (read_u32(raw + 4) < kSettingsVersionV12)
+                for (auto &profile : g_settings.controller_profiles)
+                    profile = g_settings.bindings;
+            auto &nunchuk = g_settings.controller_profiles[GEX_CONTROLLER_WII_NUNCHUK - 1];
+            if (read_u32(raw + 4) < kSettingsVersionV13 &&
+                gex_input_bindings_detect_pad_preset(&nunchuk) == GEX_PAD_PRESET_DEFAULT)
+                gex_input_bindings_set_controller_preset(&nunchuk, GEX_CONTROLLER_WII_NUNCHUK, GEX_PAD_PRESET_DEFAULT);
             loaded_from_storage = 1;
         }
     }
@@ -560,7 +593,7 @@ void gex_settings_apply_all(void) {
 
 int gex_settings_save(void) {
     clamp_settings(g_settings);
-    std::uint8_t raw[kSettingsFileSizeV11]{};
+    std::uint8_t raw[kSettingsFileSizeV12]{};
     serialize_settings(g_settings, raw);
     return gex_platform_settings_write(raw, sizeof(raw));
 }
@@ -575,6 +608,17 @@ GexSettings *gex_settings_mut(void) {
     if (!g_settings_initialized)
         gex_settings_init();
     return &g_settings;
+}
+
+GexInputBindings *gex_settings_controller_bindings_mut(int profile) {
+    auto *settings = gex_settings_mut();
+    return profile > GEX_CONTROLLER_SHARED && profile < GEX_CONTROLLER_PROFILE_COUNT
+               ? &settings->controller_profiles[profile - 1]
+               : &settings->bindings;
+}
+
+const GexInputBindings *gex_settings_controller_bindings(int profile) {
+    return gex_settings_controller_bindings_mut(profile);
 }
 
 int gex_settings_framerate_60(void) {

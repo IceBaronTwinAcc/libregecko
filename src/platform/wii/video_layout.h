@@ -8,9 +8,20 @@ struct VideoViewport {
     float left{}, top{}, right{1}, bottom{1};
 };
 
+inline VideoViewport movie_viewport(int width, int height, bool wide) {
+    const float relative_aspect = static_cast<float>(width) / height / (wide ? 16.0f / 9.0f : 4.0f / 3.0f);
+    if (relative_aspect < 1) {
+        const float border = (1 - relative_aspect) * 0.5f;
+        return {border, 0, 1 - border, 1};
+    }
+    const float border = (1 - 1 / relative_aspect) * 0.5f;
+    return {0, border, 1, 1 - border};
+}
+
 inline VideoViewport integer_viewport(int width, int height, int output_width, int output_height, bool wide,
-                                      VideoViewport bounds) {
-    const float pixel_aspect = wide ? 4.0f / 3.0f : 1.0f;
+                                      VideoViewport bounds, int vertical_pixel_scale = 1) {
+    // Double-strike modes store one row per scanline, with half-width framebuffer pixels.
+    const float pixel_aspect = (wide ? 4.0f / 3.0f : 1.0f) / vertical_pixel_scale;
     const int available_width = static_cast<int>((bounds.right - bounds.left) * output_width * pixel_aspect + 0.5f);
     const int available_height = static_cast<int>((bounds.bottom - bounds.top) * output_height + 0.5f);
     const int scale = std::min(available_width / width, available_height / height);

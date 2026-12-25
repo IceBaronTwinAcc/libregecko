@@ -84,9 +84,10 @@ struct GexSettings {
     int performance_overlay; // 0 = Off, 1 = On
     GexInputBindings bindings;
     int dreamcast_refresh_hz; // 60 or 50 (Dreamcast only)
+    GexInputBindings controller_profiles[GEX_CONTROLLER_PROFILE_COUNT - 1];
 };
 
-inline constexpr std::size_t GEX_SETTINGS_FILE_SIZE = 360;
+inline constexpr std::size_t GEX_SETTINGS_FILE_SIZE = 756;
 
 extern "C" {
 void gex_settings_init(void);
@@ -98,6 +99,8 @@ void gex_settings_apply_controls(void);
 int gex_settings_save(void);
 const GexSettings *gex_settings_get(void);
 GexSettings *gex_settings_mut(void);
+const GexInputBindings *gex_settings_controller_bindings(int profile);
+GexInputBindings *gex_settings_controller_bindings_mut(int profile);
 
 int gex_settings_framerate_60(void);
 int gex_settings_perf_overlay_enabled(void);

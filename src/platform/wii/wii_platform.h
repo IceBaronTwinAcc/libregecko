@@ -6,7 +6,7 @@
 namespace gex::wii {
 
 std::optional<GamepadState> read_gamepad(unsigned id);
-void scan_controllers();
+bool scan_controllers();
 
 class WiiInputBackend final : public InputBackend {
   public:
@@ -16,6 +16,7 @@ class WiiInputBackend final : public InputBackend {
   private:
     GamepadActions actions;
     bool connected{};
+    int profile{};
 };
 
 } // namespace gex::wii

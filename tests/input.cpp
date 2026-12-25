@@ -456,12 +456,79 @@ bool test_input_remapping() {
     return ok;
 }
 
+bool test_controller_profiles() {
+    auto *settings = gex_settings_mut();
+    const auto saved = *settings;
+    bool ok = true;
+    auto *nunchuk = gex_settings_controller_bindings_mut(GEX_CONTROLLER_WII_NUNCHUK);
+    gex_input_bindings_set_defaults(nunchuk);
+    gex_input_bindings_set_controller_preset(nunchuk, GEX_CONTROLLER_WII_NUNCHUK, GEX_PAD_PRESET_DEFAULT);
+    const unsigned buttons[] = {GEX_PAD_UP,    GEX_PAD_DOWN, GEX_PAD_LEFT, GEX_PAD_RIGHT,
+                                GEX_PAD_SOUTH, GEX_PAD_RT,   GEX_PAD_LT,   GEX_PAD_LB};
+    const gex::Action actions[] = {gex::Action::Up,   gex::Action::Down, gex::Action::Left, gex::Action::Right,
+                                   gex::Action::Jump, gex::Action::Run,  gex::Action::Whip, gex::Action::Lash};
+    for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+        gex::GamepadActions pad;
+        gex::InputFrame frame{};
+        pad.merge(gex::GamepadState{buttons[i], 0, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, frame);
+        ok &= frame.primary == gex::action(actions[i]);
+        if (buttons[i] == GEX_PAD_SOUTH)
+            ok &= frame.character == '\r';
+        if (buttons[i] == GEX_PAD_RT)
+            ok &= frame.character == 0x1b;
+        if (i < 4)
+            ok &= frame.direction != gex::MenuDirection::None;
+    }
+    gex::GamepadActions stick;
+    gex::InputFrame movement{};
+    stick.merge(gex::GamepadState{0, 25000, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, movement);
+    ok &= movement.primary == gex::action(gex::Action::Right) && movement.direction == gex::MenuDirection::Right;
+    ok &= gex_input_bindings_detect_controller_preset(nunchuk, GEX_CONTROLLER_WII_NUNCHUK) == GEX_PAD_PRESET_DEFAULT;
+    (void)gex_input_consume_ui_clear();
+    (void)gex_input_consume_ui_tab();
+    for (int profile = 1; profile < GEX_CONTROLLER_PROFILE_COUNT; ++profile) {
+        auto *bindings = gex_settings_controller_bindings_mut(profile);
+        gex_input_bindings_set_defaults(bindings);
+        bindings->pad[GEX_BIND_JUMP][0] = GEX_PAD_WEST << (profile - 1);
+        bindings->pad_deadzone = 30 + profile * 15;
+        bindings->pad_trigger_threshold = 10 + profile * 20;
+    }
+    for (int profile = 1; profile < GEX_CONTROLLER_PROFILE_COUNT; ++profile) {
+        gex::GamepadActions pad;
+        for (int button = 1; button < GEX_CONTROLLER_PROFILE_COUNT; ++button) {
+            gex::InputFrame frame{};
+            pad.merge(gex::GamepadState{static_cast<unsigned>(GEX_PAD_WEST) << (button - 1), 0, 0, 0, 0, profile}, true,
+                      frame);
+            ok &= bool(frame.primary & gex::action(gex::Action::Jump)) == (button == profile);
+        }
+        gex::InputFrame frame{};
+        pad.merge(gex::GamepadState{0, 20000, 0, 0, 20000, profile}, true, frame);
+        ok &= bool(frame.primary & gex::action(gex::Action::Right)) == (profile < 3);
+        ok &= bool(frame.primary & gex::action(gex::Action::Run)) == (profile < 3);
+    }
+    gex::GamepadActions pad;
+    gex_input_capture_controller(GEX_CONTROLLER_WII_NUNCHUK);
+    gex::InputFrame frame{};
+    pad.merge(gex::GamepadState{GEX_PAD_WEST, 0, 0, 0, 0, GEX_CONTROLLER_GAMECUBE}, true, frame);
+    uint16_t code = 0;
+    ok &= !gex_input_capture_poll(&code) && !frame.primary && !frame.character;
+    pad.merge(gex::GamepadState{0, 0, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, frame);
+    pad.merge(gex::GamepadState{GEX_PAD_WEST, 0, 0, 0, 0, GEX_CONTROLLER_WII_NUNCHUK}, true, frame);
+    ok &= gex_input_capture_poll(&code) && code == GEX_PAD_WEST;
+    gex_input_capture_cancel();
+    gex_input_set_controller_profile(GEX_CONTROLLER_SHARED);
+    *settings = saved;
+    if (!ok)
+        std::fputs("controller profile isolation or capture filtering failed\n", stderr);
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     if (argc == 1)
         return test_menu_bindings() && test_actions() && test_input() && test_unavailable_intro_video() &&
-                       test_gamepad_disconnect_pause() && test_input_remapping()
+                       test_gamepad_disconnect_pause() && test_input_remapping() && test_controller_profiles()
                    ? 0
                    : 1;
     if (argc == 2 && std::strcmp(argv[1], "--window") == 0)

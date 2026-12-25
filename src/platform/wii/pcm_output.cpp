@@ -74,7 +74,8 @@ class WiiPcmOutput final : public PcmOutput {
         }
     }
 
-    alignas(32) std::int16_t buffers[2][2048]{};
+    // Two DSP quanta let ASND publish the successor before the current buffer ends.
+    alignas(32) std::int16_t buffers[2][4096]{};
     gex::wii::PcmResampler resampler{pcm_output_rate};
     std::thread worker;
     bool initialized{};

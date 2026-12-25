@@ -69,6 +69,8 @@ bool g_capture_active = false;
 int g_capture_device = GEX_INPUT_DEVICE_KEYBOARD;
 bool g_capture_ready = false;
 uint16_t g_capture_code = 0;
+int g_capture_controller_profile = GEX_CONTROLLER_SHARED;
+int g_controller_profile = GEX_CONTROLLER_SHARED;
 
 int g_last_device = GEX_INPUT_DEVICE_KEYBOARD;
 uint32_t g_live_actions[2] = {0, 0};
@@ -161,6 +163,30 @@ void gex_input_bindings_set_defaults(GexInputBindings *b) {
     b->pad_deadzone = 30;
     b->pad_stick_as_dpad = 1;
     b->pad_trigger_threshold = 25;
+}
+
+void gex_input_bindings_set_controller_preset(GexInputBindings *b, int profile, int preset) {
+    gex_input_bindings_set_pad_preset(b, preset);
+    if (!b || profile != GEX_CONTROLLER_WII_NUNCHUK || preset != GEX_PAD_PRESET_DEFAULT)
+        return;
+    set_slots(b->pad[GEX_BIND_JUMP], GEX_PAD_SOUTH);
+    set_slots(b->pad[GEX_BIND_RUN], GEX_PAD_RT);
+    set_slots(b->pad[GEX_BIND_WHIP], GEX_PAD_LT);
+    set_slots(b->pad[GEX_BIND_LASH], GEX_PAD_LB);
+    set_slots(b->pad[GEX_BIND_MENU_CONFIRM], GEX_PAD_SOUTH);
+    set_slots(b->pad[GEX_BIND_MENU_BACK], GEX_PAD_RT);
+}
+
+int gex_input_bindings_detect_controller_preset(const GexInputBindings *b, int profile) {
+    if (!b)
+        return -1;
+    for (int preset = 0; preset < GEX_PAD_PRESET_COUNT; ++preset) {
+        GexInputBindings ref{};
+        gex_input_bindings_set_controller_preset(&ref, profile, preset);
+        if (std::memcmp(b->pad, ref.pad, sizeof(ref.pad)) == 0)
+            return preset;
+    }
+    return -1;
 }
 
 void gex_input_bindings_clamp(GexInputBindings *b) {
@@ -462,6 +488,16 @@ void gex_input_capture_begin(int device) {
     g_capture_device = (device == GEX_INPUT_DEVICE_CONTROLLER) ? GEX_INPUT_DEVICE_CONTROLLER : GEX_INPUT_DEVICE_KEYBOARD;
     g_capture_ready = false;
     g_capture_code = 0;
+    g_capture_controller_profile = GEX_CONTROLLER_SHARED;
+}
+
+void gex_input_capture_controller(int profile) {
+    gex_input_capture_begin(GEX_INPUT_DEVICE_CONTROLLER);
+    g_capture_controller_profile = clamp_int(profile, GEX_CONTROLLER_SHARED, GEX_CONTROLLER_PROFILE_COUNT - 1);
+}
+
+int gex_input_capture_controller_profile(void) {
+    return g_capture_controller_profile;
 }
 
 void gex_input_capture_cancel(void) {
@@ -502,6 +538,14 @@ void gex_input_set_last_device(int device) {
 
 int gex_input_last_device(void) {
     return g_last_device;
+}
+
+void gex_input_set_controller_profile(int profile) {
+    g_controller_profile = clamp_int(profile, GEX_CONTROLLER_SHARED, GEX_CONTROLLER_PROFILE_COUNT - 1);
+}
+
+int gex_input_controller_profile(void) {
+    return g_controller_profile;
 }
 
 void gex_input_set_live_actions(int device, uint32_t action_mask) {

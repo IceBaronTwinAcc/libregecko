@@ -24,7 +24,7 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 - **`GEX_RENDERER_BACKEND`** is independent of `GEX_PLATFORM_BACKEND`:
   - `SOFTWARE` (default except on Dreamcast) links the built-in software rasterizer.
   - `CUSTOM` omits the software rasterizer; the platform must bind a `gex::RendererBackend` (Dreamcast uses PVR).
-- **`GEX_ENABLE_FFMPEG`** controls optional static FFmpeg on Linux, Win32, UWP, and macOS; CMake also requires the target's five FFmpeg archives. Android and WebAssembly detect those archives regardless of this option. Dreamcast uses libmpeg2; `WII` and `NULL` use neither.
+- **`GEX_ENABLE_FFMPEG`** controls optional static FFmpeg on Linux, Win32, UWP, and macOS; CMake also requires the target's five FFmpeg archives. Android and WebAssembly detect those archives regardless of this option. Wii requires its minimal static FFmpeg build. Dreamcast uses libmpeg2; `NULL` has no movie backend.
 
 ## Building
 
@@ -138,7 +138,12 @@ cmake --build --preset dreamcast
 
 ### Wii / Wii U Wii Mode
 
+Build the minimal static FFmpeg decoder from an unmodified FFmpeg 7.1.1 source
+tree first. This enables playback of the original retail AVI files, including
+audio; no movie conversion is required.
+
 ```sh
+sh tools/build_wii_ffmpeg.sh /path/to/FFmpeg-7.1.1
 cmake --preset wii
 cmake --build --preset wii
 ```
@@ -162,9 +167,12 @@ apps/gex/
     SFX/
     MUS/
     VFX/
+    AVI/
 ```
 
-`MUS/` and `VFX/` are optional, but needed to exercise music and voices.
+`MUS/`, `VFX/`, and `AVI/` are optional, but needed for music, voices, and
+movies respectively. Copy the original `GEX000.AVI`, `GEX001.AVI`, and
+`GEX002.AVI` into `AVI/`; no transcoding is required.
 The startup search order is `sd:/apps/gex/Gex`, `usb:/apps/gex/Gex`,
 `sd:/Gex`, then `usb:/Gex`. A loader can instead supply
 `--assets-dir sd:/path/to/Gex` and optionally `--skip-intro`. Saves and
@@ -177,21 +185,21 @@ Remote, and Wii Remote with Nunchuk. A connected Wii Remote takes precedence
 over the GameCube controller in the same slot. Home exits; GameCube uses
 Z+Start. Plus/Start pauses.
 
-With a Nunchuk, its stick controls movement and menu navigation. Wii Remote
-D-pad Up/Down/Left/Right map to north/south/west/east face buttons, and A
-also maps to south (jump/confirm under the default bindings). B maps to the
-right trigger, Nunchuk Z to the left trigger, and C to the left shoulder.
-These feed the shared, rebindable controller actions rather than bypassing
-the input system. Sideways Wii Remote instead uses its rotated D-pad for
-movement, 2/1/B/A as south/west/east/north, and Minus for back.
+The W + N profile defaults to Nunchuk stick and Wii Remote D-pad for movement
+and menu navigation, A for jump/confirm, B for run/back, Z for whip, and C for
+lash. Each controller family has independently saved bindings and stick
+settings. Older untouched W + N defaults upgrade to this layout; custom
+bindings and tuning are preserved. Sideways Wii Remote uses its rotated
+D-pad for movement and 2/A/B/1 for jump/lash/run/whip under these defaults.
 
 The console's video mode and configured TV aspect are respected. Video
 options expose original, 16:9, and display aspect, the shared framerate
 setting, and the performance overlay. Desktop filters and output modes are
-not exposed. Wii FMV playback is not implemented; unavailable movies fail
-through the existing no-player path without blocking gameplay. Real Wii
-and Wii U Wii-mode compatibility, listening quality, and sustained
-hardware framerate still require console testing.
+not exposed. Company-logo and intro playback, plus level and map hints,
+remain configurable. Missing optional movies do not block gameplay.
+Movies preserve their own aspect ratio independently of the gameplay
+aspect setting. Real Wii and Wii U Wii-mode compatibility, listening quality,
+and sustained hardware framerate still require console testing.
 
 #### Isolated Headless Dolphin Smoke
 
@@ -234,6 +242,7 @@ sources and notices when distributing statically linked binaries:
 | [wiiuse](https://github.com/devkitPro/libogc/blob/v3.2.1/wiiuse/license_libogc.txt) | Wii Remote and extension support | GPLv3 with the libogc-specific independent-module linking exception in section 18. Retain the full license/exception and provide applicable corresponding source; this is not covered solely by libogc's main zlib notice. |
 | [libdvm 2.1.0](https://github.com/devkitPro/libdvm/tree/v2.1.0) | `libfat-ogc` compatibility API and FAT device/volume management | [ZPL-2.1](https://github.com/devkitPro/libdvm/blob/v2.1.0/COPYING), copyright fincs/devkitPro. Binary redistributions reproduce its notice, conditions, and disclaimer; modifications require prominent change notices. |
 | [fatfs-mod 0.15.3](https://github.com/devkitPro/fatfs-mod/tree/v0.15.3) | FAT filesystem implementation inside the installed `libfat.a` | ChaN's permissive source-notice license in [`source/ff.c`](https://github.com/devkitPro/fatfs-mod/blob/v0.15.3/source/ff.c) and `ffunicode.c`. |
+| [FFmpeg 7.1.1](https://github.com/FFmpeg/FFmpeg/tree/n7.1.1) | Original AVI video and PCM decoding, colour conversion, and audio resampling | LGPL-2.1-or-later for this minimal configuration, without GPL, nonfree, or version-3 components enabled. Retain its license notices and provide corresponding source and relinking materials for static binary distribution. |
 
 The installed `libfat-ogc` package is the libdvm/FatFs implementation, not
 the historical libfat source: do not substitute the latter's license.

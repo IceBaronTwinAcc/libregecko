@@ -22,7 +22,9 @@ import gdb
 state = Path(os.environ["GEX_WII_SMOKE_DIR"])
 pipe = os.open(state / "user/Pipes/Gex", os.O_WRONLY | os.O_NONBLOCK)
 held = set()
-nunchuk = os.environ.get("GEX_WII_CONTROLLER") == "nunchuk"
+controller = os.environ.get("GEX_WII_CONTROLLER", "gamecube")
+nunchuk = controller == "nunchuk"
+remote = controller != "gamecube"
 
 def value(expression):
     return int(gdb.parse_and_eval(expression))
@@ -30,12 +32,17 @@ def value(expression):
 def buttons(*requested):
     global held
     requested = set(requested)
-    if nunchuk:
+    if remote:
         x = (int("D_RIGHT" in requested) - int("D_LEFT" in requested) + 1) / 2
         y = (int("D_UP" in requested) - int("D_DOWN" in requested) + 1) / 2
         os.write(pipe, f"SET MAIN {x} {y}\n".encode())
         requested -= {"D_UP", "D_DOWN", "D_LEFT", "D_RIGHT"}
         requested = {key.replace("FACE_", "D_") for key in requested}
+    if controller == "classic":
+        os.write(pipe, f"SET L {int('LT' in requested)}\nSET R {int('RT' in requested)}\n".encode())
+        os.write(pipe, f"SET C {1 if 'BACK' in requested else 0.5} 0.5\n".encode())
+        requested -= {"LT", "RT", "BACK"}
+        requested = {{"ZL": "Z", "ZR": "R"}.get(key, key) for key in requested}
     for key in sorted(held - requested):
         os.write(pipe, f"RELEASE {key}\n".encode())
     for key in sorted(requested - held):
@@ -57,7 +64,11 @@ def screenshot(name):
     window = gdb.parse_and_eval("display").cast(
         gdb.lookup_type("(anonymous namespace)::WiiVideoWindow").pointer()).dereference()
     mode = window["mode"].dereference()
-    video = {key: int(mode[key]) for key in ("fbWidth", "efbHeight", "xfbHeight", "viHeight", "viYOrigin")}
+    video = {key: int(mode[key]) for key in
+             ("fbWidth", "efbHeight", "xfbHeight", "viHeight", "viYOrigin", "viTVMode", "xfbMode")}
+    assert video["fbWidth"] == 640 and video["efbHeight"] == video["xfbHeight"] == 240, "Expected 640x240 buffers"
+    assert video["viTVMode"] & 3 == 1 and video["viHeight"] == 480, "Expected 240p double-strike timing"
+    assert video["xfbMode"] == 0 and not bool(mode["field_rendering"]), "Interlaced field rendering is enabled"
     video["wide"] = bool(window["display_wide"])
     (state / "video-mode.json").write_text(json.dumps(video, indent=2))
     if name == "gameplay":
@@ -65,13 +76,10 @@ def screenshot(name):
         xfb = bytes(gdb.selected_inferior().read_memory(
             window["buffers"][int(window["current"])], stride * video["xfbHeight"]))
         (state / "gameplay-xfb.yuyv").write_bytes(xfb)
-        assert video["efbHeight"] == video["xfbHeight"], "Fractional GX copy scaling remains"
-        top = (video["xfbHeight"] - 448) // 2
-        assert all(xfb[y * stride:(y + 1) * stride] == xfb[(y + 1) * stride:(y + 2) * stride]
-                   for y in range(top, top + 448, 2)), "GX pixels do not have uniform two-row heights"
-        assert len({xfb[y * stride:(y + 1) * stride] for y in range(top, top + 448)}) > 20, (
+        top = (video["xfbHeight"] - 224) // 2
+        assert len({xfb[y * stride:(y + 1) * stride] for y in range(top, top + 224)}) > 20, (
             "GX integer-scaling check captured an empty image")
-        borders = xfb[:top * stride] + xfb[(top + 448) * stride:]
+        borders = xfb[:top * stride] + xfb[(top + 224) * stride:]
         assert all(y == 16 for y in borders[::2]), "GX presentation did not leave black integer-scaling borders"
     subprocess.run(
         [os.environ["GEX_WII_PYTHON"], "-c",
@@ -158,17 +166,27 @@ for step in range(2000):
             audio_cursor = value("music_stream_audio_buffer->cursor")
             audio_type = gdb.lookup_type("(anonymous namespace)::WiiPcmOutput")
             output = gdb.parse_and_eval("gAudioDevice->output._M_ptr").cast(audio_type.pointer()).dereference()
-            samples = bytes(gdb.selected_inferior().read_memory(output["buffers"].address, 8192))
+            samples = bytes(gdb.selected_inferior().read_memory(
+                output["buffers"].address, output["buffers"].type.sizeof))
             assert any(samples), "ASND mix buffers contain only silence"
             (state / "audio-stereo16be.pcm").write_bytes(samples)
             if nunchuk:
-                checks = [("FACE_UP", 1 << 7), ("FACE_DOWN", 1 << 4),
-                          ("FACE_LEFT", 1 << 5), ("FACE_RIGHT", 1 << 6),
+                checks = [("FACE_UP", 1 << 0), ("FACE_DOWN", 1 << 1),
+                          ("FACE_LEFT", 1 << 2), ("FACE_RIGHT", 1 << 3),
                           ("A", 1 << 4), ("B", 1 << 13), ("Z", 1 << 12), ("X", 1 << 10)]
+            elif controller == "classic":
+                checks = [("FACE_UP", 1 << 0), ("FACE_DOWN", 1 << 1),
+                          ("FACE_LEFT", 1 << 2), ("FACE_RIGHT", 1 << 3),
+                          ("A", 1 << 4), ("B", 1 << 6), ("X", 1 << 5), ("Y", 1 << 7),
+                          ("START", 1 << 8), ("BACK", 1 << 9),
+                          ("ZL", 1 << 10), ("ZR", 1 << 11), ("LT", 1 << 12), ("RT", 1 << 13)]
+            if remote:
+                profile = 1 if nunchuk else 3
+                assert value("gex_input_controller_profile()") == profile, "Incorrect connected controller profile"
                 check_index = 0
                 scratch = value("(void *)malloc(2)")
                 assert scratch, "Controller verification allocation failed"
-                gdb.execute("call gex_input_capture_begin(1)")
+                gdb.execute(f"call gex_input_capture_controller({profile})")
                 stage, ticks = "input-check", 0
                 buttons(checks[check_index][0])
             else:
@@ -179,23 +197,36 @@ for step in range(2000):
         ticks += 1
         if ticks >= 12:
             button, expected = checks[check_index]
-            assert value(f"gex_input_capture_poll((uint16_t *){scratch})") == 1, f"No Nunchuk input for {button}"
+            assert value(f"gex_input_capture_poll((uint16_t *){scratch})") == 1, f"No {controller} input for {button}"
             actual = struct.unpack(">H", bytes(gdb.selected_inferior().read_memory(scratch, 2)))[0]
-            assert actual == expected, f"Nunchuk {button}: {actual:#x} != {expected:#x}"
+            assert actual == expected, f"{controller} {button}: {actual:#x} != {expected:#x}"
             check_index += 1
             ticks = 0
             if check_index < len(checks):
-                gdb.execute("call gex_input_capture_begin(1)")
+                gdb.execute(f"call gex_input_capture_controller({profile})")
                 buttons(checks[check_index][0])
             else:
                 gdb.execute(f"call (void)free((void *){scratch})")
-                start_x = value("gPlayerObject->gob_xpos")
-                stage = "move"
-                buttons("D_RIGHT")
+                # Suppress gameplay until the extension's delayed reports release the captured buttons.
+                gdb.execute(f"call gex_input_capture_controller({profile})")
+                stage = "input-release"
+                buttons()
+    elif stage == "input-release":
+        ticks += 1
+        if ticks >= 12 and value("WPAD_ButtonsHeld(0)") == 0:
+            gdb.execute("call gex_input_capture_cancel()")
+            start_x = value("gPlayerObject->gob_xpos")
+            stage, ticks = "move", 0
+            buttons("D_RIGHT")
+        elif ticks >= 60:
+            raise RuntimeError("Captured extension buttons did not release")
     elif stage == "move":
         ticks += 1
         if ticks >= 30:
-            assert value("gPlayerObject->gob_xpos") > start_x, "Controller movement failed"
+            assert value("gPlayerObject->gob_xpos") > start_x, (
+                f"Controller movement failed: {controller}, level={level}, "
+                f"x={start_x}->{value('gPlayerObject->gob_xpos')}, "
+                f"state={value('gPlayerObject->gob_state')}, xvel={value('gPlayerObject->gob_xVel')}")
             assert value("music_stream_audio_buffer->cursor") != audio_cursor, "Music cursor stalled"
             start_y = value("gPlayerObject->gob_ypos")
             min_y = start_y
@@ -248,7 +279,7 @@ for step in range(2000):
             gdb.execute(f"set variable ((GexSettings *)gex_settings_mut())->aspect_ratio = {(aspect + 1) % 3}")
             assert value("gex_settings_reload()") == 1, "FAT settings reload failed"
             assert value("gex_settings_get()->aspect_ratio") == aspect, "Settings round trip changed aspect ratio"
-            buttons(*(["L"] if nunchuk else ["Z", "START"]))
+            buttons(*(["L"] if remote else ["Z", "START"]))
             gdb.execute("disable 1")
             gdb.execute("continue")
             assert gdb.newest_frame().name() == "exit", "Clean exit failed"

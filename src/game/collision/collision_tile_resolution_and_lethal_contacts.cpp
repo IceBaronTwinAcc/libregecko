@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "gex/game/collision.h"
 #include "gex/engine/color_hsv.h"
+#include "gex/engine/palette_source.h"
 #include "gex/engine/archive_file.h"
 #include "gex/engine/spatial_sound.h"
 #include "gex/engine/glob_runtime.h"
@@ -122,7 +123,6 @@ extern "C" {
 extern const unsigned char gPickupContactSelector[178];
 extern const unsigned char gPickupPowerSelector[177];
 extern const unsigned char gPickupCompletionSelector[177];
-extern unsigned char *const gCollisionEffectPalettePointers[4];
 extern const unsigned char gCollisionTileContactDirectionTable[];
 extern const unsigned char gCollisionTileContactHandlerTable[];
 extern int gCollisionTileContactFrameOffsets;
@@ -519,14 +519,14 @@ extern "C" void collision_processing(GXObject *player)
                     case 0:
                     case 2:
                     case 3:
-                        directionIndex = gex::load_native_u16(gCollisionEffectPalettePointers[gPlayerTileContactType] +
-                                                              gPlayerCollisionRecoveryPending * 2 + 4);
+                        directionIndex = gex::archive_half(gCollisionEffectPalettePointers[gPlayerTileContactType] +
+                                                           gPlayerCollisionRecoveryPending * 2 + 4);
                         if (directionIndex == 0xffff) {
                             gPlayerCollisionRecoveryPending = 0;
                         }
                         if (directionIndex == 0xffff || directionIndex == 0) {
                             directionIndex =
-                                gex::load_native_u16(gCollisionEffectPalettePointers[gPlayerTileContactType] + 6);
+                                gex::archive_half(gCollisionEffectPalettePointers[gPlayerTileContactType] + 6);
                         }
                         sourcePalette = playerFrame->extras[0]->palette;
                         gex::write_archive_word(reinterpret_cast<unsigned char *>(&gPlayerTintPalette.header),
@@ -545,15 +545,14 @@ extern "C" void collision_processing(GXObject *player)
                         break;
                     case 1:
                         if (player->gob_currentFrameIndex >= 0) {
-                            paletteColor =
-                                gex::load_native_u16(gCollisionEffectPalettePointers[gPlayerTileContactType] +
-                                                     gPlayerCollisionRecoveryPending * 2 + 4);
+                            paletteColor = gex::archive_half(gCollisionEffectPalettePointers[gPlayerTileContactType] +
+                                                             gPlayerCollisionRecoveryPending * 2 + 4);
                             if (paletteColor == 0xffff) {
                                 gPlayerCollisionRecoveryPending = 0;
                             }
                             if (paletteColor == 0xffff || paletteColor == 0) {
                                 paletteColor =
-                                    gex::load_native_u16(gCollisionEffectPalettePointers[gPlayerTileContactType] + 6);
+                                    gex::archive_half(gCollisionEffectPalettePointers[gPlayerTileContactType] + 6);
                             }
                             destinationPalette = gPlayerTintPalette.entries;
                             sourcePalette = playerFrame->extras[0]->palette;

@@ -33,14 +33,29 @@ def main():
     parser.add_argument("--build-dir", type=Path, default=root / "build/wii")
     parser.add_argument("--work-dir", type=Path, default=root / "bin/Wii/Debug")
     parser.add_argument("--cpu", choices=("jit", "interpreter"), default="jit")
-    parser.add_argument("--controller", choices=("gamecube", "nunchuk"), default="gamecube")
+    parser.add_argument("--controller", choices=("gamecube", "nunchuk", "classic"), default="gamecube")
     parser.add_argument("--display-aspect", choices=("4:3", "16:9"), default="4:3")
-    parser.add_argument("--scenario", choices=("gameplay", "demos"), default="gameplay")
+    parser.add_argument("--video-standard", choices=("NTSC", "PAL", "MPAL"),
+                        help="Override the cached console video standard for mode-selection testing")
+    parser.add_argument("--scenario", choices=("gameplay", "demos", "av", "options", "fmv", "title", "shutdown"),
+                        default="gameplay")
+    parser.add_argument("--accurate-cpu-cache", action="store_true", help="Emulate the PowerPC data cache")
+    parser.add_argument("--avi-dir", type=Path, help="Copy original retail AVI files into the isolated test SD image")
+    parser.add_argument("--fmv-movie", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--fmv-reference-dir", type=Path, help="Native gex_fmv_test RGB frame dumps")
+    parser.add_argument("--fmv-skip-after", type=int, default=0, help="Test controller skip after this many movie frames")
+    parser.add_argument("--fmv-close-after", type=int, default=0, help="Test Home/exit after this many movie frames")
     parser.add_argument("--demo-reference", type=Path, help="Native --demos log to compare gameplay and exit frames")
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
     if args.demo_reference and (args.scenario != "demos" or not args.demo_reference.is_file()):
         parser.error("--demo-reference requires the demos scenario and an existing native log")
+    if args.scenario == "fmv" and (not args.avi_dir or not args.fmv_reference_dir):
+        parser.error("--scenario fmv requires --avi-dir and --fmv-reference-dir")
+    if args.fmv_skip_after and args.fmv_close_after:
+        parser.error("--fmv-skip-after and --fmv-close-after are mutually exclusive")
+    if any(value != 0 and value < 60 for value in (args.fmv_skip_after, args.fmv_close_after)):
+        parser.error("FMV control tests require at least 60 frames to verify audio")
     build = args.build_dir.resolve()
     for path in (args.sd_image, build / "Gex.elf", build / "boot.dol"):
         if not path.is_file():
@@ -78,18 +93,47 @@ def main():
             "Nunchuk/Stick/Left = `Axis MAIN X -`\nNunchuk/Stick/Right = `Axis MAIN X +`\n"
             "Nunchuk/Stick/Up = `Axis MAIN Y +`\nNunchuk/Stick/Down = `Axis MAIN Y -`\n"
         )
+    elif args.controller == "classic":
+        remote = (
+            "[Wiimote1]\nSource = 1\nDevice = Pipe/0/Gex\nExtension = Classic\n"
+            "Classic/Buttons/B = `Button A`\nClassic/Buttons/A = `Button B`\n"
+            "Classic/Buttons/Y = `Button X`\nClassic/Buttons/X = `Button Y`\n"
+            "Classic/Buttons/+ = `Button START`\nClassic/Buttons/- = `Axis C X +`\n"
+            "Classic/Buttons/Home = `Button L`\n"
+            "Classic/Buttons/ZL = `Button Z`\nClassic/Buttons/ZR = `Button R`\n"
+            "Classic/Triggers/L = `Axis L +`\nClassic/Triggers/R = `Axis R +`\n"
+            "Classic/D-Pad/Up = `Button D_UP`\nClassic/D-Pad/Down = `Button D_DOWN`\n"
+            "Classic/D-Pad/Left = `Button D_LEFT`\nClassic/D-Pad/Right = `Button D_RIGHT`\n"
+            "Classic/Left Stick/Left = `Axis MAIN X -`\nClassic/Left Stick/Right = `Axis MAIN X +`\n"
+            "Classic/Left Stick/Up = `Axis MAIN Y +`\nClassic/Left Stick/Down = `Axis MAIN Y -`\n"
+        )
     (config / "WiimoteNew.ini").write_text(remote + "".join(f"[Wiimote{i}]\nSource = 0\n" for i in range(2, 5)))
     sd = state / "sd.raw"
     shutil.copyfile(args.sd_image, sd)
+    if args.avi_dir:
+        subprocess.run(["mmd", "-i", str(sd), "::/apps/gex/Gex/AVI"], check=True)
+        for movie in range(3):
+            subprocess.run(["mcopy", "-i", str(sd), str(args.avi_dir / f"GEX{movie:03}.AVI"),
+                            "::/apps/gex/Gex/AVI/"], check=True)
     socket = state / "debug.sock"
     if len(os.fsencode(socket)) >= 104:
         parser.error("Work directory is too long for a Unix debugger socket")
     (state / "tmp").mkdir()
     env = dict(os.environ, QT_QPA_PLATFORM="xcb", SDL_AUDIODRIVER="dummy", TMPDIR=str(state / "tmp"),
                XDG_RUNTIME_DIR=str(state), GEX_WII_SMOKE_DIR=str(state), GEX_WII_PYTHON=sys.executable,
-               GEX_WII_CONTROLLER=args.controller)
+               GEX_WII_CONTROLLER=args.controller, GEX_WII_SMOKE_SCENARIO=args.scenario)
     if args.demo_reference:
         env["GEX_WII_DEMO_REFERENCE"] = str(args.demo_reference.resolve())
+    if args.video_standard:
+        env["GEX_WII_VIDEO_STANDARD"] = args.video_standard
+    if args.scenario == "fmv":
+        env["GEX_WII_FMV_MOVIE"] = str(args.fmv_movie)
+        env["GEX_WII_FMV_REFERENCE_DIR"] = str(args.fmv_reference_dir.resolve())
+        env["GEX_WII_FMV_SKIP_AFTER"] = str(args.fmv_skip_after)
+        env["GEX_WII_FMV_CLOSE_AFTER"] = str(args.fmv_close_after)
+        env["GEX_WII_FMV_FRAMES"] = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames",
+             "-of", "csv=p=0", str(args.avi_dir / f"GEX{args.fmv_movie:03}.AVI")], text=True).strip()
     processes = []
     try:
         read, write = os.pipe()
@@ -112,6 +156,7 @@ def main():
         overrides = {
             "Core.CPUCore": 1 if args.cpu == "jit" else 0,
             "Core.CPUThread": False,
+            "Core.AccurateCPUCache": args.accurate_cpu_cache,
             "Core.SIDevice0": 6 if args.controller == "gamecube" else 0,
             "Core.WiiSDCard": True,
             "Core.OverclockEnable": False,
@@ -132,6 +177,7 @@ def main():
                 ["dolphin-emu", "--batch", "--debugger", "--user=" + str(profile),
                  "--exec=" + str(build / "boot.dol"), "--video_backend=OGL",
                  f"--config=SYSCONF.IPL.AR={int(args.display_aspect == '16:9')}",
+                 "--config=Graphics.Settings.SafeTextureCacheColorSamples=0",
                  "--config=Graphics.Hacks.XFBToTextureEnable=False",
                  "--config=Graphics.Hacks.DeferEFBCopies=False"]
                 + [f"--config=Dolphin.{key}={value}" for key, value in overrides.items()],
@@ -146,9 +192,15 @@ def main():
             with (state / "gdb.log").open("w") as debug_log:
                 debugger = subprocess.Popen(
                     ["gdb", "--nx", "--nh", "--batch", str(build / "Gex.elf"),
-                     "-ex", "target remote " + str(socket), "-x",
-                     str(root / "tools" / ("wii_dolphin_demos.gdb" if args.scenario == "demos"
-                                          else "wii_dolphin_smoke.gdb"))],
+                     "-ex", "target remote " + str(socket),
+                     "-x", str(root / "tools/wii_dolphin_video.gdb"), "-x",
+                     str(root / "tools" / {"gameplay": "wii_dolphin_smoke.gdb",
+                                          "demos": "wii_dolphin_demos.gdb",
+                                          "av": "wii_dolphin_av.gdb",
+                                          "title": "wii_dolphin_title.gdb",
+                                          "shutdown": "wii_dolphin_shutdown.gdb",
+                                          "options": "wii_dolphin_options.gdb",
+                                          "fmv": "wii_dolphin_fmv.gdb"}[args.scenario])],
                     env=env, stdout=debug_log, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 processes.append(debugger)
@@ -163,7 +215,7 @@ def main():
                     raise RuntimeError("Wii smoke timed out; inspect gdb.log")
         output = (state / "gdb.log").read_text()
         print("\n".join(output.splitlines()[-30:]))
-        if result or "WII SMOKE PASS" not in output:
+        if result or "WII SMOKE PASS" not in output or "WII VIDEO: verified 240p VI output " not in output:
             raise RuntimeError("Wii smoke failed; inspect gdb.log")
         return 0
     finally:

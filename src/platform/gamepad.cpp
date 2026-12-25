@@ -67,8 +67,9 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
         gex_input_set_live_actions(GEX_INPUT_DEVICE_CONTROLLER, 0);
         return;
     }
-    const auto &bindings = gex_settings_get()->bindings;
     auto pad = *state;
+    const auto &bindings = *gex_settings_controller_bindings(pad.profile);
+    gex_input_set_controller_profile(pad.profile);
     gex_input_set_live_stick(pad.x, pad.y);
 
     const int trig_thresh = (bindings.pad_trigger_threshold * 32767) / 100;
@@ -97,7 +98,9 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
         return;
 
     if (gex_input_capture_active()) {
-        if (gex_input_capture_device() == GEX_INPUT_DEVICE_CONTROLLER && pressed != 0) {
+        const int profile = gex_input_capture_controller_profile();
+        if (gex_input_capture_device() == GEX_INPUT_DEVICE_CONTROLLER && pressed != 0 &&
+            (profile == GEX_CONTROLLER_SHARED || profile == pad.profile)) {
             for (unsigned bit = 0; bit < 16; ++bit) {
                 const unsigned mask = 1u << bit;
                 if (pressed & mask) {
@@ -116,7 +119,7 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
         gex_input_signal_ui_tab(-1);
     else if (pressed & PadRB)
         gex_input_signal_ui_tab(1);
-    if (pressed & PadWest)
+    if (pressed & (pad.profile == GEX_CONTROLLER_WII_NUNCHUK ? PadLT : PadWest))
         gex_input_signal_ui_clear();
 
     static constexpr struct {

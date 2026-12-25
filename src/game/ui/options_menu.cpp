@@ -16,6 +16,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -81,6 +82,13 @@ int g_video_scroll = 0;
 int g_video_scroll_y_fp = 0;
 
 enum ControlsTab {
+#ifdef GEX_WII
+    kControlsTabKeyboard = -1,
+    kControlsTabController = 0,
+    kControlsTabGamecube = 1,
+    kControlsTabClassic = 2,
+    kControlsTabCount = 3,
+#else
     kControlsTabKeyboard = 0,
     kControlsTabController = 1,
 #ifdef GEX_ENABLE_TOUCH_CONTROLS
@@ -88,6 +96,7 @@ enum ControlsTab {
     kControlsTabCount = 3,
 #else
     kControlsTabCount = 2,
+#endif
 #endif
 };
 
@@ -152,8 +161,8 @@ enum ControlsTabFadeState {
 constexpr int kCtrlTabInactiveScaleFp = (6 * 0x10000) / 10;
 constexpr int kCtrlTabActiveScaleFp = (8 * 0x10000) / 10;
 
-int g_controls_tab = kControlsTabKeyboard;
-int g_controls_pending_tab = kControlsTabKeyboard;
+int g_controls_tab = 0;
+int g_controls_pending_tab = 0;
 ControlsTabFadeState g_controls_tab_fade_state = kTabFadeIdle;
 int g_controls_tab_fade = 0x80;
 int g_controls_tab_scale_fp[kControlsTabCount]{};
@@ -170,6 +179,99 @@ int g_controls_conflict_action = -1;
 int g_controls_overlap_cursor = 0;
 char g_controls_status_msg[32]{};
 int g_controls_status_frames = 0;
+
+bool controls_controller_tab() {
+#ifdef GEX_WII
+    return true;
+#else
+    return g_controls_tab == kControlsTabController;
+#endif
+}
+
+int controls_profile() {
+#ifdef GEX_WII
+    constexpr int profiles[] = {GEX_CONTROLLER_WII_NUNCHUK, GEX_CONTROLLER_GAMECUBE, GEX_CONTROLLER_WII_CLASSIC};
+    return profiles[g_controls_tab];
+#else
+    return GEX_CONTROLLER_SHARED;
+#endif
+}
+
+struct ControlsRows {
+    const ControlsRowDef *data;
+    int count;
+};
+
+ControlsRows controls_rows() {
+    if (!controls_controller_tab())
+        return {kKeyboardRows, kKeyboardRowCount};
+#ifdef GEX_WII
+    if (controls_profile() != GEX_CONTROLLER_GAMECUBE) {
+        static constexpr auto digital_rows = [] {
+            std::array<ControlsRowDef, kControllerRowCount - 1> rows{};
+            int index = 0;
+            for (auto row : kControllerRows)
+                if (row.kind != kCtrlItemTrigger)
+                    rows[index++] = row;
+            return rows;
+        }();
+        return {digital_rows.data(), static_cast<int>(digital_rows.size())};
+    }
+#endif
+    return {kControllerRows, kControllerRowCount};
+}
+
+const char *controls_code_name(int device, uint16_t code, int profile = controls_profile()) {
+#ifdef GEX_WII
+    if (code) {
+        if (profile == GEX_CONTROLLER_WII_NUNCHUK) {
+            switch (code) {
+            case GEX_PAD_LB:
+                return "C";
+            case GEX_PAD_LT:
+                return "Z";
+            case GEX_PAD_RT:
+                return "B";
+            default:
+                break;
+            }
+        } else if (profile == GEX_CONTROLLER_GAMECUBE) {
+            if (code == GEX_PAD_WEST)
+                return "B";
+            if (code == GEX_PAD_EAST)
+                return "X";
+            if (code == GEX_PAD_RB)
+                return "Z";
+        } else if (profile == GEX_CONTROLLER_WII_CLASSIC) {
+            if (code == GEX_PAD_SOUTH)
+                return "B";
+            if (code == GEX_PAD_EAST)
+                return "A";
+            if (code == GEX_PAD_WEST)
+                return "Y";
+            if (code == GEX_PAD_NORTH)
+                return "X";
+            if (code == GEX_PAD_LB)
+                return "ZL";
+            if (code == GEX_PAD_RB)
+                return "ZR";
+        }
+        if (profile != GEX_CONTROLLER_GAMECUBE) {
+            if (code == GEX_PAD_START)
+                return "+";
+            if (code == GEX_PAD_BACK)
+                return "-";
+        }
+        if (code == GEX_PAD_LT)
+            return "L";
+        if (code == GEX_PAD_RT)
+            return "R";
+    }
+#else
+    (void)profile;
+#endif
+    return gex_input_code_name(device, code);
+}
 
 bool g_options_dirty = false;
 bool g_options_from_pause = false;
@@ -517,7 +619,7 @@ void draw_volume_slider(GXObject *gob, int y_fp, bool selected, int volume_pct) 
     draw_right_text(gob, kRightEdgeFp, y_fp, kSubItemScale10, selected, buf);
 }
 
-#if !defined(__DREAMCAST__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#if !defined(__DREAMCAST__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WII)
 const char *output_mode_label(int mode) {
     switch (mode) {
     case GEX_OUTPUT_EXCLUSIVE_FULLSCREEN:
@@ -670,10 +772,8 @@ int item_count_for_page(int page) {
     case kPageAudio:
         return 4; // Master, Music, SFX, Back
     case kPageControls:
-        if (g_controls_tab == kControlsTabKeyboard)
-            return kKeyboardRowCount + 1; // rows + Back
-        if (g_controls_tab == kControlsTabController)
-            return kControllerRowCount + 1; // rows + Back
+        if (g_controls_tab == kControlsTabKeyboard || controls_controller_tab())
+            return controls_rows().count + 1;
 #ifdef GEX_ENABLE_TOUCH_CONTROLS
         return 4; // Opacity, Haptics, Edit layout, Back
 #else
@@ -705,8 +805,15 @@ void save_if_dirty() {
 
 void reset_controls_ui_state(bool select_active_device) {
     if (select_active_device) {
+#ifdef GEX_WII
+        const int profile = gex_input_controller_profile();
+        g_controls_tab = profile == GEX_CONTROLLER_GAMECUBE      ? kControlsTabGamecube
+                         : profile == GEX_CONTROLLER_WII_CLASSIC ? kControlsTabClassic
+                                                                 : kControlsTabController;
+#else
         g_controls_tab = (gex_input_last_device() == GEX_INPUT_DEVICE_CONTROLLER) ? kControlsTabController
                                                                                   : kControlsTabKeyboard;
+#endif
         g_controls_pending_tab = g_controls_tab;
         g_controls_tab_fade_state = kTabFadeIdle;
         g_controls_tab_fade = 0x80;
@@ -970,8 +1077,8 @@ void adjust_gameplay_option(int row) {
 void handle_controls_input(gex::menu::Keys keys) {
     const auto [press_up, press_down, press_left, press_right, press_confirm, press_cancel] = keys;
     GexSettings *s = gex_settings_mut();
-    const int device = (g_controls_tab == kControlsTabController) ? GEX_INPUT_DEVICE_CONTROLLER
-                                                                  : GEX_INPUT_DEVICE_KEYBOARD;
+    auto *bindings = gex_settings_controller_bindings_mut(controls_profile());
+    const int device = controls_controller_tab() ? GEX_INPUT_DEVICE_CONTROLLER : GEX_INPUT_DEVICE_KEYBOARD;
 
     if (g_controls_status_frames > 0)
         --g_controls_status_frames;
@@ -981,8 +1088,7 @@ void handle_controls_input(gex::menu::Keys keys) {
         (void)gex_input_consume_ui_tab();
         uint16_t captured = 0;
         if (gex_input_capture_poll(&captured)) {
-            const int conflict =
-                gex_input_bindings_find_overlap(&s->bindings, device, g_controls_pending_action, captured);
+            const int conflict = gex_input_bindings_find_overlap(bindings, device, g_controls_pending_action, captured);
             if (conflict >= 0) {
                 g_controls_pending_code = captured;
                 g_controls_conflict_action = conflict;
@@ -990,8 +1096,8 @@ void handle_controls_input(gex::menu::Keys keys) {
                 g_controls_modal = kControlsModalOverlap;
                 SND_PlaySoundNoPosition(0x45, 0xff);
             } else {
-                gex_input_bindings_apply(&s->bindings, device, g_controls_pending_action, g_controls_pending_slot,
-                                         captured, GEX_OVERLAP_ALLOW);
+                gex_input_bindings_apply(bindings, device, g_controls_pending_action, g_controls_pending_slot, captured,
+                                         GEX_OVERLAP_ALLOW);
                 gex_settings_apply_controls();
                 mark_dirty();
                 g_controls_modal = kControlsModalNone;
@@ -1030,7 +1136,7 @@ void handle_controls_input(gex::menu::Keys keys) {
             const int mode = (g_controls_overlap_cursor == 0)
                                  ? GEX_OVERLAP_SWAP
                                  : ((g_controls_overlap_cursor == 1) ? GEX_OVERLAP_REPLACE : GEX_OVERLAP_ALLOW);
-            if (gex_input_bindings_apply(&s->bindings, device, g_controls_pending_action, g_controls_pending_slot,
+            if (gex_input_bindings_apply(bindings, device, g_controls_pending_action, g_controls_pending_slot,
                                          g_controls_pending_code, mode)) {
                 gex_settings_apply_controls();
                 mark_dirty();
@@ -1044,14 +1150,13 @@ void handle_controls_input(gex::menu::Keys keys) {
         return;
     }
 
-    const bool is_kb_or_pad = (g_controls_tab == kControlsTabKeyboard || g_controls_tab == kControlsTabController);
-    const ControlsRowDef *rows = (g_controls_tab == kControlsTabController) ? kControllerRows : kKeyboardRows;
-    const int row_count = (g_controls_tab == kControlsTabController) ? kControllerRowCount : kKeyboardRowCount;
+    const bool is_kb_or_pad = (g_controls_tab == kControlsTabKeyboard || controls_controller_tab());
+    const auto [rows, row_count] = controls_rows();
 
     if (g_controls_chip_editing && is_kb_or_pad && g_options_cursor >= 0 && g_options_cursor < row_count) {
         (void)gex_input_consume_ui_tab();
         const ControlsRowDef &row = rows[g_options_cursor];
-        const int bind_count = gex_input_bindings_count(&s->bindings, device, row.action);
+        const int bind_count = gex_input_bindings_count(bindings, device, row.action);
         const int chip_total = (bind_count < GEX_BIND_MAX_SLOTS) ? (bind_count + 1) : bind_count;
         if (g_controls_chip_cursor >= chip_total)
             g_controls_chip_cursor = chip_total - 1;
@@ -1060,7 +1165,7 @@ void handle_controls_input(gex::menu::Keys keys) {
 
         if (gex_input_consume_ui_clear()) {
             if (g_controls_chip_cursor < bind_count) {
-                if (gex_input_bindings_remove(&s->bindings, device, row.action, g_controls_chip_cursor)) {
+                if (gex_input_bindings_remove(bindings, device, row.action, g_controls_chip_cursor)) {
                     gex_settings_apply_controls();
                     mark_dirty();
                     SND_PlaySoundNoPosition(0x45, 0xff);
@@ -1086,7 +1191,10 @@ void handle_controls_input(gex::menu::Keys keys) {
             g_controls_pending_slot = g_controls_chip_cursor;
             g_controls_capture_frames = gex_settings_framerate_60() ? 180 : 90;
             g_controls_modal = kControlsModalCapture;
-            gex_input_capture_begin(device);
+            if (controls_controller_tab())
+                gex_input_capture_controller(controls_profile());
+            else
+                gex_input_capture_begin(device);
             SND_PlaySoundNoPosition(0x45, 0xff);
             return;
         }
@@ -1172,10 +1280,10 @@ void handle_controls_input(gex::menu::Keys keys) {
         break;
     case kCtrlItemPreset:
         if (press_confirm) {
-            const int cur = gex_input_bindings_detect_pad_preset(&s->bindings);
+            const int cur = gex_input_bindings_detect_controller_preset(bindings, controls_profile());
             const int next = (cur < 0) ? GEX_PAD_PRESET_DEFAULT
                                        : ((cur + 1) % GEX_PAD_PRESET_COUNT);
-            gex_input_bindings_set_pad_preset(&s->bindings, next);
+            gex_input_bindings_set_controller_preset(bindings, controls_profile(), next);
             gex_settings_apply_controls();
             mark_dirty();
             SND_PlaySoundNoPosition(0x45, 0xff);
@@ -1183,27 +1291,27 @@ void handle_controls_input(gex::menu::Keys keys) {
         break;
     case kCtrlItemDeadzone:
         if (press_confirm) {
-            int next = s->bindings.pad_deadzone + 5;
+            int next = bindings->pad_deadzone + 5;
             if (next > 80)
                 next = 10;
-            s->bindings.pad_deadzone = next;
+            bindings->pad_deadzone = next;
             mark_dirty();
             SND_PlaySoundNoPosition(0x45, 0xff);
         }
         break;
     case kCtrlItemStickDpad:
         if (press_confirm) {
-            s->bindings.pad_stick_as_dpad = s->bindings.pad_stick_as_dpad ? 0 : 1;
+            bindings->pad_stick_as_dpad = bindings->pad_stick_as_dpad ? 0 : 1;
             mark_dirty();
             SND_PlaySoundNoPosition(0x45, 0xff);
         }
         break;
     case kCtrlItemTrigger:
         if (press_confirm) {
-            int next = s->bindings.pad_trigger_threshold + 5;
+            int next = bindings->pad_trigger_threshold + 5;
             if (next > 90)
                 next = 10;
-            s->bindings.pad_trigger_threshold = next;
+            bindings->pad_trigger_threshold = next;
             mark_dirty();
             SND_PlaySoundNoPosition(0x45, 0xff);
         }
@@ -1217,13 +1325,13 @@ void handle_controls_input(gex::menu::Keys keys) {
         break;
     case kCtrlItemReset:
         if (press_confirm) {
-            if (g_controls_tab == kControlsTabController) {
-                gex_input_bindings_set_pad_preset(&s->bindings, GEX_PAD_PRESET_DEFAULT);
-                s->bindings.pad_deadzone = 30;
-                s->bindings.pad_stick_as_dpad = 1;
-                s->bindings.pad_trigger_threshold = 25;
+            if (controls_controller_tab()) {
+                gex_input_bindings_set_controller_preset(bindings, controls_profile(), GEX_PAD_PRESET_DEFAULT);
+                bindings->pad_deadzone = 30;
+                bindings->pad_stick_as_dpad = 1;
+                bindings->pad_trigger_threshold = 25;
             } else {
-                gex_input_bindings_set_kb_defaults(&s->bindings);
+                gex_input_bindings_set_kb_defaults(bindings);
             }
             gex_settings_apply_controls();
             mark_dirty();
@@ -1366,7 +1474,7 @@ void render_page(GXObject *gob) {
             const bool sel = (g_options_cursor == idx);
             switch (kVideoOptions[idx]) {
             case kVidOutputMode:
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WII)
                 draw_option_row(gob, row_y, sel, "Output\nmode", output_mode_label(s->output_mode), true);
 #endif
                 break;
@@ -1431,12 +1539,18 @@ void render_page(GXObject *gob) {
 
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Controls");
 
-        // Tab bar (Keyboard | Controller [| Touch]); active tab smoothly enlarges.
+        // The active tab smoothly enlarges.
         static const char *const kTabLabels[kControlsTabCount] = {
+#ifdef GEX_WII
+            "W + N",
+            "Gamecube",
+            "Classic",
+#else
             "Keyboard",
             "Controller",
 #ifdef GEX_ENABLE_TOUCH_CONTROLS
             "Touch",
+#endif
 #endif
         };
         const int visual_tab = (g_controls_tab_fade_state == kTabFadeOut) ? g_controls_pending_tab : g_controls_tab;
@@ -1504,12 +1618,9 @@ void render_page(GXObject *gob) {
 #endif
 
             if (!rendered_touch) {
-                const int device = (g_controls_tab == kControlsTabController) ? GEX_INPUT_DEVICE_CONTROLLER
-                                                                              : GEX_INPUT_DEVICE_KEYBOARD;
-                const ControlsRowDef *rows =
-                    (g_controls_tab == kControlsTabController) ? kControllerRows : kKeyboardRows;
-                const int row_count =
-                    (g_controls_tab == kControlsTabController) ? kControllerRowCount : kKeyboardRowCount;
+                const auto *bindings = gex_settings_controller_bindings(controls_profile());
+                const int device = controls_controller_tab() ? GEX_INPUT_DEVICE_CONTROLLER : GEX_INPUT_DEVICE_KEYBOARD;
+                const auto [rows, row_count] = controls_rows();
                 const int max_scroll = std::max(0, row_count - kCtrlMaxVisible);
 
                 if (g_options_cursor >= 0 && g_options_cursor < row_count)
@@ -1585,10 +1696,9 @@ void render_page(GXObject *gob) {
                         draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, label_wave,
                                   gex_input_action_name(row.action), true);
 
-                        const uint16_t *slots = (device == GEX_INPUT_DEVICE_CONTROLLER)
-                                                    ? s->bindings.pad[row.action]
-                                                    : s->bindings.kb[row.action];
-                        const int bind_count = gex_input_bindings_count(&s->bindings, device, row.action);
+                        const uint16_t *slots = (device == GEX_INPUT_DEVICE_CONTROLLER) ? bindings->pad[row.action]
+                                                                                        : bindings->kb[row.action];
+                        const int bind_count = gex_input_bindings_count(bindings, device, row.action);
                         const bool show_add = row_sel && g_controls_chip_editing && bind_count < GEX_BIND_MAX_SLOTS;
                         const int chip_count = bind_count + (show_add ? 1 : 0);
 
@@ -1621,8 +1731,7 @@ void render_page(GXObject *gob) {
                             const int box_y = glyph_top - pad_y;
                             const int box_h = (glyph_bot - glyph_top) + pad_y * 2;
                             for (int c = chip_count - 1; c >= 0; --c) {
-                                const char *chip_txt =
-                                    (c < bind_count) ? gex_input_code_name(device, slots[c]) : "+";
+                                const char *chip_txt = (c < bind_count) ? controls_code_name(device, slots[c]) : "+";
                                 const int tw = measure_text_fp(chip_txt, kCtrlChipScale10, kCtrlChipExtraGapFp);
                                 const int box_w = tw + kChipPadFp * 2;
                                 const int box_x = cursor_x - box_w;
@@ -1648,7 +1757,7 @@ void render_page(GXObject *gob) {
                         break;
                     }
                     case kCtrlItemPreset: {
-                        const int preset = gex_input_bindings_detect_pad_preset(&s->bindings);
+                        const int preset = gex_input_bindings_detect_controller_preset(bindings, controls_profile());
                         draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Preset", true);
                         draw_right_text(gob, kRightEdgeFp, row_y, kCtrlRowScale10, row_sel,
                                         gex_input_pad_preset_name(preset), true);
@@ -1656,9 +1765,9 @@ void render_page(GXObject *gob) {
                     }
                     case kCtrlItemDeadzone: {
                         char buf[8];
-                        std::snprintf(buf, sizeof(buf), "%d", s->bindings.pad_deadzone);
+                        std::snprintf(buf, sizeof(buf), "%d", bindings->pad_deadzone);
                         draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Deadzone", true);
-                        draw_mini_slider(row_y, row_sel, s->bindings.pad_deadzone, 244, row_squish_fp);
+                        draw_mini_slider(row_y, row_sel, bindings->pad_deadzone, 244, row_squish_fp);
                         draw_right_text(gob, 286 << 16, row_y + (1 << 16), kCtrlChipScale10, row_sel, buf, true);
 
                         // Live analog stick dot-in-box preview (14x14, squished with scroll)
@@ -1673,7 +1782,9 @@ void render_page(GXObject *gob) {
                                           static_cast<unsigned int>(gMenuHelpBoxTextOriginY));
                             int lx = 0, ly = 0;
                             gex_input_get_live_stick(&lx, &ly);
-                            const int dz_px = std::max(2, (s->bindings.pad_deadzone * 12) / 100);
+                            if (gex_input_controller_profile() != controls_profile())
+                                lx = ly = 0;
+                            const int dz_px = std::max(2, (bindings->pad_deadzone * 12) / 100);
                             const int dz_h =
                                 static_cast<int>((static_cast<std::int64_t>(dz_px << 16) * row_squish_fp) >> 16);
                             if (dz_h > 0) {
@@ -1693,13 +1804,13 @@ void render_page(GXObject *gob) {
                     case kCtrlItemStickDpad:
                         draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Stick DPad", true);
                         draw_right_text(gob, kRightEdgeFp, row_y, kCtrlRowScale10, row_sel,
-                                        on_off_label(s->bindings.pad_stick_as_dpad), true);
+                                        on_off_label(bindings->pad_stick_as_dpad), true);
                         break;
                     case kCtrlItemTrigger: {
                         char buf[8];
-                        std::snprintf(buf, sizeof(buf), "%d", s->bindings.pad_trigger_threshold);
+                        std::snprintf(buf, sizeof(buf), "%d", bindings->pad_trigger_threshold);
                         draw_text(gob, kLeftMarginFp, row_y, kCtrlRowScale10, row_sel, "Trigger", true);
-                        draw_mini_slider(row_y, row_sel, s->bindings.pad_trigger_threshold, 262, row_squish_fp);
+                        draw_mini_slider(row_y, row_sel, bindings->pad_trigger_threshold, 262, row_squish_fp);
                         draw_right_text(gob, kRightEdgeFp, row_y + (1 << 16), kCtrlChipScale10, row_sel, buf, true);
                         break;
                     }
@@ -1722,8 +1833,19 @@ void render_page(GXObject *gob) {
                 if (g_controls_status_frames > 0 && g_controls_status_msg[0] != '\0') {
                     draw_centered_text(gob, kCtrlFooterY, kCtrlChipScale10, true, g_controls_status_msg);
                 } else if (g_controls_chip_editing) {
+#ifdef GEX_WII
+                    char hint[64];
+                    const int profile = gex_input_controller_profile();
+                    const auto *active = gex_settings_controller_bindings(profile);
+                    std::snprintf(hint, sizeof(hint), "%s:Bind  %s:Clear",
+                                  controls_code_name(device, active->pad[GEX_BIND_MENU_CONFIRM][0], profile),
+                                  controls_code_name(device,
+                                                     profile == GEX_CONTROLLER_WII_NUNCHUK ? GEX_PAD_LT : GEX_PAD_WEST,
+                                                     profile));
+#else
                     const char *hint =
                         (device == GEX_INPUT_DEVICE_CONTROLLER) ? "A:Bind  X:Clear" : "Enter:Bind Del:Clear";
+#endif
                     draw_centered_text(gob, kCtrlFooterY, kCtrlChipScale10, false, hint);
                 }
             }
@@ -1734,8 +1856,7 @@ void render_page(GXObject *gob) {
         draw_centered_text(gob, kCtrlBackY, kSubItemScale10,
                            g_options_cursor == back_row && g_controls_modal == kControlsModalNone, "Back");
 
-        const int device = (g_controls_tab == kControlsTabController) ? GEX_INPUT_DEVICE_CONTROLLER
-                                                                      : GEX_INPUT_DEVICE_KEYBOARD;
+        const int device = controls_controller_tab() ? GEX_INPUT_DEVICE_CONTROLLER : GEX_INPUT_DEVICE_KEYBOARD;
         // Modal overlays (Capture / Overlap confirmation)
         if (g_controls_modal == kControlsModalCapture) {
             const int mx = (42 << 16) - gLevelM1PlayLevelStateFlag;
@@ -1769,8 +1890,7 @@ void render_page(GXObject *gob) {
             GFX_DrawRectHelper(mx, my + (92 << 16), 260 << 16, 2 << 16, 0x0000e820u, 0x1f001f00u);
 
             char line1[32];
-            std::snprintf(line1, sizeof(line1), "%s is bound to",
-                          gex_input_code_name(device, g_controls_pending_code));
+            std::snprintf(line1, sizeof(line1), "%s is bound to", controls_code_name(device, g_controls_pending_code));
             draw_centered_text(gob, 78 << 16, kCtrlChipScale10, false, line1);
             draw_centered_text(gob, 96 << 16, kSubItemScale10, false,
                                gex_input_action_name(g_controls_conflict_action));

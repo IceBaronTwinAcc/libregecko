@@ -468,7 +468,7 @@ bool ffmpeg_play_video(VideoWindow *window, const char *path, volatile int32_t *
             if (!sws.ctx || sws_width != w || sws_height != h || sws_fmt != pix_fmt) {
                 if (sws.ctx)
                     sws_freeContext(sws.ctx);
-                sws.ctx = sws_getContext(w, h, pix_fmt, w, h, AV_PIX_FMT_BGRA, SWS_POINT, nullptr, nullptr, nullptr);
+                sws.ctx = sws_getContext(w, h, pix_fmt, w, h, AV_PIX_FMT_RGB32, SWS_POINT, nullptr, nullptr, nullptr);
                 sws_width = w;
                 sws_height = h;
                 sws_fmt = pix_fmt;

@@ -49,6 +49,8 @@ ImageCacheEntry *gGobTextureCacheEntries = textures;
 int *gGraphicsGraphicsQueueSpriteDrawPacketsTable;
 unsigned short gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag;
 unsigned char *const gObject94OverlayPaletteA = nullptr, *const gObject94OverlayPaletteB = nullptr;
+unsigned char gPaletteOverlayDebugMessage[32]{};
+unsigned char *gCollisionEffectPalettePointers[4]{};
 
 void graphics_operation_secondary(GXObject *);
 GXObFrame *GOB_GetCurrentFrameOrReset(GXObject *) {

@@ -7,10 +7,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <vector>
 
 namespace {
 using gex::dc::NativeTextureMemory;
+
+void *allocate_aligned(std::size_t size) {
+    return ::operator new(size, std::align_val_t{32}, std::nothrow);
+}
+
+void release_aligned(void *page) {
+    ::operator delete(page, std::align_val_t{32});
+}
 
 struct Storage final : NativeTextureMemory::Storage {
     unsigned allocations = 0, releases = 0, writes = 0;
@@ -19,11 +28,11 @@ struct Storage final : NativeTextureMemory::Storage {
         if (allocations >= fail_after)
             return nullptr;
         ++allocations;
-        return std::aligned_alloc(32, size);
+        return allocate_aligned(size);
     }
     void release(void *page) override {
         ++releases;
-        std::free(page);
+        release_aligned(page);
     }
     void prepare_write(Rect16) override {}
     void write(void *destination, const void *source, std::size_t size) override {
@@ -256,8 +265,8 @@ bool test_incremental_views() {
     const std::uint16_t full[]{0, 256, 0, 256};
     const auto all = gex::dc::sampled_texture_blocks(full, full);
     for (int mode = 1; mode <= 2; ++mode) {
-        std::unique_ptr<std::uint8_t, decltype(&std::free)> view(
-            static_cast<std::uint8_t *>(std::aligned_alloc(32, 131072)), &std::free);
+        std::unique_ptr<std::uint8_t, decltype(&release_aligned)> view(
+            static_cast<std::uint8_t *>(allocate_aligned(131072)), &release_aligned);
         if (!view)
             return false;
         std::memset(view.get(), 0xa5, 131072);

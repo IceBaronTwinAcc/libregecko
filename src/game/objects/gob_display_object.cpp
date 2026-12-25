@@ -4,6 +4,7 @@
 #include "gex/engine/palette_source.h"
 #include "gex/engine/glob_runtime.h"
 #include "gex/engine/render_api.h"
+#include "gex/engine/sprite_image.h"
 #include "gex/game/globals.h"
 extern "C" GXObFrame *GOB_GetCurrentFrameOrReset(GXObject *);
 extern "C" void GOB_DisplayObject(GXObject *object) {
@@ -42,14 +43,15 @@ extern "C" void GOB_DisplayObject(GXObject *object) {
             GlobExtra *celEntry = *celList++;
             if (!celEntry)
                 return;
-            int *cel = reinterpret_cast<int *>(celEntry->image);
+            auto *cel = celEntry->image;
+            const auto image = gex::read_sprite_image_header(cel);
             unsigned int celFlags = celEntry->flags;
             unsigned int objectFlags = object->gob_flags;
-            int width = cel[0], height = cel[1];
-            if ((short)cel[5] == 0)
+            int width = image.width, height = image.height;
+            if (gex::archive_half(cel + 20) == 0)
                 continue;
             unsigned int packedOffset = celEntry->offset;
-            int x = (celFlags & 0x80000000) == 0 ? cel[2] : width - cel[2];
+            int x = (celFlags & 0x80000000) == 0 ? image.x_offset : width - image.x_offset;
             if ((objectFlags & 0x80000000) == 0)
                 x += (packedOffset & 0xffff0000) + screenX;
             else
@@ -64,7 +66,7 @@ extern "C" void GOB_DisplayObject(GXObject *object) {
                 if (width + x < viewportLeftFixed || x >= viewportRightFixed)
                     continue;
             }
-            int y = (celFlags & 0x40000000) == 0 ? cel[3] : height - cel[3];
+            int y = (celFlags & 0x40000000) == 0 ? image.y_offset : height - image.y_offset;
             if ((objectFlags & 0x40000000) == 0)
                 y += packedOffset * 0x10000 + screenY;
             else

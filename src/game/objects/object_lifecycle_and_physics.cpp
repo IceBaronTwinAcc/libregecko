@@ -11,6 +11,8 @@
 #include "gex/game/object_api.h"
 #include "gex/engine/script_api.h"
 #include "gex/game/player_api.h"
+#include "gex/engine/palette_source.h"
+#include "gex/engine/archive_file.h"
 
 #include "gex/engine/script_api.h"
 
@@ -254,7 +256,6 @@ extern "C" void GOB_ResetState(GXObject *object) {
 
 // --- gob_rezzify_object ---
 extern "C" void *GOB_GetCurrentFrameOrReset(GXObject *);
-extern "C" void RezzifyPLUT(void *);
 
 extern "C" void GOB_RezzifyObject(GXObject *object) {
     if (object->gob_currentFrameIndex < 0)
@@ -269,7 +270,7 @@ extern "C" void GOB_RezzifyObject(GXObject *object) {
         return;
 
     if (object->plut() != 0) {
-        RezzifyPLUT(object->plut());
+        RezzifyPLUT(object->plut(), gex::palette_override_encoding(object->plut()));
         return;
     }
 
@@ -280,7 +281,7 @@ extern "C" void GOB_RezzifyObject(GXObject *object) {
     while (*drawEntryCursor != nullptr) {
         drawEntry = *drawEntryCursor;
         drawEntryCursor += 1;
-        if (*reinterpret_cast<int *>(drawEntry->image) > 0)
-            RezzifyPLUT(drawEntry->palette);
+        if (static_cast<int32_t>(gex::archive_word(drawEntry->image)) > 0)
+            RezzifyPLUT(drawEntry->palette, VramPixelEncoding::little_endian);
     }
 }

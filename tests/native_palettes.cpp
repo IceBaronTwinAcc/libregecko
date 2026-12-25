@@ -15,6 +15,10 @@ static TestOverlayPalette gObject94OverlayPaletteAStorage{{0x00, 0x00, 0xff, 0xf
     gObject94OverlayPaletteBStorage{{0x00, 0x00, 0xff, 0xff}, {}};
 unsigned char *const gObject94OverlayPaletteA = gObject94OverlayPaletteAStorage.colors;
 unsigned char *const gObject94OverlayPaletteB = gObject94OverlayPaletteBStorage.colors;
+unsigned char gPaletteOverlayDebugMessage[32]{};
+static unsigned char collision_palettes[4][36]{};
+unsigned char *gCollisionEffectPalettePointers[4] = {collision_palettes[0], collision_palettes[1],
+                                                     collision_palettes[2], collision_palettes[3]};
 }
 
 namespace {
@@ -61,7 +65,10 @@ int main() {
     good &= gex::archive_word(small.header) == 0xffffff00u && gex::archive_word(large.header) == 0xffffff01u;
     good &= gex::palette_override_encoding(small.colors) == VramPixelEncoding::native &&
             gex::palette_override_encoding(gObject94OverlayPaletteA) == VramPixelEncoding::little_endian &&
-            gex::palette_override_encoding(gObject94OverlayPaletteB) == VramPixelEncoding::little_endian;
+            gex::palette_override_encoding(gObject94OverlayPaletteB) == VramPixelEncoding::little_endian &&
+            gex::palette_override_encoding(gPaletteOverlayDebugMessage) == VramPixelEncoding::little_endian;
+    for (const auto *palette : gCollisionEffectPalettePointers)
+        good &= gex::palette_override_encoding(palette + 4) == VramPixelEncoding::little_endian;
     if (!good)
         std::fputs("Packed-to-native palette adjustment regression\n", stderr);
     return good ? 0 : 1;
