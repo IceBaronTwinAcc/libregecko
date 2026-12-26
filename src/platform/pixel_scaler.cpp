@@ -9,6 +9,19 @@
 #include <cstring>
 #include <vector>
 
+#ifdef GEX_WIIU
+#include "sdl2/thread_local.h"
+// CafeOS RPX files do not support the compiler's native TLS relocations.
+#define GEX_FILTER_LOCAL(type, name, ...)                                                                              \
+    static gex::SdlThreadLocal<type> name##_storage;                                                                   \
+    auto &name = name##_storage.get(__VA_ARGS__)
+#else
+#define GEX_FILTER_LOCAL(type, name, ...)                                                                              \
+    static thread_local type name {                                                                                    \
+        __VA_ARGS__                                                                                                    \
+    }
+#endif
+
 #if defined(__EMSCRIPTEN_PTHREADS__)
 #include <atomic>
 #include <cstdio>
@@ -268,8 +281,12 @@ class FilterWorker {
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
             changed_.wait(lock, [this, seen_gen] { return generation_ != seen_gen || stop_; });
-            if (stop_)
+            if (stop_) {
+#ifdef GEX_WIIU
+                SDL_TLSCleanup();
+#endif
                 return;
+            }
             seen_gen = generation_;
             lock.unlock();
             run_chunks();
@@ -297,10 +314,10 @@ class FilterWorker {
 };
 
 FilterWorker *filter_worker() {
-    static thread_local const int target_threads = std::min(4, available_cpus());
+    GEX_FILTER_LOCAL(const int, target_threads, std::min(4, available_cpus()));
     if (target_threads < 2)
         return nullptr;
-    static thread_local FilterWorker worker(target_threads);
+    GEX_FILTER_LOCAL(FilterWorker, worker, target_threads);
     return &worker;
 }
 #endif
@@ -407,8 +424,8 @@ inline void scale2x_block(const std::uint32_t *edges, const std::uint32_t *color
 
 void upscale_scale2x(const std::uint32_t *src, const std::uint32_t *edges, int w, int h, std::uint32_t *dst) {
     constexpr int border = 1;
-    static thread_local std::vector<std::uint32_t> padded;
-    static thread_local std::vector<std::uint32_t> padded_colors;
+    GEX_FILTER_LOCAL(std::vector<std::uint32_t>, padded);
+    GEX_FILTER_LOCAL(std::vector<std::uint32_t>, padded_colors);
     build_padded_source<border>(edges ? edges : src, w, h, padded);
     const auto *color_base = padded.data();
     if (edges && edges != src) {
@@ -493,7 +510,7 @@ void upscale_xbrz_rows(const std::uint32_t *pbase, int w, std::uint8_t *bm, std:
     // Precompute NE and SE diagonal distances in a 3-row rolling L1 buffer so each
     // diagonal pair is evaluated once instead of 5x per corner.
     const int diag_stride = w + 3; // dx in [-2..w] -> index dx + 2
-    static thread_local std::vector<std::int16_t> diag_buf;
+    GEX_FILTER_LOCAL(std::vector<std::int16_t>, diag_buf);
     const std::size_t need_diag = static_cast<std::size_t>(diag_stride) * 6;
     if (diag_buf.size() < need_diag)
         diag_buf.resize(need_diag);
@@ -685,8 +702,8 @@ void upscale_xbrz_rows(const std::uint32_t *pbase, int w, std::uint8_t *bm, std:
 }
 
 void upscale_xbrz_2x(const std::uint32_t *src, int w, int h, std::uint32_t *dst, bool parallel) {
-    static thread_local std::vector<std::uint32_t> padded;
-    static thread_local std::vector<std::uint8_t> blend_mask;
+    GEX_FILTER_LOCAL(std::vector<std::uint32_t>, padded);
+    GEX_FILTER_LOCAL(std::vector<std::uint8_t>, blend_mask);
     build_padded_source(src, w, h, padded);
     blend_mask.resize(static_cast<std::size_t>(w) * h);
     const std::uint32_t *pbase = padded.data() + 2 * (w + 4) + 2;
@@ -826,7 +843,7 @@ void deband_frame(const std::uint32_t *src, int w, int h, std::uint32_t *dst, bo
     if (!src || !dst || w <= 0 || h <= 0)
         return;
 
-    static thread_local std::vector<std::uint32_t> tmp;
+    GEX_FILTER_LOCAL(std::vector<std::uint32_t>, tmp);
     tmp.resize(static_cast<std::size_t>(w) * h);
     std::uint32_t *mid = tmp.data();
 

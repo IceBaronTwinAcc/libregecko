@@ -87,6 +87,30 @@
       }
     },
     {
+      "name": "wiiu",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/wiiu",
+      "toolchainFile": "${sourceDir}/cmake/wiiu.cmake",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "GEX_PLATFORM_BACKEND": "SDL2",
+        "GEX_RENDERER_BACKEND": "SOFTWARE"
+      }
+    },
+    {
+      "name": "gamecube",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/gamecube",
+      "toolchainFile": "${sourceDir}/cmake/gamecube.cmake",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "GEX_PLATFORM_BACKEND": "GAMECUBE",
+        "GEX_RENDERER_BACKEND": "SOFTWARE"
+      }
+    },
+    {
       "name": "dreamcast",
       "inherits": "retail-data",
       "generator": "Ninja",
@@ -101,6 +125,14 @@
     }
   ],
   "buildPresets": [
+    {
+      "name": "wiiu",
+      "configurePreset": "wiiu"
+    },
+    {
+      "name": "gamecube",
+      "configurePreset": "gamecube"
+    },
     {
       "name": "wii",
       "configurePreset": "wii"

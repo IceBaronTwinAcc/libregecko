@@ -18,6 +18,19 @@ constexpr int texture_width = 640, texture_height = 480;
 class WiiVideoWindow final : public gex::VideoWindow {
   public:
     bool init() {
+#ifdef GEX_GAMECUBE
+        switch (SYS_GetVideoMode()) {
+        case SYS_VIDEO_PAL:
+            render_mode = TVEurgb60Hz240Ds;
+            break;
+        case SYS_VIDEO_MPAL:
+            render_mode = TVMpal240Ds;
+            break;
+        default:
+            render_mode = TVNtsc240Ds;
+            break;
+        }
+#else
         switch (CONF_GetVideo()) {
         case CONF_VIDEO_PAL:
             render_mode = TVEurgb60Hz240Ds;
@@ -29,6 +42,7 @@ class WiiVideoWindow final : public gex::VideoWindow {
             render_mode = TVNtsc240Ds;
             break;
         }
+#endif
         mode = &render_mode;
         for (auto &buffer : buffers) {
             buffer = SYS_AllocateFramebuffer(mode);
@@ -138,7 +152,11 @@ class WiiVideoWindow final : public gex::VideoWindow {
     }
 
     void set_aspect_ratio(int aspect) override {
+#ifdef GEX_GAMECUBE
+        display_wide = aspect == GEX_ASPECT_16_9;
+#else
         display_wide = CONF_GetAspectRatio() == CONF_ASPECT_16_9;
+#endif
         const bool content_wide = aspect == GEX_ASPECT_16_9 || (aspect == GEX_ASPECT_DISPLAY && display_wide);
         gex_renderer_set_viewport_width(content_wide ? 398 : 320);
         viewport = {};

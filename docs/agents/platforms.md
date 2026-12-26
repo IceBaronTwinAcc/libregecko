@@ -14,6 +14,8 @@ Read this when modifying platform-specific code or adding a new target platform.
 | WebAssembly | `SDL2` (Emscripten) | `web/gex_boot.js` (variant selection, import, persistence), `src/platform/launcher.cpp` | `gex_web_threaded.js` + `.wasm`, `gex_web.js` + `.wasm` fallback |
 | Sega Dreamcast | `DREAMCAST` (`CUSTOM` renderer) | `src/platform/dreamcast/*` | `gex_dc.elf` |
 | Nintendo Wii / Wii U Wii mode | `WII` (`SOFTWARE` renderer) | `src/platform/wii/*` | `Gex.elf`, `boot.dol` |
+| Nintendo GameCube (experimental) | `GAMECUBE` (`SOFTWARE` renderer) | Shared `src/platform/wii/*`, with Wii Remote APIs excluded | `Gex.elf`, `boot.dol` |
+| Nintendo Wii U (native, experimental) | `SDL2` (`SOFTWARE` renderer) | `src/platform/wiiu/main.cpp`, shared `src/platform/sdl2/*` | `Gex.elf`, `Gex.rpx`, `Gex.wuhb` |
 | Headless / CI | `NULL` | `src/platform/null/*`, `asset_picker_stub.cpp`, `launcher.cpp` | `gex` |
 
 ## Adjusting an Existing Platform

@@ -34,6 +34,23 @@ void SdlGamepad::refresh() {
     }
     const int count = SDL_NumJoysticks();
     for (int i = 0; i < count; ++i) {
+#ifdef GEX_WIIU
+        // The official Wii U driver exposes a shared button layout, but no SDL controller mapping.
+        if (!SDL_IsGameController(i)) {
+            char guid[33]{}, mapping[512]{};
+            const char *name = SDL_JoystickNameForIndex(i);
+            if (!name)
+                continue;
+            SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(i), guid, sizeof(guid));
+            std::snprintf(mapping, sizeof(mapping),
+                          "%s,%s,a:b0,b:b1,x:b2,y:b3,leftstick:b4,rightstick:b5,"
+                          "leftshoulder:b6,rightshoulder:b7,lefttrigger:b8,righttrigger:b9,"
+                          "start:b10,back:b11,dpleft:b12,dpup:b13,dpright:b14,dpdown:b15,"
+                          "leftx:a0,lefty:a1,rightx:a2,righty:a3,",
+                          guid, name);
+            SDL_GameControllerAddMapping(mapping);
+        }
+#endif
         if (!SDL_IsGameController(i))
             continue;
         controller = SDL_GameControllerOpen(i);
@@ -45,7 +62,11 @@ void SdlGamepad::refresh() {
 
 bool SdlGamepad::handle_event(const SDL_Event &event) {
     if (event.type != SDL_CONTROLLERDEVICEADDED && event.type != SDL_CONTROLLERDEVICEREMOVED &&
-        event.type != SDL_CONTROLLERDEVICEREMAPPED)
+        event.type != SDL_CONTROLLERDEVICEREMAPPED
+#ifdef GEX_WIIU
+        && event.type != SDL_JOYDEVICEADDED && event.type != SDL_JOYDEVICEREMOVED
+#endif
+    )
         return false;
     refresh();
     return true;

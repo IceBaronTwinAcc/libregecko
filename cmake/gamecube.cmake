@@ -1,0 +1,8 @@
+if(NOT DEFINED DEVKITPRO)
+    if(DEFINED ENV{DEVKITPRO})
+        set(DEVKITPRO "$ENV{DEVKITPRO}")
+    else()
+        set(DEVKITPRO "/opt/devkitpro")
+    endif()
+endif()
+include("${DEVKITPRO}/cmake/GameCube.cmake")

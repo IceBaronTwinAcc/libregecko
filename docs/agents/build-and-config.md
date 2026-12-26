@@ -16,7 +16,7 @@ SDKs before changing application code.
 
 ## Core CMake Options
 
-- `GEX_PLATFORM_BACKEND`: `AUTO` | `SDL2` | `UWP` | `DREAMCAST` | `WII` | `NULL`.
+- `GEX_PLATFORM_BACKEND`: `AUTO` | `SDL2` | `UWP` | `DREAMCAST` | `WII` | `GAMECUBE` | `NULL`.
 - `GEX_RENDERER_BACKEND`: `SOFTWARE` by default, `CUSTOM` by default on Dreamcast.
 - `GEX_ENABLE_FFMPEG`: controls FFmpeg on Linux/SDL2, Win32, UWP, and macOS. Android and Emscripten detect it regardless of that option. In either case, all five static archives (`libavformat.a`, `libavcodec.a`, `libswscale.a`, `libswresample.a`, `libavutil.a`) must exist under the target-specific prefix. Check the configure log and the relevant branch of `CMakeLists.txt`. Dreamcast uses libmpeg2; `NULL` uses neither.
 - `GEX_WASM_THREADS`: on by default for Emscripten. Build `OFF` in a separate directory for the browser fallback. Each variant needs matching FFmpeg archives when FMV playback is included.
@@ -32,6 +32,8 @@ SDKs before changing application code.
 | `mingw` | 64-bit Windows cross-build (`cmake/mingw-x64.cmake`). |
 | `dreamcast` | Sega Dreamcast (`DREAMCAST` + `CUSTOM` renderer, KOS toolchain). |
 | `wii` | Nintendo Wii (`WII` + `SOFTWARE` renderer, official devkitPro toolchain, RelWithDebInfo). |
+| `gamecube` | Experimental Nintendo GameCube (`GAMECUBE` + `SOFTWARE`, shared libogc PAL). |
+| `wiiu` | Experimental native Wii U (`SDL2` + `SOFTWARE`, official wut/SDL2 toolchain). |
 
 Non-preset build directory names are conventions, not presets. For staging and
 testing final artifacts, see [Packaging & Release](release-and-packaging.md).

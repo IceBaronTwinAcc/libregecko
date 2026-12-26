@@ -5,7 +5,7 @@
 #include "gex/platform/pixel_scaler.h"
 #include "gamepad.h"
 #include "touch_overlay.h"
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU)
 #include "app_icon_data.h"
 #endif
 #ifdef __ANDROID__
@@ -27,7 +27,7 @@ extern "C" int gCelDrawInHalfStep;
 
 namespace {
 
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU)
 void apply_window_icon(SDL_Window *window) {
     constexpr int size = gex::sdl::kAppIconSize;
     constexpr std::size_t total_pixels = static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
@@ -172,6 +172,13 @@ class SdlWindow final : public gex::VideoWindow {
             return false;
         }
         fullscreen = true;
+#elif defined(GEX_WIIU)
+        (void)init_logical_w;
+        (void)window_flags;
+        window = SDL_CreateWindow("Gex", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 0, 0, SDL_WINDOW_FULLSCREEN);
+        if (!window)
+            return false;
+        fullscreen = true;
 #elif defined(__EMSCRIPTEN__)
         window = SDL_CreateWindow("Gex", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                   init_logical_w * 2, height * 2, window_flags);
@@ -219,11 +226,13 @@ class SdlWindow final : public gex::VideoWindow {
             return false;
 
         gamepad.init();
+#ifndef GEX_WIIU
         gex::sdl::touch_overlay().init();
+#endif
         gex_settings_apply_controls();
 #ifdef __ANDROID__
         gex::android::init_input();
-#else
+#elif !defined(GEX_WIIU)
         SDL_StartTextInput();
 #endif
         return true;
@@ -231,7 +240,9 @@ class SdlWindow final : public gex::VideoWindow {
 
     gex::InputFrame read_actions(bool sample_primary) override {
         gex::InputFrame frame = gex::VideoWindow::read_actions(sample_primary);
+#ifndef GEX_WIIU
         gex::sdl::touch_overlay().merge_input(sample_primary, frame);
+#endif
 #ifdef __ANDROID__
         if (gex::android::consume_back_trigger())
             frame.character = 0x1b;
@@ -263,10 +274,12 @@ class SdlWindow final : public gex::VideoWindow {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT)
                 return false;
+#ifndef GEX_WIIU
             if (touch.handle_event(event, winW, winH, outW, outH)) {
                 need_repaint = true;
                 continue;
             }
+#endif
             if (gamepad.handle_event(event)) {
                 if (event.type == SDL_CONTROLLERDEVICEADDED || event.type == SDL_CONTROLLERDEVICEREMOVED) {
                     touch.refresh_device_state();
@@ -283,7 +296,7 @@ class SdlWindow final : public gex::VideoWindow {
                 need_repaint = true;
                 continue;
             }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(GEX_WIIU)
             if (event.type == SDL_APP_WILLENTERBACKGROUND) {
                 keyboard().focus(false);
                 touch.release_all_inputs();
@@ -343,7 +356,7 @@ class SdlWindow final : public gex::VideoWindow {
             }
         }
         const bool is_editing = touch.editing();
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU)
         if (is_editing != was_editing) {
             SDL_ShowCursor((is_editing || !fullscreen) ? SDL_ENABLE : SDL_DISABLE);
         }
@@ -535,7 +548,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void set_output_mode(int mode) override {
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(GEX_WIIU)
         (void)mode;
         return;
 #else
@@ -679,7 +692,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void set_windowed_scale(int scale) override {
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(GEX_WIIU)
         (void)scale;
         return;
 #else
@@ -703,10 +716,14 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void toggle_fullscreen() {
+#ifdef GEX_WIIU
+        return;
+#else
         const int next_mode = fullscreen ? GEX_OUTPUT_WINDOWED : GEX_OUTPUT_FULLSCREEN_WINDOW;
         gex_settings_mut()->output_mode = next_mode;
         gex_settings_save();
         set_output_mode(next_mode);
+#endif
     }
 
     void present_renderer() {
@@ -719,7 +736,12 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void present_with_overlay(int outW, int outH) {
+#ifdef GEX_WIIU
+        (void)outW;
+        (void)outH;
+#else
         gex::sdl::touch_overlay().render(renderer, outW, outH);
+#endif
         present_renderer();
     }
 

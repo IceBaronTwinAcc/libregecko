@@ -88,6 +88,10 @@ enum ControlsTab {
     kControlsTabGamecube = 1,
     kControlsTabClassic = 2,
     kControlsTabCount = 3,
+#elif defined(GEX_GAMECUBE) || defined(GEX_WIIU)
+    kControlsTabKeyboard = -1,
+    kControlsTabController = 0,
+    kControlsTabCount = 1,
 #else
     kControlsTabKeyboard = 0,
     kControlsTabController = 1,
@@ -181,7 +185,7 @@ char g_controls_status_msg[32]{};
 int g_controls_status_frames = 0;
 
 bool controls_controller_tab() {
-#ifdef GEX_WII
+#ifdef GEX_CONSOLE
     return true;
 #else
     return g_controls_tab == kControlsTabController;
@@ -192,6 +196,8 @@ int controls_profile() {
 #ifdef GEX_WII
     constexpr int profiles[] = {GEX_CONTROLLER_WII_NUNCHUK, GEX_CONTROLLER_GAMECUBE, GEX_CONTROLLER_WII_CLASSIC};
     return profiles[g_controls_tab];
+#elif defined(GEX_GAMECUBE)
+    return GEX_CONTROLLER_GAMECUBE;
 #else
     return GEX_CONTROLLER_SHARED;
 #endif
@@ -205,7 +211,7 @@ struct ControlsRows {
 ControlsRows controls_rows() {
     if (!controls_controller_tab())
         return {kKeyboardRows, kKeyboardRowCount};
-#ifdef GEX_WII
+#if defined(GEX_WII) || defined(GEX_GAMECUBE)
     if (controls_profile() != GEX_CONTROLLER_GAMECUBE) {
         static constexpr auto digital_rows = [] {
             std::array<ControlsRowDef, kControllerRowCount - 1> rows{};
@@ -222,7 +228,7 @@ ControlsRows controls_rows() {
 }
 
 const char *controls_code_name(int device, uint32_t code, int profile = controls_profile()) {
-#ifdef GEX_WII
+#if defined(GEX_WII) || defined(GEX_GAMECUBE)
     if (code) {
         if (profile == GEX_CONTROLLER_WII_NUNCHUK) {
             switch (code) {
@@ -627,7 +633,7 @@ void draw_volume_slider(GXObject *gob, int y_fp, bool selected, int volume_pct) 
     draw_right_text(gob, kRightEdgeFp, y_fp, kSubItemScale10, selected, buf);
 }
 
-#if !defined(__DREAMCAST__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WII)
+#if !defined(__DREAMCAST__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_CONSOLE)
 const char *output_mode_label(int mode) {
     switch (mode) {
     case GEX_OUTPUT_EXCLUSIVE_FULLSCREEN:
@@ -702,7 +708,10 @@ constexpr VideoOptionId kVideoOptions[] = {
     kVidOutputMode,    kVidAspectRatio, kVidImageFit, kVidScalingFilter,
     kVidUpscaleFilter, kVidDeband,      kVidFramerate, kVidVsync,
     kVidPerfOverlay,
-#elif defined(GEX_WII)
+#elif defined(GEX_WIIU)
+    kVidAspectRatio, kVidImageFit,  kVidScalingFilter, kVidUpscaleFilter,
+    kVidDeband,      kVidFramerate, kVidVsync,         kVidPerfOverlay,
+#elif defined(GEX_WII) || defined(GEX_GAMECUBE)
     kVidAspectRatio,
     kVidFramerate,
     kVidPerfOverlay,
@@ -767,6 +776,12 @@ const char *touch_haptics_label(int haptics) {
 }
 #endif
 
+#ifdef GEX_GAMECUBE
+constexpr int kGameplayFirstOption = 2;
+#else
+constexpr int kGameplayFirstOption = 0;
+#endif
+
 int item_count_for_page(int page) {
     switch (page) {
     case kPageRoot:
@@ -788,7 +803,7 @@ int item_count_for_page(int page) {
         return 1;
 #endif
     case kPageGameplay:
-        return 5; // Company logos, Intro, Hints in levels, Hints on level map, Back
+        return 5 - kGameplayFirstOption;
     default:
         return 1;
     }
@@ -818,6 +833,8 @@ void reset_controls_ui_state(bool select_active_device) {
         g_controls_tab = profile == GEX_CONTROLLER_GAMECUBE      ? kControlsTabGamecube
                          : profile == GEX_CONTROLLER_WII_CLASSIC ? kControlsTabClassic
                                                                  : kControlsTabController;
+#elif defined(GEX_GAMECUBE) || defined(GEX_WIIU)
+        g_controls_tab = kControlsTabController;
 #else
         g_controls_tab = (gex_input_last_device() == GEX_INPUT_DEVICE_CONTROLLER) ? kControlsTabController
                                                                                   : kControlsTabKeyboard;
@@ -1067,6 +1084,7 @@ void adjust_audio_option(int row, int delta) {
 }
 
 void adjust_gameplay_option(int row) {
+    row += kGameplayFirstOption;
     GexSettings *s = gex_settings_mut();
     if (row == 0)
         s->company_logos = s->company_logos ? 0 : 1;
@@ -1482,7 +1500,7 @@ void render_page(GXObject *gob) {
             const bool sel = (g_options_cursor == idx);
             switch (kVideoOptions[idx]) {
             case kVidOutputMode:
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WII)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_CONSOLE)
                 draw_option_row(gob, row_y, sel, "Output\nmode", output_mode_label(s->output_mode), true);
 #endif
                 break;
@@ -1553,6 +1571,10 @@ void render_page(GXObject *gob) {
             "Nunchuck",
             "Gamecube",
             "Classic",
+#elif defined(GEX_GAMECUBE)
+            "Gamecube",
+#elif defined(GEX_WIIU)
+            "Controller",
 #else
             "Keyboard",
             "Controller",
@@ -1841,7 +1863,7 @@ void render_page(GXObject *gob) {
                 if (g_controls_status_frames > 0 && g_controls_status_msg[0] != '\0') {
                     draw_centered_text(gob, kCtrlFooterY, kCtrlChipScale10, true, g_controls_status_msg);
                 } else if (g_controls_chip_editing) {
-#ifdef GEX_WII
+#if defined(GEX_WII) || defined(GEX_GAMECUBE)
                     char hint[64];
                     const int profile = gex_input_controller_profile();
                     const auto *active = gex_settings_controller_bindings(profile);
@@ -1935,12 +1957,17 @@ void render_page(GXObject *gob) {
     if (g_options_page == kPageGameplay) {
         draw_centered_text(gob, kTitleY, kTitleScale10, false, "Misc.");
 
+#ifdef GEX_GAMECUBE
+        constexpr int row_y[] = {80, 118};
+#else
         constexpr int row_y[] = {56, 94, 118, 156};
         draw_option_row(gob, row_y[0] << 16, g_options_cursor == 0, "Company\nlogos", on_off_label(s->company_logos));
         draw_option_row(gob, row_y[1] << 16, g_options_cursor == 1, "Intro", on_off_label(s->intro));
-        draw_option_row(gob, row_y[2] << 16, g_options_cursor == 2, "Hints in\nlevels", on_off_label(s->hints_in_levels));
-        draw_option_row(gob, row_y[3] << 16, g_options_cursor == 3, "Hints on\nlevel map",
-                        on_off_label(s->hints_on_level_map));
+#endif
+        draw_option_row(gob, row_y[2 - kGameplayFirstOption] << 16, g_options_cursor == 2 - kGameplayFirstOption,
+                        "Hints in\nlevels", on_off_label(s->hints_in_levels));
+        draw_option_row(gob, row_y[3 - kGameplayFirstOption] << 16, g_options_cursor == 3 - kGameplayFirstOption,
+                        "Hints on\nlevel map", on_off_label(s->hints_on_level_map));
 
         const int back_row = item_count_for_page(kPageGameplay) - 1;
         draw_centered_text(gob, kBackY, kSubItemScale10, g_options_cursor == back_row, "Back");

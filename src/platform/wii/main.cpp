@@ -6,7 +6,9 @@
 
 #include <fat.h>
 #include <gccore.h>
+#ifdef GEX_WII
 #include <wiiuse/wpad.h>
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -21,14 +23,21 @@ void SND_Destroy();
 int main(int argc, char **argv) {
     VIDEO_Init();
     PAD_Init();
+#ifdef GEX_WII
     WPAD_Init();
+#endif
 
     auto window = gex::VideoWindow::create();
     if (!window || !fatInitDefault())
         return 1;
 
     const char *asset_directory = nullptr;
-    int skip_intro = 0;
+    int skip_intro =
+#ifdef GEX_GAMECUBE
+        1;
+#else
+        0;
+#endif
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--skip-intro") == 0)
             skip_intro = 1;
@@ -44,7 +53,21 @@ int main(int argc, char **argv) {
     };
     bool loaded = asset_directory && load_assets(asset_directory);
     if (!asset_directory) {
-        for (const char *directory : {"sd:/apps/gex/Gex", "usb:/apps/gex/Gex", "sd:/Gex", "usb:/Gex"}) {
+        for (const char *directory : {
+#ifdef GEX_GAMECUBE
+                 "carda:/apps/gex/Gex",
+                 "cardb:/apps/gex/Gex",
+                 "sd2:/apps/gex/Gex",
+                 "carda:/Gex",
+                 "cardb:/Gex",
+                 "sd2:/Gex",
+#else
+                 "sd:/apps/gex/Gex",
+                 "usb:/apps/gex/Gex",
+                 "sd:/Gex",
+                 "usb:/Gex",
+#endif
+             }) {
             if ((loaded = load_assets(directory)))
                 break;
         }

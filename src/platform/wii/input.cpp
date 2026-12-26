@@ -2,7 +2,9 @@
 #include "gex/game/input_bindings.h"
 
 #include <gccore.h>
+#ifdef GEX_WII
 #include <wiiuse/wpad.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -11,19 +13,26 @@ namespace {
 
 u32 gamecube_connected{};
 
+#ifdef GEX_WII
 void stick(gex::GamepadState &pad, const joystick_t &stick) {
     constexpr float radians = 3.14159265358979323846f / 180;
     const float magnitude = std::clamp(stick.mag, 0.0f, 1.0f) * 32767;
     pad.x = static_cast<int>(std::sin(stick.ang * radians) * magnitude);
     pad.y = -static_cast<int>(std::cos(stick.ang * radians) * magnitude);
 }
+#endif
 
 } // namespace
 
 bool gex::wii::scan_controllers() {
+#ifdef GEX_WII
     WPAD_ScanPads();
+#endif
     gamecube_connected = PAD_ScanPads();
-    if ((WPAD_ButtonsDown(0) & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) ||
+    if (
+#ifdef GEX_WII
+        (WPAD_ButtonsDown(0) & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) ||
+#endif
         (PAD_ButtonsHeld(0) & (PAD_TRIGGER_Z | PAD_BUTTON_START)) == (PAD_TRIGGER_Z | PAD_BUTTON_START)) {
         gex_post_window_close();
         return false;
@@ -35,6 +44,7 @@ std::optional<gex::GamepadState> gex::wii::read_gamepad(unsigned id) {
     if (id >= 4)
         return std::nullopt;
     GamepadState pad;
+#ifdef GEX_WII
     u32 type;
     if (WPAD_Probe(id, &type) == WPAD_ERR_NONE) {
         const auto buttons = WPAD_ButtonsHeld(id);
@@ -96,6 +106,7 @@ std::optional<gex::GamepadState> gex::wii::read_gamepad(unsigned id) {
         }
         return pad;
     }
+#endif
     if (!(gamecube_connected & (1u << id)))
         return std::nullopt;
     pad.profile = GEX_CONTROLLER_GAMECUBE;

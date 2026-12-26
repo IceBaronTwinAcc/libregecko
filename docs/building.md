@@ -15,11 +15,14 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 - **Wii:** devkitPro's `wii-dev` group, including devkitPPC, libogc, and
   libfat-ogc. The toolchain defaults to `/opt/devkitpro`; override `DEVKITPRO`
   in the environment or CMake cache when installed elsewhere.
+- **GameCube:** devkitPPC, libogc, libfat-ogc, and `gamecube-cmake`.
+- **Native Wii U:** devkitPPC, `wut`, `wiiu-sdl2`, `wiiu-cmake`, and `wut-tools`.
+  Export `DEVKITPRO` when configuring and building (normally `/opt/devkitpro`).
 
 ## Backend Configuration
 
-- **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `UWP`, `DREAMCAST`, `WII`, or `NULL`:
-  - `AUTO` selects `DREAMCAST` or `WII` with the corresponding toolchain and `SDL2` otherwise, including desktop Windows.
+- **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `UWP`, `DREAMCAST`, `WII`, `GAMECUBE`, or `NULL`:
+  - `AUTO` selects `DREAMCAST`, `WII`, or `GAMECUBE` with the corresponding toolchain and `SDL2` otherwise, including native Wii U and desktop Windows.
   - `NULL` discards video frames and PCM output while advancing playback, with no SDL2, X11, or Win32 dependencies.
 - **`GEX_RENDERER_BACKEND`** is independent of `GEX_PLATFORM_BACKEND`:
   - `SOFTWARE` (default except on Dreamcast) links the built-in software rasterizer.
@@ -250,6 +253,83 @@ devkitPPC's linked GCC runtime and newlib also retain their own runtime
 exceptions and per-component notices. This table is an inventory for the
 verified SDK, not a substitute for shipping the required license texts
 and corresponding source with a public binary release.
+
+### Native Wii U (Experimental)
+
+This is a native CafeOS application, not the Wii-mode DOL. It uses official
+devkitPro SDL2 for GX2 presentation, GamePad/Pro/controller input, audio, and
+application lifecycle handling; the software renderer and game remain shared.
+
+```sh
+export DEVKITPRO=/opt/devkitpro
+# Use an unmodified FFmpeg 7.1.1 source tree; this builds only the original AVI decoders.
+sh tools/build_wiiu_ffmpeg.sh /path/to/FFmpeg-7.1.1
+cmake --preset wiiu
+cmake --build --preset wiiu -j4
+```
+
+Outputs are `build/wiiu/Gex.elf`, `Gex.rpx`, and `Gex.wuhb`. WUHB packaging
+contains no retail files. Place the user's retail directory, including
+`GEX.exe`, under SD `wiiu/apps/gex/Gex/` or `Gex/`. wut mounts the card at
+`/vol/external01`; saves/settings default to the selected retail directory.
+Movie playback uses the minimal static FFmpeg build when its five archives
+are available. Output remains fullscreen even with desktop settings files.
+
+CafeOS cannot load the scaler's native compiler TLS relocations. Wii U
+instead uses SDL TLS, including explicit cleanup for C++ worker threads.
+`sdl-thread-local-filters` exercises that path on desktop, checking isolation,
+destructors, and serial/parallel pixel equality. Wii U PAL compilation disables
+if-conversion, preserving reference-count checks as branches and traps rather
+than conditional `tw` instructions that Cemu misinterprets as breakpoints.
+
+```sh
+python tools/wiiu_cemu_smoke.py --sd-image bin/Wii/Debug/dolphin/sd.raw
+```
+
+The runner requires Cemu, GDB with PowerPC/Python support, Xvfb, xdotool,
+mtools, and Pillow. It creates an isolated, muted profile under
+`bin/WiiU/Debug`, forces X11 inside Xvfb, and removes Wayland environment
+variables so no window appears on the user's desktop. It checks SDL frames,
+GamePad title-to-hub input, SD settings persistence, and engine/audio/TLS
+cleanup before entering SDL's video shutdown. It runs the interpreter, not a
+performance benchmark. Cemu 2.6's ProcUI exit loop does not complete the SDL
+return-to-menu handoff; physical hardware must verify that handoff, suspend/
+resume, audio quality, movie playback, and sustained gameplay.
+
+New linked dependencies are [wut](https://github.com/devkitPro/wut/blob/master/LICENSE.txt)
+and SDL2 (both zlib-style licenses; retain their component notices).
+The installed SDL2 notice is
+`$DEVKITPRO/portlibs/wiiu/share/licenses/SDL2/LICENSE.txt`.
+The minimal FFmpeg configuration retains the LGPL-2.1-or-later obligations
+listed above, including corresponding source and static relinking materials.
+wut-tools is a GPLv2 host packaging tool, not bundled runtime code.
+Retain the devkitPPC/newlib runtime notices as for Wii.
+
+### GameCube (Initial Bring-up)
+
+```sh
+cmake --preset gamecube
+cmake --build --preset gamecube -j4
+```
+
+Outputs are `build/gamecube/Gex.elf` and `boot.dol`. This target shares Wii's
+GX 240p display, PAD controllers, ASND audio, and FAT storage, with Wii Remote
+and Wii configuration calls compiled out. It uses the existing GameCube
+bindings and exits with Z + Start.
+
+Retail files are read from `apps/gex/Gex/` or `Gex/` on a libfat SD adapter
+mounted as `carda:`, `cardb:`, or `sd2:`. Saves/settings use that FAT volume.
+Memory-card save support and FMV are not implemented in this initial target;
+company-logo/intro options are hidden and startup movies are skipped.
+The linked libogc/ASND/libfat dependencies retain the applicable Wii notices
+above; the GameCube target does not link wiiuse or FFmpeg.
+
+The DOL cross-build is verified, not full-game compatibility. Standard
+Dolphin does not emulate an SD Gecko/SD2SP2 EXI adapter, so the Wii SD-image
+runner cannot establish GameCube retail loading. Physical hardware must
+verify adapter compatibility, level-loading heap pressure within 24 MB main
+RAM, frame pacing, and shutdown. Do not increase emulated RAM or overclock
+to substitute for these checks.
 
 ### Hosting the Web Build
 
