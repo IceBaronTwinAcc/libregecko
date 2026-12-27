@@ -19,6 +19,7 @@ for each artifact.
 | Windows / Xbox (UWP) | Stage `Gex.exe`, `Gex.winmd`, `uwp/AppxManifest.xml`, and its referenced assets. Deploy the Microsoft.VCLibs.140.00 x64 framework (14.0.33519.0 or newer), not ordinary desktop CRT DLLs. Preserve identity/publisher and test a signed install on Windows/Xbox. |
 | WebAssembly | Stage [both WebAssembly variants](../building.md#hosting-the-web-build) alongside `web/`. Test folder import, persistence, filtered rendering on the threaded build, and the serial fallback. Do not preload retail assets. |
 | Dreamcast | `gex_dc.elf` is a build output, not a ready retail-data-free disc image. Verify the intended distribution format separately from any private emulator/hardware test image containing local game files. |
+| Native Wii U | Use `bin/WiiU/<configuration>/Gex.wuhb` for Aroma. Keep the raw ELF/RPX under `build/wiiu`; retail assets stay separate on the user's SD card. |
 
 ## Release Gates
 
@@ -105,6 +106,23 @@ archive/signature checks do not establish full Windows manifest validation
 or runtime correctness. Openappx's optional `[sign]` extra is not needed
 for this osslsigncode workflow.
 
+Use forward slashes in manifest image paths to match the package part names.
+Xbox rejected backslash paths with `0x80070003` for the splash-screen image,
+even though the image was present and openappx inspection passed. A resource
+index is not needed for these direct image references.
+
+Increment the manifest version when replacing a deployed build. Reusing the
+same version during hardware diagnostics left stale payloads and caused
+activation error `0x80073cf0`; a versioned update launched successfully without
+deleting LocalState or changing the package family.
+
+For deployment, the Xbox Device Portal UI uses each uploaded filename as its
+multipart field name, including dependencies. Openappx 0.7.0's Python uploader
+instead uses `file` for every field, and its installation-state response can
+be stale. Use the console's UI upload format, check the actual native deployment
+result and package registration, and verify application activation separately.
+Neither upload acceptance nor a lone installation `Success` proves startup.
+
 The Microsoft framework package comes with the C++ UWP tools under
 `Microsoft SDKs/Windows Kits/10/ExtensionSDKs/Microsoft.VCLibs/14.0/Appx/Retail/x64`.
 For sideloading, supply that framework as an installation dependency; Store
@@ -114,6 +132,24 @@ redistribution terms, and include SDL2/FFmpeg notices and matching source.
 SDL2's NonXAML bootstrap calls `SDL_WinRTRunApp` from `WinMain`; retain the
 existing `GexApp` manifest entry and generated WinMD rather than substituting
 the full-trust desktop entry point. The app remains AppContainer/UWP.
+
+The UWP build stages three SDL2 WinRT source adaptations under
+`build/uwp-x64/sdl2-winrt` through `tools/prepare_sdl2_winrt.py`, without
+modifying the SDL2 checkout. Xbox does not expose `CoreApplication.Exiting`
+or `CoreWindow.CustomProperties` as expected by SDL2, and its optional
+`GamepadAdded` subscription returned `E_NOINTERFACE`. The adaptation avoids
+the Xbox-only exit subscription, tracks Xbox window activation locally, and
+tolerates only that confirmed unavailable gamepad interface on Xbox.
+Other subscription errors and non-Xbox behavior remain unchanged. The
+generator fails if the upstream source layout no longer matches its edits.
+The generated files retain SDL2's license and mark the adaptation.
+
+Xbox also raised an asynchronous `E_NOINTERFACE` from
+`Windows.Devices.Enumeration` while SDL's WASAPI backend waited for endpoint
+watchers during intro playback. Skip those watchers on Xbox only: opening the
+default WASAPI endpoint uses `MediaDevice` and `ActivateAudioInterfaceAsync`
+without enumerating devices. Keep real audio output and non-Xbox enumeration;
+do not substitute dummy audio in production.
 
 Native openappx avoids the current Wine environment's SDK MakeAppx failure.
 SDK 10.0.26100.9457's native argument parser requires Wine's unimplemented

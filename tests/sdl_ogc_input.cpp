@@ -2,21 +2,22 @@
 #include "gex/game/settings.h"
 
 #include <cstdio>
+#include <utility>
 
 namespace {
 
 #if SDL_VERSION_ATLEAST(2, 24, 0)
 class VirtualController {
   public:
-    explicit VirtualController(Uint16 product) {
+    explicit VirtualController(Uint16 product, const char *name = "OGC input fixture", bool wiiu = false) {
         SDL_VirtualJoystickDesc desc{};
         desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-        desc.naxes = 6;
-        desc.nbuttons = 15;
-        desc.nhats = 1;
+        desc.naxes = wiiu ? 4 : 6;
+        desc.nbuttons = wiiu ? 16 : 15;
+        desc.nhats = wiiu ? 0 : 1;
         desc.vendor_id = 0x057e;
         desc.product_id = product;
-        desc.name = "OGC input fixture";
+        desc.name = name;
         const int index = SDL_JoystickAttachVirtualEx(&desc);
         if (index >= 0)
             joystick = SDL_JoystickOpen(index);
@@ -46,6 +47,133 @@ class VirtualController {
     SDL_Joystick *joystick{};
 };
 
+#ifdef GEX_TEST_WIIU_INPUT
+bool test_input() {
+    using gex::Action;
+    using gex::action;
+    auto *settings = gex_settings_mut();
+    gex_input_bindings_set_defaults(&settings->bindings);
+    auto *remote = gex_settings_controller_bindings_mut(GEX_CONTROLLER_WII_NUNCHUK);
+    gex_input_bindings_set_defaults(remote);
+    gex_input_bindings_set_controller_preset(remote, GEX_CONTROLLER_WII_NUNCHUK, GEX_PAD_PRESET_DEFAULT);
+    remote->pad_trigger_threshold = 100;
+    settings->pause_on_controller_disconnect = 0;
+    gex::Keyboard keyboard;
+    keyboard.focus(true);
+    gex::SdlInputBackend input(keyboard, false, true);
+    if (!input.init())
+        return false;
+    VirtualController gamepad(0x1201, "WiiU Gamepad", true);
+    VirtualController nunchuk(0x1202, "Wii Remote #1 and Nunchuk", true);
+    if (!gamepad.joystick || !nunchuk.joystick)
+        return false;
+    const auto poll = [&] {
+        input.pump();
+        return input.poll(true);
+    };
+    bool ok = true;
+    const auto check = [&](bool condition, const char *name) {
+        if (!condition)
+            std::fprintf(stderr, "Wii U SDL input failed: %s\n", name);
+        ok &= condition;
+    };
+    poll();
+    for (const auto &entry :
+         {std::pair<int, Action>{0, Action::Lash}, {1, Action::Jump}, {2, Action::Run}, {3, Action::Whip}}) {
+        gamepad.button(entry.first, true);
+        const auto frame = poll();
+        check(frame.primary == action(entry.second), "swapped gameplay face buttons");
+        check(frame.character == (entry.first == 0 ? '\r' : entry.first == 1 ? 0x1b : 0), "unchanged A/B menu buttons");
+        check(gex_input_controller_profile() == GEX_CONTROLLER_SHARED, "idle Nunchuk does not steal active profile");
+        gamepad.button(entry.first, false);
+        poll();
+    }
+    for (const auto &entry :
+         {std::pair<int, Action>{0, Action::Jump}, {1, Action::Run}, {2, Action::Whip}, {3, Action::Lash}}) {
+        nunchuk.button(entry.first, true);
+        const auto frame = poll();
+        check(frame.primary == action(entry.second), "Wii-compatible A/B/Z/C gameplay");
+        check(frame.character == (entry.first == 0   ? '\r'
+                                  : entry.first == 1 ? 0x1b
+                                                     : 0),
+              "Wii-compatible A/B menu controls");
+        check(gex_input_controller_profile() == GEX_CONTROLLER_WII_NUNCHUK, "active Nunchuk profile");
+        check(input.skip_pressed(), "Nunchuk can skip movies with GamePad connected");
+        check(gex_input_get_live_actions(GEX_INPUT_DEVICE_CONTROLLER) != 0, "empty slots preserve live telemetry");
+        nunchuk.button(entry.first, false);
+        poll();
+    }
+    check(gex_input_get_live_actions(GEX_INPUT_DEVICE_CONTROLLER) == 0, "released inputs clear live actions");
+    nunchuk.button(13, true);
+    auto frame = poll();
+    check(frame.primary == action(Action::Up) && frame.direction == gex::MenuDirection::Up, "Nunchuk D-pad");
+    nunchuk.button(13, false);
+    poll();
+    nunchuk.axis(1, -25000);
+    frame = poll();
+    check(frame.primary == action(Action::Up) && frame.direction == gex::MenuDirection::Up, "Nunchuk stick");
+    nunchuk.axis(1, 0);
+    poll();
+
+    std::uint32_t captured{};
+    gex_input_capture_controller(GEX_CONTROLLER_SHARED);
+    nunchuk.button(3, true);
+    poll();
+    check(!gex_input_capture_poll(&captured), "Controller capture excludes Nunchuk");
+    nunchuk.button(3, false);
+    poll();
+    gamepad.button(2, true);
+    poll();
+    check(gex_input_capture_poll(&captured) && captured == GEX_PAD_WEST, "Controller capture accepts GamePad");
+    gex_input_capture_cancel();
+    gamepad.button(2, false);
+    poll();
+    gex_input_capture_controller(GEX_CONTROLLER_WII_NUNCHUK);
+    gamepad.button(0, true);
+    poll();
+    check(!gex_input_capture_poll(&captured), "Nunchuk capture excludes GamePad");
+    gamepad.button(0, false);
+    poll();
+    nunchuk.button(2, true);
+    poll();
+    check(gex_input_capture_poll(&captured) && captured == GEX_PAD_LT, "Nunchuk Z capture ignores analog threshold");
+    gex_input_capture_cancel();
+    nunchuk.button(2, false);
+    poll();
+    check(gex_input_bindings_apply(remote, GEX_INPUT_DEVICE_CONTROLLER, GEX_BIND_JUMP, 0, GEX_PAD_RB,
+                                   GEX_OVERLAP_REPLACE),
+          "independent Nunchuk remapping");
+    nunchuk.button(7, true);
+    check(poll().primary == action(Action::Jump), "Nunchuk custom binding");
+    nunchuk.button(7, false);
+    poll();
+    gamepad.button(1, true);
+    check(poll().primary == action(Action::Jump), "Nunchuk edits preserve Controller bindings");
+    gamepad.button(1, false);
+    poll();
+    VirtualController pro(0x1203, "WiiU Pro Controller #2", true);
+    poll();
+    pro.button(1, true);
+    check(poll().primary == action(Action::Jump) && gex_input_controller_profile() == GEX_CONTROLLER_SHARED,
+          "other controllers share bindings while GamePad remains connected");
+    pro.button(1, false);
+    poll();
+    nunchuk.button(1, true);
+    poll();
+    gamepad.detach();
+    frame = poll();
+    check(frame.primary == action(Action::Run) && !frame.character &&
+              gex_input_controller_profile() == GEX_CONTROLLER_WII_NUNCHUK,
+          "device removal reindexes without phantom menu presses");
+    nunchuk.button(1, false);
+    poll();
+    nunchuk.button(0, true);
+    check(poll().character == '\r', "Nunchuk accepts new menu press after reindex");
+    nunchuk.button(0, false);
+    poll();
+    return ok;
+}
+#else
 bool test_input() {
     using gex::Action;
     using gex::action;
@@ -206,6 +334,7 @@ bool test_input() {
     check(!quit.pump(), "windowless quit event");
     return ok;
 }
+#endif
 #endif
 
 } // namespace

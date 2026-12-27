@@ -51,7 +51,8 @@ void GamepadActions::disconnect() {
     gex_input_set_live_actions(GEX_INPUT_DEVICE_CONTROLLER, 0);
 }
 
-void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primary, InputFrame &frame) {
+void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primary, InputFrame &frame,
+                           bool active_only) {
     if (disconnect_pending) {
 #ifdef __DREAMCAST__
         constexpr bool pause_on_disconnect = true;
@@ -63,14 +64,14 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
         disconnect_pending = false;
     }
     if (!state) {
-        gex_input_set_live_stick(0, 0);
-        gex_input_set_live_actions(GEX_INPUT_DEVICE_CONTROLLER, 0);
+        if (!active_only) {
+            gex_input_set_live_stick(0, 0);
+            gex_input_set_live_actions(GEX_INPUT_DEVICE_CONTROLLER, 0);
+        }
         return;
     }
     auto pad = *state;
     const auto &bindings = *gex_settings_controller_bindings(pad.profile);
-    gex_input_set_controller_profile(pad.profile);
-    gex_input_set_live_stick(pad.x, pad.y);
 
     const int trig_thresh = (bindings.pad_trigger_threshold * 32767) / 100;
     if (pad.lt > trig_thresh)
@@ -95,13 +96,19 @@ void GamepadActions::merge(std::optional<GamepadState> state, bool sample_primar
     const auto pressed = awaiting_replacement ? 0u : (pad.buttons & ~previous);
     awaiting_replacement = false;
     previous = pad.buttons;
+    const int deadzone = (bindings.pad_deadzone * 32767) / 100;
+    if (active_only && !pad.buttons && pad.x >= -deadzone && pad.x <= deadzone && pad.y >= -deadzone &&
+        pad.y <= deadzone)
+        return;
+    gex_input_set_controller_profile(pad.profile);
+    gex_input_set_live_stick(pad.x, pad.y);
     if (!frame.focused)
         return;
 
     if (gex_input_capture_active()) {
         const int profile = gex_input_capture_controller_profile();
         if (gex_input_capture_device() == GEX_INPUT_DEVICE_CONTROLLER && pressed != 0 &&
-            (profile == GEX_CONTROLLER_SHARED || profile == pad.profile)) {
+            (profile == pad.profile || (!active_only && profile == GEX_CONTROLLER_SHARED))) {
             for (unsigned bit = 0; bit < 20; ++bit) {
                 const unsigned mask = 1u << bit;
                 if (pressed & mask) {

@@ -9,6 +9,10 @@
 #include <cstring>
 #include <vector>
 
+#ifdef __WIIU__
+#include <coreinit/core.h>
+#endif
+
 #ifdef GEX_WIIU
 #include "sdl2/thread_local.h"
 // CafeOS RPX files do not support the compiler's native TLS relocations.
@@ -180,7 +184,10 @@ FilterWorker *filter_worker() {
 }
 #elif !defined(__DREAMCAST__) && !defined(__EMSCRIPTEN__)
 int available_cpus() {
-#ifdef __linux__
+#ifdef __WIIU__
+    // devkitPPC's hardware_concurrency() returns zero despite the three Espresso cores.
+    return std::max(1, static_cast<int>(OSGetCoreCount()));
+#elif defined(__linux__)
     cpu_set_t allowed;
     if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
         const int count = CPU_COUNT(&allowed);
@@ -314,7 +321,12 @@ class FilterWorker {
 };
 
 FilterWorker *filter_worker() {
-    GEX_FILTER_LOCAL(const int, target_threads, std::min(2, available_cpus()));
+#ifdef __WIIU__
+    constexpr int max_threads = 3;
+#else
+    constexpr int max_threads = 2;
+#endif
+    GEX_FILTER_LOCAL(const int, target_threads, std::min(max_threads, available_cpus()));
     if (target_threads < 2)
         return nullptr;
     GEX_FILTER_LOCAL(FilterWorker, worker, target_threads);
@@ -563,10 +575,8 @@ void upscale_xbrz_rows(const std::uint32_t *pbase, int w, std::uint8_t *bm, std:
                 continue;
 
             const int xi = x + 2;
-            const int dist_H_F =
-                ne_cur[xi - 1] + ne_prev[xi] + ne_next[xi] + ne_cur[xi + 1] + 4 * ne_cur[xi];
-            const int dist_E_I =
-                se_cur[xi - 1] + se_next[xi] + se_prev[xi] + se_cur[xi + 1] + 4 * se_cur[xi];
+            const int dist_H_F = ne_cur[xi - 1] + ne_prev[xi] + ne_next[xi] + ne_cur[xi + 1] + 4 * ne_cur[xi];
+            const int dist_E_I = se_cur[xi - 1] + se_next[xi] + se_prev[xi] + se_cur[xi + 1] + 4 * se_cur[xi];
 
             if (dist_H_F < dist_E_I) {
                 const std::uint8_t mode = (18 * dist_H_F < 5 * dist_E_I) ? kBlendDominant : kBlendNormal;

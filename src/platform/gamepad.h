@@ -45,7 +45,7 @@ struct GamepadState {
 
 class GamepadActions {
   public:
-    void merge(std::optional<GamepadState> state, bool sample_primary, InputFrame &frame);
+    void merge(std::optional<GamepadState> state, bool sample_primary, InputFrame &frame, bool active_only = false);
     void disconnect();
 
   private:

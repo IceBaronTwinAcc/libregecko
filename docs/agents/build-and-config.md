@@ -49,6 +49,8 @@ testing final artifacts, see [Packaging & Release](release-and-packaging.md).
 - CMake target `gex_web` → outputs `gex_web_threaded.js` + `.wasm` by default, or `gex_web.js` + `.wasm` with `GEX_WASM_THREADS=OFF`.
 - CMake target `gex_dc` → outputs `gex_dc.elf`.
 - CMake target `gex_wii` → outputs `Gex.elf` and `boot.dol` through `ogc_create_dol`.
+- CMake target `gex_wiiu` → outputs `Gex.elf` and `Gex.rpx` under `build/wiiu`;
+  `gex_wiiu_wuhb` packages `bin/WiiU/<configuration>/Gex.wuhb`.
 - CMake target `main` (Android) → outputs `libmain.so`.
 
 ## Build Pitfalls (Do Not Break These)

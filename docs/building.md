@@ -386,17 +386,68 @@ cmake --preset wiiu
 cmake --build --preset wiiu -j4
 ```
 
-Outputs are `build/wiiu/Gex.elf`, `Gex.rpx`, and `Gex.wuhb`. WUHB packaging
-contains no retail files. Place the user's retail directory, including
+Raw outputs are `build/wiiu/Gex.elf` and `build/wiiu/Gex.rpx`. The WUHB
+package is written to `bin/WiiU/<configuration>/Gex.wuhb`
+(`bin/WiiU/RelWithDebInfo/Gex.wuhb` with the preset above) and contains no
+retail files. Place the user's retail directory, including
 `GEX.exe`, under SD `wiiu/apps/gex/Gex/` or `Gex/`. wut mounts the card at
 `/vol/external01`; saves/settings default to the selected retail directory.
 Movie playback uses the minimal static FFmpeg build when its five archives
 are available. Output remains fullscreen even with desktop settings files.
 
+The WUHB uses the existing character-and-gradient app artwork; `wuhbtool`
+resizes it to **128×128**. Startup artwork comes from the supplied
+`assets/wiiu/splash.png` banner for the **1280×720 TV splash** and
+`assets/wiiu/drc-splash.png` for the **854×480 DRC/GamePad splash**.
+Both images retain their original size and pixels and are bundled through the native
+`wut_create_wuhb` helper's `TVSPLASH` and `DRCSPLASH` arguments.
+
+Controls have separate **Controller** and **Nunchuck** tabs. Controller bindings
+apply to the GamePad and all other devices except Wii Remote + Nunchuck.
+Its default gameplay face buttons are B for jump, Y for whip, A for lash,
+and X for run; A/B menu confirm/back remain unchanged. Nunchuck defaults
+match Wii: A for jump, B for run, Z for whip, and C for lash.
+Connected devices can provide input without disconnecting the GamePad;
+binding capture is restricted to the selected profile. Existing saved
+bindings are preserved; use **Reset defaults** in Controller to apply the
+new gameplay layout to an existing settings file.
+
+Sharp bilinear uses an RGBA intermediate render target on Wii U to match
+GX2 colour-buffer writes, while CPU framebuffer uploads remain ARGB.
+Debanding and xBRZ obtain the native core count through `OSGetCoreCount`
+and can use the caller plus two persistent helpers. devkitPPC's
+`std::thread::hardware_concurrency()` returns zero; relying on it previously
+disabled filter workers. Filter mathematics and quality are unchanged.
+Actual sustained performance still requires hardware measurements.
+
+#### Native TV output and analog scaling
+
+The current SDL2 Wii U backend follows the system TV mode, allocates scan
+buffers for it, and presents to both TV and GamePad. Its SDL display-mode
+and window-size setters are no-ops: requesting another SDL resolution does
+not switch the physical signal. Game image-fit settings affect rendering
+inside that output, not the scan mode.
+
+Native wut exposes `AVMSetTVScanResolution`, port/aspect-ratio controls,
+`AVMSetTVUnderScan` (values below `0x15`), and `GX2SetTVScale`.
+Thus a per-game output/scaling implementation is possible in principle,
+including analog ports, but would need cable-compatible modes, checked
+return values, scan-buffer recreation, and restoration on exit and lifecycle
+transitions. It should not write persistent AVM system configuration.
+The documented resolution enum includes 480i/480p and PAL 576i/576p,
+but not 240p; these declarations do not prove every port supports every mode.
+Composite/SCART and component constraints must be verified on hardware.
+PAL/50 Hz mode reporting also has documented AVM getter limitations;
+SDL currently advertises 60 Hz and does not explicitly handle 576i.
+No physical output changes are made by this port.
+
 CafeOS cannot load the scaler's native compiler TLS relocations. Wii U
 instead uses SDL TLS, including explicit cleanup for C++ worker threads.
 `sdl-thread-local-filters` exercises that path on desktop, checking isolation,
-destructors, and serial/parallel pixel equality. Wii U PAL compilation disables
+destructors, native core-count selection, and serial/parallel pixel equality.
+The optional `gex_wiiu_video_test` target builds a synthetic, retail-free RPX
+checking nearest/sharp-bilinear primary colours and native serial/parallel
+debanding/xBRZ equality. Wii U PAL compilation disables
 if-conversion, preserving reference-count checks as branches and traps rather
 than conditional `tw` instructions that Cemu misinterprets as breakpoints.
 

@@ -8,8 +8,8 @@ namespace gex {
 
 class SdlGamepad {
   public:
-    explicit SdlGamepad(unsigned slot = 0, bool ogc = false, bool prefer_remote = true)
-        : slot(slot), ogc(ogc), prefer_remote(prefer_remote) {}
+    explicit SdlGamepad(unsigned slot = 0, bool ogc = false, bool prefer_remote = true, bool wiiu = false)
+        : slot(slot), ogc(ogc), prefer_remote(prefer_remote), wiiu(wiiu) {}
     ~SdlGamepad();
     SdlGamepad(const SdlGamepad &) = delete;
     SdlGamepad &operator=(const SdlGamepad &) = delete;
@@ -19,10 +19,10 @@ class SdlGamepad {
     std::optional<GamepadState> read() const;
     bool exit_pressed() const;
     void set_rumble(float intensity, std::uint32_t duration_ms);
-    void merge(bool sample_primary, InputFrame &frame) {
+    void merge(bool sample_primary, InputFrame &frame, bool active_only = false) {
         if (controller && !connected())
             refresh();
-        actions.merge(read(), sample_primary, frame);
+        actions.merge(read(), sample_primary, frame, active_only);
     }
     bool skip_pressed() const {
         const auto state = read();
@@ -35,7 +35,7 @@ class SdlGamepad {
     bool initialized{};
     GamepadActions actions;
     unsigned slot{};
-    bool ogc{}, prefer_remote{true};
+    bool ogc{}, prefer_remote{true}, wiiu{};
     int profile{};
 };
 

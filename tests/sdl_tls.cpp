@@ -10,6 +10,7 @@
 
 namespace {
 std::atomic<int> destroyed{0};
+std::atomic<int> core_queries{0};
 
 struct State {
     explicit State(int initial) : value(initial) {}
@@ -19,6 +20,11 @@ struct State {
     int value;
 };
 } // namespace
+
+extern "C" unsigned OSGetCoreCount() {
+    ++core_queries;
+    return 3;
+}
 
 int main() {
     SDL_SetMainReady();
@@ -60,6 +66,7 @@ int main() {
         thread.join();
         passed &= matched;
     }
+    passed &= core_queries > 0;
     SDL_TLSCleanup();
     SDL_Quit();
     std::puts(passed ? "SDL TLS isolation, cleanup and parallel filters PASS" : "SDL TLS/filter failure");

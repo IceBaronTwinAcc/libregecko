@@ -480,8 +480,13 @@ class SdlWindow final : public gex::VideoWindow {
             SDL_DestroyTexture(sharp_target);
             sharp_target = nullptr;
         }
-        sharp_target =
-            SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, targetWidth, targetHeight);
+#ifdef GEX_WIIU
+        // GX2 writes RGBA colour buffers; ARGB's sampling swizzle would be applied a second time.
+        constexpr Uint32 target_format = SDL_PIXELFORMAT_RGBA8888;
+#else
+        constexpr Uint32 target_format = SDL_PIXELFORMAT_ARGB8888;
+#endif
+        sharp_target = SDL_CreateTexture(renderer, target_format, SDL_TEXTUREACCESS_TARGET, targetWidth, targetHeight);
         if (!sharp_target)
             return false;
 #if SDL_VERSION_ATLEAST(2, 0, 12)

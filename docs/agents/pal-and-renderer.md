@@ -27,7 +27,7 @@ Read this when editing `include/gex/platform/` or shared files in `src/platform/
 
 ### 2. Pixel Scaler & Debanding Pipeline (`src/platform/pixel_scaler.cpp`)
 - Debanding (`bilateral-2p`) runs **before** 2× pixel-art upscaling on the native-resolution RGB framebuffer, never after upscaling. Scale2x tests color equality on the original pixels and takes output colors from the debanded pixels.
-- Debanding and xBRZ can split a frame's rows between the caller and one persistent worker when multiple CPUs are available. Both stripes finish before the caller can upload the frame. On threaded WebAssembly, keep SDL on the browser thread and yield via Asyncify while waiting for the filter worker. Single-core devices, small frames, Dreamcast, and the WebAssembly fallback use the serial path; Scale2x stays serial.
+- Debanding and xBRZ can split a frame's rows between the caller and one persistent worker when multiple CPUs are available; native Wii U uses `OSGetCoreCount` and up to two helpers. All stripes finish before the caller can upload the frame. On threaded WebAssembly, keep SDL on the browser thread and yield via Asyncify while waiting for the filter worker. Single-core devices, small frames, Dreamcast, and the WebAssembly fallback use the serial path; Scale2x stays serial.
 - When changing image options, trace `src/game/ui/options_menu.cpp` through `src/game/core/settings.cpp` to the affected `VideoWindow` implementations. Do not assume a filter is used by every backend or by FMV presentation.
 - Any new filter or shader algorithm must be license-compatible with `GPL-2.0-or-later`; report its attribution details to the user (see [licensing-and-branding.md](licensing-and-branding.md)).
 

@@ -138,11 +138,18 @@ void gex_input_bindings_set_pad_preset(GexInputBindings *b, int preset) {
         break;
     case GEX_PAD_PRESET_DEFAULT:
     default:
+#ifdef GEX_WIIU
+        set_slots(b->pad[GEX_BIND_JUMP], GEX_PAD_EAST);
+        set_slots(b->pad[GEX_BIND_WHIP], GEX_PAD_NORTH);
+        set_slots(b->pad[GEX_BIND_LASH], GEX_PAD_SOUTH, GEX_PAD_LB, GEX_PAD_LT);
+        set_slots(b->pad[GEX_BIND_RUN], GEX_PAD_WEST, GEX_PAD_RB, GEX_PAD_RT);
+#else
         /* Default LibreGecko layout: A=Jump, X=Whip, B/LB/LT=Lash, Y/RB/RT=Run */
         set_slots(b->pad[GEX_BIND_JUMP], GEX_PAD_SOUTH);
         set_slots(b->pad[GEX_BIND_WHIP], GEX_PAD_WEST);
         set_slots(b->pad[GEX_BIND_LASH], GEX_PAD_EAST, GEX_PAD_LB, GEX_PAD_LT);
         set_slots(b->pad[GEX_BIND_RUN], GEX_PAD_NORTH, GEX_PAD_RB, GEX_PAD_RT);
+#endif
         break;
     }
 

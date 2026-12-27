@@ -88,7 +88,12 @@ enum ControlsTab {
     kControlsTabGamecube = 1,
     kControlsTabClassic = 2,
     kControlsTabCount = 3,
-#elif defined(GEX_GAMECUBE) || defined(GEX_WIIU)
+#elif defined(GEX_WIIU)
+    kControlsTabKeyboard = -1,
+    kControlsTabController = 0,
+    kControlsTabNunchuk = 1,
+    kControlsTabCount = 2,
+#elif defined(GEX_GAMECUBE)
     kControlsTabKeyboard = -1,
     kControlsTabController = 0,
     kControlsTabCount = 1,
@@ -198,6 +203,8 @@ int controls_profile() {
     return profiles[g_controls_tab];
 #elif defined(GEX_GAMECUBE)
     return GEX_CONTROLLER_GAMECUBE;
+#elif defined(GEX_WIIU)
+    return g_controls_tab == kControlsTabNunchuk ? GEX_CONTROLLER_WII_NUNCHUK : GEX_CONTROLLER_SHARED;
 #else
     return GEX_CONTROLLER_SHARED;
 #endif
@@ -211,8 +218,13 @@ struct ControlsRows {
 ControlsRows controls_rows() {
     if (!controls_controller_tab())
         return {kKeyboardRows, kKeyboardRowCount};
-#if defined(GEX_WII) || defined(GEX_GAMECUBE)
-    if (controls_profile() != GEX_CONTROLLER_GAMECUBE) {
+#if defined(GEX_WII) || defined(GEX_GAMECUBE) || defined(GEX_WIIU)
+#ifdef GEX_WIIU
+    const bool digital_controls = controls_profile() == GEX_CONTROLLER_WII_NUNCHUK;
+#else
+    const bool digital_controls = controls_profile() != GEX_CONTROLLER_GAMECUBE;
+#endif
+    if (digital_controls) {
         static constexpr auto digital_rows = [] {
             std::array<ControlsRowDef, kControllerRowCount - 1> rows{};
             int index = 0;
@@ -228,7 +240,11 @@ ControlsRows controls_rows() {
 }
 
 const char *controls_code_name(int device, uint32_t code, int profile = controls_profile()) {
-#if defined(GEX_WII) || defined(GEX_GAMECUBE)
+#if defined(GEX_WII) || defined(GEX_GAMECUBE) || defined(GEX_WIIU)
+#ifdef GEX_WIIU
+    if (profile != GEX_CONTROLLER_WII_NUNCHUK)
+        return gex_input_code_name(device, code);
+#endif
     if (code) {
         if (profile == GEX_CONTROLLER_WII_NUNCHUK) {
             switch (code) {
@@ -833,7 +849,10 @@ void reset_controls_ui_state(bool select_active_device) {
         g_controls_tab = profile == GEX_CONTROLLER_GAMECUBE      ? kControlsTabGamecube
                          : profile == GEX_CONTROLLER_WII_CLASSIC ? kControlsTabClassic
                                                                  : kControlsTabController;
-#elif defined(GEX_GAMECUBE) || defined(GEX_WIIU)
+#elif defined(GEX_WIIU)
+        g_controls_tab =
+            gex_input_controller_profile() == GEX_CONTROLLER_WII_NUNCHUK ? kControlsTabNunchuk : kControlsTabController;
+#elif defined(GEX_GAMECUBE)
         g_controls_tab = kControlsTabController;
 #else
         g_controls_tab = (gex_input_last_device() == GEX_INPUT_DEVICE_CONTROLLER) ? kControlsTabController
@@ -1575,6 +1594,7 @@ void render_page(GXObject *gob) {
             "Gamecube",
 #elif defined(GEX_WIIU)
             "Controller",
+            "Nunchuck",
 #else
             "Keyboard",
             "Controller",
@@ -1863,7 +1883,7 @@ void render_page(GXObject *gob) {
                 if (g_controls_status_frames > 0 && g_controls_status_msg[0] != '\0') {
                     draw_centered_text(gob, kCtrlFooterY, kCtrlChipScale10, true, g_controls_status_msg);
                 } else if (g_controls_chip_editing) {
-#if defined(GEX_WII) || defined(GEX_GAMECUBE)
+#if defined(GEX_WII) || defined(GEX_GAMECUBE) || defined(GEX_WIIU)
                     char hint[64];
                     const int profile = gex_input_controller_profile();
                     const auto *active = gex_settings_controller_bindings(profile);

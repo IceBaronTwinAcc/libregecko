@@ -42,6 +42,8 @@ void gex::uwp::initialize_runtime() {
                 return S_OK;
             });
         close_registered = SUCCEEDED(window->add_Closed(handler.Get(), &close_token));
+        // First-run dialogs precede SDL's event pump and its activation handler.
+        window->Activate();
     }
     SDL_AddEventWatch(watch_close, nullptr);
 }

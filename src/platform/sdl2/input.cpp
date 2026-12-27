@@ -68,7 +68,7 @@ bool gex::SdlInputBackend::init() {
         SDL_setenv("SDL_WII_JOYSTICK_SIDEWAYS", "0", 1);
         SDL_SetHintWithPriority(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0", SDL_HINT_OVERRIDE);
     }
-    for (unsigned i = 0; i < (ogc ? gamepads.size() : 1); ++i)
+    for (unsigned i = 0; i < controller_count(); ++i)
         if (!gamepads[i].init())
             return false;
     return !ogc || gamecube_exit.init();
@@ -76,7 +76,7 @@ bool gex::SdlInputBackend::init() {
 
 bool gex::SdlInputBackend::handle_controller_event(const SDL_Event &event) {
     bool handled = false;
-    for (unsigned i = 0; i < (ogc ? gamepads.size() : 1); ++i)
+    for (unsigned i = 0; i < controller_count(); ++i)
         handled = gamepads[i].handle_event(event) || handled;
     if (ogc)
         handled = gamecube_exit.handle_event(event) || handled;

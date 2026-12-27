@@ -31,7 +31,7 @@ bool SdlGamepad::connected() const {
 }
 
 void SdlGamepad::refresh() {
-    if (!initialized || (!ogc && connected()))
+    if (!initialized || (!ogc && !wiiu && connected()))
         return;
     if (controller && !connected()) {
         SDL_GameControllerClose(controller);
@@ -40,6 +40,7 @@ void SdlGamepad::refresh() {
     }
     const int count = SDL_NumJoysticks();
     int selected = -1, selected_priority = 0, selected_profile = GEX_CONTROLLER_SHARED;
+    unsigned wiiu_slot = 0;
     for (int i = 0; i < count; ++i) {
         int priority = 1;
         int candidate_profile = GEX_CONTROLLER_SHARED;
@@ -59,33 +60,47 @@ void SdlGamepad::refresh() {
             priority = device.kind == sdl::OgcControllerKind::GameCube ? 1 : 2;
             candidate_profile = device.profile();
         }
-#ifdef GEX_WIIU
-        // The official Wii U driver exposes a shared button layout, but no SDL controller mapping.
-        if (!SDL_IsGameController(i)) {
+        // The official Wii U driver exposes raw buttons without SDL controller mappings.
+        const char *name = SDL_JoystickNameForIndex(i);
+        const bool nunchuk =
+            wiiu && name && std::strncmp(name, "Wii Remote #", 12) == 0 && std::strstr(name, " and Nunchuk");
+        if (wiiu && (nunchuk || !SDL_IsGameController(i))) {
             char guid[33]{}, mapping[512]{};
-            const char *name = SDL_JoystickNameForIndex(i);
             if (!name)
                 continue;
             SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(i), guid, sizeof(guid));
-            std::snprintf(mapping, sizeof(mapping),
-                          "%s,%s,a:b0,b:b1,x:b2,y:b3,leftstick:b4,rightstick:b5,"
+            const char *buttons =
+                nunchuk ? "a:b0,leftshoulder:b3,rightshoulder:b7,lefttrigger:b2,righttrigger:b1,"
+                          "start:b10,back:b11,dpleft:b12,dpup:b13,dpright:b14,dpdown:b15,leftx:a0,lefty:a1,"
+                        : "a:b0,b:b1,x:b2,y:b3,leftstick:b4,rightstick:b5,"
                           "leftshoulder:b6,rightshoulder:b7,lefttrigger:b8,righttrigger:b9,"
                           "start:b10,back:b11,dpleft:b12,dpup:b13,dpright:b14,dpdown:b15,"
-                          "leftx:a0,lefty:a1,rightx:a2,righty:a3,",
-                          guid, name);
-            SDL_GameControllerAddMapping(mapping);
+                          "leftx:a0,lefty:a1,rightx:a2,righty:a3,";
+            // All Wii U Nunchuks share a GUID despite their channel-specific joystick names.
+            std::snprintf(mapping, sizeof(mapping), "%s,%s,%s", guid, nunchuk ? "Nunchuck" : name, buttons);
+            char *existing = SDL_GameControllerMappingForGUID(SDL_JoystickGetDeviceGUID(i));
+            const bool same = existing && std::strncmp(existing, mapping, std::strlen(mapping)) == 0;
+            SDL_free(existing);
+            if (!same)
+                SDL_GameControllerAddMapping(mapping);
         }
-#endif
+        if (nunchuk)
+            candidate_profile = GEX_CONTROLLER_WII_NUNCHUK;
         if (!SDL_IsGameController(i))
             continue;
-        if (!ogc) {
+        if (wiiu) {
+            if (wiiu_slot++ == slot) {
+                selected = i;
+                selected_profile = candidate_profile;
+                break;
+            }
+        } else if (!ogc) {
             controller = SDL_GameControllerOpen(i);
             if (controller)
                 return;
             std::fprintf(stderr, "GEX SDL2 could not open controller %d: %s\n", i, SDL_GetError());
             continue;
-        }
-        if (priority > selected_priority) {
+        } else if (priority > selected_priority) {
             selected = i;
             selected_priority = priority;
             selected_profile = candidate_profile;
@@ -108,10 +123,7 @@ void SdlGamepad::refresh() {
 }
 
 bool SdlGamepad::handle_event(const SDL_Event &event) {
-    bool handle_joysticks = ogc;
-#ifdef GEX_WIIU
-    handle_joysticks = true;
-#endif
+    const bool handle_joysticks = ogc || wiiu;
     if (event.type != SDL_CONTROLLERDEVICEADDED && event.type != SDL_CONTROLLERDEVICEREMOVED &&
         event.type != SDL_CONTROLLERDEVICEREMAPPED &&
         !(handle_joysticks && (event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED)))
@@ -142,7 +154,7 @@ std::optional<GamepadState> SdlGamepad::read() const {
     state.y = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY);
     state.lt = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
     state.rt = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-    if (ogc && profile != GEX_CONTROLLER_GAMECUBE) {
+    if ((ogc && profile != GEX_CONTROLLER_GAMECUBE) || (wiiu && profile == GEX_CONTROLLER_WII_NUNCHUK)) {
         if (state.lt > 0)
             state.buttons |= PadLT;
         if (state.rt > 0)
