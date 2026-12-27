@@ -85,42 +85,63 @@ assert all(y == 16 for y in borders[::2]), "The eight-row borders are not black"
 (state / "video-mode.json").write_text(json.dumps(video, indent=2))
 print("WII AV: 240p static matches source at 2x horizontal, 1x vertical GX scaling", flush=True)
 
-dma = gdb.Breakpoint("*audio_dma_callback")
+exec(Path(os.environ["GEX_WII_SDL_AUDIO_HELPER"]).read_text())
+# The transition has already stopped music. Use a looping synthetic source
+# with unequal gains to test full 16-bit output, not an 8-bit retail sample.
+scratch = value("(void *)malloc(4100)")
+assert scratch, "Audio fixture allocation failed"
+assert value(f"audio_create(gAudioDevice, 4096, 22050, (AudioBuffer **){scratch})") == 0
+fixture = int.from_bytes(memory(scratch, 4), "big")
+inferior.write_memory(scratch + 4, bytes(range(256)) * 16)
+assert value(f"audio_upload((AudioBuffer *){fixture}, 0, (void *){scratch + 4}, 4096, false)") == 0
+gdb.execute(f"set variable ((AudioBuffer *){fixture})->left_gain = 227")
+gdb.execute(f"set variable ((AudioBuffer *){fixture})->right_gain = 193")
+assert value(f"audio_play((AudioBuffer *){fixture}, true)") == 0
+dma = gdb.Breakpoint("*__audio_dma_callback")
 audio = bytearray()
 inputs = bytearray()
 queued = bytearray()
-class Submitted(gdb.FinishBreakpoint):
-    def __init__(self, data):
+class Filled(gdb.FinishBreakpoint):
+    def __init__(self, address, length):
         super().__init__(internal=True)
-        self.data = data
+        self.address, self.length = address, length
         self.silent = True
 
     def stop(self):
-        if int(self.return_value) == 0:
-            queued.extend(self.data)
+        inputs.extend(memory(self.address, self.length))
+        return False
+
+class FillProbe(gdb.Breakpoint):
+    def stop(self):
+        Filled(value("$r4"), value("$r5"))
         return False
 
 class SubmitProbe(gdb.Breakpoint):
     def stop(self):
-        Submitted(memory(value("$r4"), value("$r5")))
+        queued.extend(memory(value("$r4"), value("$r5")))
         return False
 
-submit = SubmitProbe("*ASND_AddVoice")
+fill = FillProbe("(anonymous namespace)::SdlPcmOutput::fill")
+fill.silent = True
+submit = SubmitProbe("*AESND_SetVoiceBuffer")
 submit.silent = True
-buffer_address = value("(unsigned long)&audio_buf")
-output_type = gdb.lookup_type("(anonymous namespace)::WiiPcmOutput").pointer()
+buffers = gdb.parse_and_eval("'aesndlib.c'::audio_buffer")
+buffer_size = buffers[0].type.sizeof
+buffer_address = int(buffers.address)
+pcm_buffers = sdl_audio_buffers(gdb.parse_and_eval("gAudioDevice->output._M_ptr"))
 missed = 0
 for index in range(256):
     gdb.execute("continue", to_string=True)
-    stopped_at("audio_dma_callback")
-    current = value("(unsigned int)curr_audio_buf")
-    audio.extend(memory(buffer_address + current * 8192, 4096))
-    output = gdb.parse_and_eval("gAudioDevice->output._M_ptr").cast(output_type).dereference()
-    inputs.extend(memory(output["buffers"].address, output["buffers"].type.sizeof))
-    missed += value("(unsigned int)dsp_complete") == 0
+    stopped_at("__audio_dma_callback")
+    current = value("'aesndlib.c'::__aesndcurrab")
+    audio.extend(memory(buffer_address + current * buffer_size, buffer_size))
+    missed += value("'aesndlib.c'::__aesnddspcomplete") == 0
+assert any(sdl_audio_buffers(gdb.parse_and_eval("gAudioDevice->output._M_ptr"))), "SDL mix is silent"
 samples = struct.unpack(">" + "h" * (len(audio) // 2), audio)
 nonzero = [sample for sample in samples if sample]
 metrics = {
+    "sdl_dma_buffers": len(pcm_buffers) // 4608,
+    "sdl_queue_capacity_ms": len(pcm_buffers) / (4 * 22050) * 1000,
     "dma_blocks": 256,
     "dsp_busy_at_dma_callback": missed,
     "nonzero_samples": len(nonzero),
@@ -135,28 +156,31 @@ metrics = {
 assert nonzero, "DSP output contains only silence"
 assert metrics["distinct_sample_values"] > 256, "DSP output has at most eight-bit amplitude precision"
 assert metrics["distinct_low_bytes"] > 16, "DSP output low bytes are unexpectedly quantized"
-submitted = struct.unpack(">" + "h" * (len(queued) // 2), queued)
-expected = b"".join(struct.pack(">h", sample * 255 // 256) for sample in submitted)
-for at in range(3 * 4096, len(audio) - 128, 64):
-    signature = bytes(audio[at:at + 128])
+expected = bytes(inputs)
+for at in range(len(pcm_buffers), len(queued) - 128, 64):
+    signature = bytes(queued[at:at + 128])
     if len(set(signature)) < 16:
         continue
     where = expected.find(signature)
     if where >= 0:
         offset = at - where
         begin = max(0, -offset)
-        end = min(len(expected), len(audio) - offset)
-        assert end - begin > 16384, "Insufficient matched DSP output"
-        mismatches = sum(expected[i:i + 2] != audio[offset + i:offset + i + 2]
+        end = min(len(expected), len(queued) - offset)
+        assert end - begin > 16384, "Insufficient matched SDL-to-AESND PCM"
+        mismatches = sum(expected[i:i + 2] != queued[offset + i:offset + i + 2]
                          for i in range(begin, end, 2))
-        metrics["waveform_samples_compared"] = (end - begin) // 2
-        metrics["waveform_mismatches"] = mismatches
+        metrics["pcm_transport_samples_compared"] = (end - begin) // 2
+        metrics["pcm_transport_mismatches"] = mismatches
         break
 else:
-    raise RuntimeError("DSP output does not match submitted 16-bit PCM")
+    raise RuntimeError("AESND submission does not match SDL callback PCM")
 (state / "audio-metrics.json").write_text(json.dumps(metrics, indent=2))
-assert not mismatches, f"DSP output inserted or corrupted {mismatches} samples"
+assert not mismatches, f"SDL-to-AESND transport inserted or corrupted {mismatches} samples"
 print("WII AV: DSP output " + json.dumps(metrics), flush=True)
+dma.enabled = fill.enabled = submit.enabled = False
+assert value(f"audio_stop((AudioBuffer *){fixture})") == 0
+gdb.execute(f"call 'audio_release(AudioBuffer*)'((AudioBuffer *){fixture})", to_string=True)
+gdb.execute(f"call (void)free((void *){scratch})", to_string=True)
 print("WII SMOKE PASS", flush=True)
 gdb.execute("disconnect")
 end

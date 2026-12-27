@@ -120,6 +120,7 @@ if(gex_backend STREQUAL "SDL2")
     target_sources(gex_platform PRIVATE src/platform/sdl2/timer.cpp
         src/platform/sdl2/memory.cpp src/platform/sdl2/pcm_output.cpp
         src/platform/sdl2/video.cpp src/platform/sdl2/joystick.cpp
+        src/platform/sdl2/input.cpp
         src/platform/sdl2/touch_overlay.cpp
         src/platform/asset_setup.cpp)
     if(NOT WIIU)
@@ -271,9 +272,14 @@ elseif(gex_backend STREQUAL "WII" OR gex_backend STREQUAL "GAMECUBE")
         message(FATAL_ERROR "The ${gex_backend} backend currently requires the software renderer.")
     endif()
     target_sources(gex_platform PRIVATE
-        src/platform/wii/video.cpp src/platform/wii/input.cpp
-        src/platform/wii/timer.cpp src/platform/wii/pcm_output.cpp)
-    target_link_libraries(gex_platform PUBLIC fat asnd)
+        src/platform/wii/video.cpp src/platform/wii/timer.cpp
+        src/platform/sdl2/joystick.cpp src/platform/sdl2/input.cpp
+        src/platform/sdl2/pcm_output.cpp)
+    set(GEX_OGC_SDL2_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/sdl2-install"
+        CACHE PATH "Prefix containing SDL2 input/audio built for this console")
+    find_package(SDL2 CONFIG REQUIRED HINTS "${GEX_OGC_SDL2_PREFIX}")
+    target_compile_definitions(gex_platform PUBLIC SDL_MAIN_HANDLED)
+    target_link_libraries(gex_platform PUBLIC fat SDL2::SDL2-static)
     if(gex_backend STREQUAL "WII")
         set(GEX_FFMPEG_INSTALL_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-install"
             CACHE PATH "Prefix containing static Wii FFmpeg libraries")
@@ -611,6 +617,20 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME sdl-gamepad COMMAND gex_input_test --gamepad)
         set_tests_properties(sdl-gamepad PROPERTIES TIMEOUT 5 SKIP_RETURN_CODE 77
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        add_executable(gex_sdl_ogc_input_test tests/sdl_ogc_input.cpp)
+        target_link_libraries(gex_sdl_ogc_input_test PRIVATE gex_recovered gex_platform)
+        target_include_directories(gex_sdl_ogc_input_test PRIVATE src/platform/sdl2)
+        target_compile_definitions(gex_sdl_ogc_input_test PRIVATE SDL_MAIN_HANDLED)
+        target_compile_options(gex_sdl_ogc_input_test PRIVATE -Wall -Wextra)
+        if(NOT APPLE AND NOT MINGW)
+            target_include_directories(gex_sdl_ogc_input_test PRIVATE "${GEX_SDL2_INCLUDE_DIR}")
+        endif()
+        if(MINGW)
+            target_link_options(gex_sdl_ogc_input_test PRIVATE -static)
+        endif()
+        add_test(NAME sdl-ogc-input COMMAND gex_sdl_ogc_input_test)
+        set_tests_properties(sdl-ogc-input PROPERTIES TIMEOUT 10 SKIP_RETURN_CODE 77
             ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         add_executable(gex_sdl_tls_test tests/sdl_tls.cpp src/platform/pixel_scaler.cpp)
         target_include_directories(gex_sdl_tls_test PRIVATE include src/platform/sdl2)

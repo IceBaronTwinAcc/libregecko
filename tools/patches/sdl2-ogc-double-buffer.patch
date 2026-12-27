@@ -1,0 +1,5 @@
+--- a/src/audio/ogc/SDL_ogcaudio.h
++++ b/src/audio/ogc/SDL_ogcaudio.h
+@@ -34 +34 @@
+-#define NUM_BUFFERS            4 /* -- Minimum 2! */
++#define NUM_BUFFERS            2 /* LibreGecko: use the supported minimum queue depth. */

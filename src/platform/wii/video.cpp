@@ -1,4 +1,4 @@
-#include "wii_platform.h"
+#include "../sdl2/input.h"
 #include "video_layout.h"
 #include "gex/game/settings.h"
 #include "gex/engine/render_api.h"
@@ -121,12 +121,13 @@ class WiiVideoWindow final : public gex::VideoWindow {
     }
 
     bool pump() override {
-        return gex::wii::scan_controllers() && SYS_MainLoop();
+        auto *input = static_cast<gex::SdlInputBackend *>(gex::active_input_backend());
+        return (!input || input->pump()) && SYS_MainLoop();
     }
 
     bool gamepad_skip_pressed() override {
-        const auto pad = gex::wii::read_gamepad(0);
-        return pad && pad->skip_pressed();
+        auto *input = static_cast<gex::SdlInputBackend *>(gex::active_input_backend());
+        return input && input->skip_pressed();
     }
 
     bool present(gex::FrameView frame) override {

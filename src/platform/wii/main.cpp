@@ -1,4 +1,4 @@
-#include "wii_platform.h"
+#include "../sdl2/input.h"
 
 #include "gex/engine/sound_bank.h"
 #include "gex/game/retail_data.h"
@@ -21,8 +21,8 @@ void SND_Destroy();
 }
 
 int main(int argc, char **argv) {
+    SDL_SetMainReady();
     VIDEO_Init();
-    PAD_Init();
 #ifdef GEX_WII
     WPAD_Init();
 #endif
@@ -82,7 +82,9 @@ int main(int argc, char **argv) {
         std::fputs("GEX sound bank failed to load; check the retail asset directory\n", stderr);
         return 1;
     }
-    gex::wii::WiiInputBackend input;
+    gex::SdlInputBackend input(window->keyboard(), true);
+    if (!input.init())
+        return 1;
     gex::bind_video_window(window.get());
     gex::bind_input_backend(&input);
     gex_settings_apply_video();

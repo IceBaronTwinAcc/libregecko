@@ -123,6 +123,7 @@ def main():
                XDG_RUNTIME_DIR=str(state), GEX_WII_SMOKE_DIR=str(state), GEX_WII_PYTHON=sys.executable,
                GEX_WII_CONTROLLER=args.controller, GEX_WII_SMOKE_SCENARIO=args.scenario)
     env["GEX_WII_CAMERA_SCRIPT"] = str(root / "tools/wii_dolphin_camera.gdb")
+    env["GEX_WII_SDL_AUDIO_HELPER"] = str(root / "tools/wii_sdl_audio.py")
     env["GEX_WII_ENDIAN_SCRIPT"] = str(root / "tools/wii_dolphin_endian.gdb")
     if args.demo_reference:
         env["GEX_WII_DEMO_REFERENCE"] = str(args.demo_reference.resolve())

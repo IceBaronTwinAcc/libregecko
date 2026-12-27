@@ -167,11 +167,9 @@ for step in range(2000):
             screenshot("level")
             assert value("music_stream_audio_buffer") != 0, "Music buffer missing"
             audio_cursor = value("music_stream_audio_buffer->cursor")
-            audio_type = gdb.lookup_type("(anonymous namespace)::WiiPcmOutput")
-            output = gdb.parse_and_eval("gAudioDevice->output._M_ptr").cast(audio_type.pointer()).dereference()
-            samples = bytes(gdb.selected_inferior().read_memory(
-                output["buffers"].address, output["buffers"].type.sizeof))
-            assert any(samples), "ASND mix buffers contain only silence"
+            exec(Path(os.environ["GEX_WII_SDL_AUDIO_HELPER"]).read_text())
+            samples = sdl_audio_buffers(gdb.parse_and_eval("gAudioDevice->output._M_ptr"))
+            assert any(samples), "SDL AESND mix buffers contain only silence"
             (state / "audio-stereo16be.pcm").write_bytes(samples)
             if nunchuk:
                 checks = [("FACE_UP", 1 << 0), ("FACE_DOWN", 1 << 1),
@@ -218,7 +216,7 @@ for step in range(2000):
                 buttons()
     elif stage == "input-release":
         ticks += 1
-        if ticks >= 12 and value("WPAD_ButtonsHeld(0)") == 0:
+        if ticks >= 12 and value("WPAD_Data(0)->btns_h") == 0:
             gdb.execute("call gex_input_capture_cancel()")
             start_x = value("gPlayerObject->gob_xpos")
             stage, ticks = "move", 0

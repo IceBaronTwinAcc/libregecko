@@ -147,6 +147,7 @@ audio; no movie conversion is required.
 
 ```sh
 sh tools/build_wii_ffmpeg.sh /path/to/FFmpeg-7.1.1
+sh tools/build_ogc_sdl2.sh wii
 cmake --preset wii
 cmake --build --preset wii
 ```
@@ -156,6 +157,22 @@ and `build/wii/boot.dol`. The preset uses the official devkitPro Wii CMake
 toolchain and the software renderer; GX presents the RGB555 framebuffer
 through a nearest-filtered RGB565 texture. It does not use or change the
 Dreamcast renderer.
+
+Input and PCM output use the shared SDL2 backend without initializing SDL
+video. `build_ogc_sdl2.sh` downloads SDL 2.28.5 and the pinned official
+devkitPro OGC patch, verifies their hashes, and installs a static
+input/audio-only build privately under `build/wii/sdl2-install`.
+It does not modify the installed SDK or `third_party/SDL2`.
+`GEX_OGC_SDL2_PREFIX` can select another compatible SDL2 installation.
+Native GX presentation, VSync, FAT bootstrap, and timers remain unchanged.
+SDL owns controller scanning and streams the common 22050 Hz stereo mixer
+through AESND, replacing the former ASND output and CPU resampler.
+The build helper applies `tools/patches/sdl2-ogc-double-buffer.patch` to
+reduce the official driver's queue from four to its supported minimum of
+two 1152-frame buffers at 22050 Hz. Total buffer capacity is about 104 ms,
+down from 209 ms; the former ASND backend used about 85 ms.
+These are queue capacities, not measured input-to-sound latency; confirm
+latency, underrun behavior, and resampling quality on hardware.
 
 For the Homebrew Channel, copy the DOL to `sd:/apps/gex/boot.dol` and place
 your own retail files in this layout:
@@ -241,7 +258,8 @@ sources and notices when distributing statically linked binaries:
 | Component | Purpose | Applicable upstream terms |
 | --- | --- | --- |
 | [libogc 3.2.1](https://github.com/devkitPro/libogc/tree/v3.2.1) | GX, VI, controllers, threads, and hardware services | Main [LICENSE](https://github.com/devkitPro/libogc/blob/v3.2.1/LICENSE): zlib-style terms and BSD-2-style RTEMS portions; retain component notices. |
-| [ASND](https://github.com/devkitPro/libogc/blob/v3.2.1/gc/asndlib.h) | DSP stereo PCM streaming | Hermes' BSD-3-clause-style notice in `asndlib.h`. |
+| [SDL 2.28.5](https://github.com/libsdl-org/SDL/tree/release-2.28.5) with the [official devkitPro OGC patch](https://github.com/devkitPro/pacman-packages/tree/03d0d7cc1d81b1a544f00b04fc748f0b8474d107/wii/SDL2) | Shared controller/event handling and PCM output | SDL core uses zlib terms; the OGC patch also contains LGPL-2.1-or-later files. Preserve source notices and provide applicable corresponding source and static-link relinking materials. No SDL video or OpenGX is linked. |
+| [AESND](https://github.com/devkitPro/libogc/blob/v3.2.1/gc/aesndlib.h) | SDL DSP stereo PCM streaming | Hermes' BSD-3-clause-style notice in `aesndlib.h`. |
 | [wiiuse](https://github.com/devkitPro/libogc/blob/v3.2.1/wiiuse/license_libogc.txt) | Wii Remote and extension support | GPLv3 with the libogc-specific independent-module linking exception in section 18. Retain the full license/exception and provide applicable corresponding source; this is not covered solely by libogc's main zlib notice. |
 | [libdvm 2.1.0](https://github.com/devkitPro/libdvm/tree/v2.1.0) | `libfat-ogc` compatibility API and FAT device/volume management | [ZPL-2.1](https://github.com/devkitPro/libdvm/blob/v2.1.0/COPYING), copyright fincs/devkitPro. Binary redistributions reproduce its notice, conditions, and disclaimer; modifications require prominent change notices. |
 | [fatfs-mod 0.15.3](https://github.com/devkitPro/fatfs-mod/tree/v0.15.3) | FAT filesystem implementation inside the installed `libfat.a` | ChaN's permissive source-notice license in [`source/ff.c`](https://github.com/devkitPro/fatfs-mod/blob/v0.15.3/source/ff.c) and `ffunicode.c`. |
@@ -308,12 +326,13 @@ Retain the devkitPPC/newlib runtime notices as for Wii.
 ### GameCube (Initial Bring-up)
 
 ```sh
+sh tools/build_ogc_sdl2.sh gamecube
 cmake --preset gamecube
 cmake --build --preset gamecube -j4
 ```
 
 Outputs are `build/gamecube/Gex.elf` and `boot.dol`. This target shares Wii's
-GX 240p display, PAD controllers, ASND audio, and FAT storage, with Wii Remote
+GX 240p display, SDL2 GameCube input and AESND-backed audio, and FAT storage, with Wii Remote
 and Wii configuration calls compiled out. It uses the existing GameCube
 bindings and exits with Z + Start.
 
@@ -321,7 +340,7 @@ Retail files are read from `apps/gex/Gex/` or `Gex/` on a libfat SD adapter
 mounted as `carda:`, `cardb:`, or `sd2:`. Saves/settings use that FAT volume.
 Memory-card save support and FMV are not implemented in this initial target;
 company-logo/intro options are hidden and startup movies are skipped.
-The linked libogc/ASND/libfat dependencies retain the applicable Wii notices
+The linked SDL2/libogc/AESND/libfat dependencies retain the applicable Wii notices
 above; the GameCube target does not link wiiuse or FFmpeg.
 
 The DOL cross-build is verified, not full-game compatibility. Standard

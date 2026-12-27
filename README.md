@@ -16,7 +16,7 @@ You'll need to have the [Windows Release of Gex from GOG](https://www.gog.com/en
 
 Navigate to the latest release in the Releases section on the right of the page and download the appropriate file for your platform.
 
-Alternatively you could try online if you use a modern browser that supports WebAssembly: [Link](https://icebarontwinacc.github.io/libregecko/)
+Alternatively you could [try the port online](https://icebarontwinacc.github.io/libregecko/) if you use a modern browser that supports WebAssembly.
 
 ## Supported platforms
 
@@ -27,6 +27,7 @@ Alternatively you could try online if you use a modern browser that supports Web
 - Browsers with WebAssembly support
 - Xbox One and Series X|S via Universal Windows Platform
 - Sega Dreamcast
+- Gamecube, Wii and Wii U in development
 
 ## Enhancements
 

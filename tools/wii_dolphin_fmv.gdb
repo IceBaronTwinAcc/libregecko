@@ -66,8 +66,8 @@ while True:
         outer.select()
         handle = gdb.parse_and_eval("pcm.handle._M_ptr")
         assert int(handle), "Movie audio output failed to open"
-        output = handle.cast(gdb.lookup_type("(anonymous namespace)::WiiPcmOutput").pointer()).dereference()
-        samples = bytes(inferior.read_memory(output["buffers"].address, output["buffers"].type.sizeof))
+        exec(Path(os.environ["GEX_WII_SDL_AUDIO_HELPER"]).read_text())
+        samples = sdl_audio_buffers(handle)
         assert any(samples), "Movie PCM output is silent"
         (state / f"movie-{movie}-audio.pcm").write_bytes(samples)
         audio_verified = True
