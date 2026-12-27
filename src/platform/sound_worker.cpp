@@ -28,6 +28,11 @@ void gex_join_audio_thread() {
 
 void gex_lock_audio_stream() {}
 void gex_unlock_audio_stream() {}
+void gex_notify_audio_stream() {}
+void gex_wait_audio_stream(bool (*ready)()) {
+    while (!ready())
+        gex_sleep(1);
+}
 
 void gex_pump_sound_worker() {
     if (!wasm_audio_worker_active)
@@ -43,6 +48,7 @@ void gex_pump_sound_worker() {
 
 namespace {
 SRWLOCK stream_lock = SRWLOCK_INIT;
+CONDITION_VARIABLE stream_changed = CONDITION_VARIABLE_INIT;
 HANDLE stream_thread = nullptr;
 
 DWORD WINAPI audio_thread_trampoline(LPVOID param) {
@@ -75,13 +81,24 @@ void gex_lock_audio_stream() {
 void gex_unlock_audio_stream() {
     ReleaseSRWLockExclusive(&stream_lock);
 }
+void gex_notify_audio_stream() {
+    WakeAllConditionVariable(&stream_changed);
+}
+void gex_wait_audio_stream(bool (*ready)()) {
+    AcquireSRWLockExclusive(&stream_lock);
+    while (!ready())
+        SleepConditionVariableSRW(&stream_changed, &stream_lock, INFINITE, 0);
+    ReleaseSRWLockExclusive(&stream_lock);
+}
 #else
+#include <condition_variable>
 #include <mutex>
 #include <system_error>
 #include <thread>
 
 namespace {
 std::mutex stream_mutex;
+std::condition_variable stream_changed;
 std::thread stream_thread;
 } // namespace
 
@@ -109,5 +126,12 @@ void gex_lock_audio_stream() {
 }
 void gex_unlock_audio_stream() {
     stream_mutex.unlock();
+}
+void gex_notify_audio_stream() {
+    stream_changed.notify_all();
+}
+void gex_wait_audio_stream(bool (*ready)()) {
+    std::unique_lock<std::mutex> lock(stream_mutex);
+    stream_changed.wait(lock, ready);
 }
 #endif

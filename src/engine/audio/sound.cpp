@@ -38,6 +38,7 @@ void gex_sound_worker_step_once(void) {
         music_stream_buffer_half_state = 0;
         gVoiceEffectRequestPending = 0;
         gMusicStreamReady = 0;
+        gex_notify_audio_stream();
         return;
     }
 
@@ -48,6 +49,7 @@ void gex_sound_worker_step_once(void) {
             if (gVoiceEffectBuffer)
                 audio_stop(gVoiceEffectBuffer);
             gMusicStreamReady = 0;
+            gex_notify_audio_stream();
         }
         return;
     }
@@ -164,6 +166,7 @@ void SoundThread() {
                 if (gVoiceEffectBuffer)
                     audio_stop(gVoiceEffectBuffer);
                 gMusicStreamReady = 0;
+                gex_notify_audio_stream();
             }
         }
         if (suspend) {
@@ -181,7 +184,8 @@ void SoundThread() {
                         break;
                     }
                 }
-                gex_sleep(1);
+                gex_wait_audio_stream(
+                    [] { return gAudioWorkerStopRequested || !gMusicPlaybackPaused || gex_music_pause_fading(); });
             }
         } else {
             const auto elapsed = gex_worker_milliseconds() - start;

@@ -41,10 +41,7 @@ int UpdateTimer(void) {
         return scheduleLateness < 33;
     {
         gex::PerfWaitScope wait_scope;
-        while (currentTime < gTimerCurrentFrameCount) {
-            gex_sleep(0);
-            currentTime = gex_milliseconds();
-        }
+        gex_wait_until(static_cast<std::uint32_t>(gTimerCurrentFrameCount));
     }
     return 1;
 }

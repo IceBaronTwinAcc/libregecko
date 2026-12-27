@@ -41,6 +41,7 @@ extern "C" void gex_music_set_pause_fade(int gain, int fading) {
     const gex::AudioStreamGuard lock;
     g_music_pause_fade_gain = gain;
     g_music_pause_fading = fading != 0;
+    gex_notify_audio_stream();
     const int volume = compute_effective_music_volume();
     if (gMusicAppliedVolume != volume) {
         gMusicAppliedVolume = volume;
@@ -57,6 +58,7 @@ extern "C" void music_clear_stream_wait_flag() {
     }
     const gex::AudioStreamGuard lock;
     gMusicPlaybackPaused = 0;
+    gex_notify_audio_stream();
 }
 
 // --- music_is_disabled_or_buffer_released ---
@@ -83,14 +85,11 @@ extern "C" void music_wait_for_stream_idle(void) {
         backend->pause_music(true);
         return;
     }
-    for (;;) {
-        {
-            const gex::AudioStreamGuard lock;
-            g_music_pause_fading = false;
-            gMusicPlaybackPaused = 1;
-            if (!gMusicStreamReady)
-                return;
-        }
-        gex_sleep(1);
+    {
+        const gex::AudioStreamGuard lock;
+        g_music_pause_fading = false;
+        gMusicPlaybackPaused = 1;
+        gex_notify_audio_stream();
     }
+    gex_wait_audio_stream([] { return !gMusicStreamReady || gAudioWorkerStopRequested; });
 }

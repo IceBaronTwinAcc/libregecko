@@ -56,6 +56,12 @@ void gex_unlock_audio_stream() {
     assert(stream_locked);
     stream_locked = false;
 }
+void gex_notify_audio_stream() {}
+void gex_wait_audio_stream(bool (*ready)()) {
+    gex_lock_audio_stream();
+    assert(ready());
+    gex_unlock_audio_stream();
+}
 uint32_t gex_worker_milliseconds() {
     static uint32_t now;
     return now += 100;

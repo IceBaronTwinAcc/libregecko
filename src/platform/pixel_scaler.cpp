@@ -171,7 +171,7 @@ class FilterWorker {
 FilterWorker *filter_worker() {
     if (!emscripten_is_main_browser_thread())
         return nullptr;
-    const int target_threads = std::min(4, emscripten_num_logical_cores());
+    const int target_threads = std::min(2, emscripten_num_logical_cores());
     if (target_threads < 2)
         return nullptr;
     // The browser tears down these detached workers with the page.
@@ -314,7 +314,7 @@ class FilterWorker {
 };
 
 FilterWorker *filter_worker() {
-    GEX_FILTER_LOCAL(const int, target_threads, std::min(4, available_cpus()));
+    GEX_FILTER_LOCAL(const int, target_threads, std::min(2, available_cpus()));
     if (target_threads < 2)
         return nullptr;
     GEX_FILTER_LOCAL(FilterWorker, worker, target_threads);

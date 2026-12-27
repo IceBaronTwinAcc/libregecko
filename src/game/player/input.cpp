@@ -4,6 +4,7 @@
 #include "gex/game/input_record.h"
 #include "gex/game/read_actions.inc"
 #include "gex/platform/timer.h"
+#include "gex/platform/video.h"
 #include "gex/platform/fs.h"
 
 // --- input_clear_controller_playback_state ---
@@ -59,7 +60,7 @@ void input_pump_while_game_frozen(void) {
         while (gGraphicsRedrawRequested) {
             if (gGameMainLoopState)
                 break;
-            gex_sleep(0);
+            gex_wait_for_input(100);
             INPUT_GetActiveKeys();
         }
         gGameGameStateFlagSlot3 = 1;

@@ -380,8 +380,7 @@ PauseResult gex::menu::run_pause_menu() {
                 continue;
             {
                 gex::PerfWaitScope wait_scope;
-                while (time_until_midpoint() > 0)
-                    gex_sleep(0);
+                gex_wait_until(midpoint);
             }
         }
         // Redraw at half a tick without consuming input or stepping the transition.

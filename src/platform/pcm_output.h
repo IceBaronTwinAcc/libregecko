@@ -17,3 +17,6 @@ PcmHandle pcm_open(PcmMix mix, void *context);
 void pcm_close(const PcmHandle &output);
 void pcm_lock(const PcmHandle &output);
 void pcm_unlock(const PcmHandle &output);
+// Applied after client unlock so backend callbacks can drain.
+void pcm_set_active(const PcmHandle &output, bool active);
+void pcm_poll_idle();

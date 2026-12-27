@@ -72,8 +72,7 @@ int CEL_PresentInterpolatedHalfStep(void) {
 
     {
         gex::PerfWaitScope wait_scope;
-        while (static_cast<int>(gex_milliseconds()) < midpoint)
-            gex_sleep(0);
+        gex_wait_until(static_cast<std::uint32_t>(midpoint));
     }
 
     gCelDrawInHalfStep = 1;

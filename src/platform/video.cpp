@@ -1,4 +1,5 @@
 #include "gex/platform/video.h"
+#include "gex/platform/timer.h"
 
 #ifdef GEX_HAVE_FFMPEG
 #include "ffmpeg_video.h"
@@ -80,6 +81,11 @@ extern "C" bool gex_read_joystick(unsigned id, GexJoystickState *state) {
 
 extern "C" void gex_post_window_close() {
     posted_close.store(true, std::memory_order_relaxed);
+}
+
+extern "C" void gex_wait_for_input(std::uint32_t milliseconds) {
+    if (!display || !display->wait_for_input(milliseconds))
+        gex_sleep(milliseconds < 8 ? milliseconds : 8);
 }
 
 extern "C" bool gex_queue_intro_video(const char *path, volatile int32_t *status) {

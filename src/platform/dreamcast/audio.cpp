@@ -4,7 +4,6 @@
 #include "frame_diagnostics.h"
 
 #include <arch/timer.h>
-#include <arch/types.h>
 #include <dc/sound/aica_comm.h>
 #include <dc/sound/sfxmgr.h>
 #include <dc/sound/sound.h>

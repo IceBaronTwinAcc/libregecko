@@ -41,7 +41,7 @@ int main() {
         SDL_TLSCleanup();
         passed &= destroyed == 2;
     }
-    constexpr int width = 80, height = 80;
+    constexpr int width = 128, height = 128;
     std::vector<std::uint32_t> source(width * height), debanded(width * height), filtered(width * height * 4);
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x)

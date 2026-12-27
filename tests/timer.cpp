@@ -1,7 +1,9 @@
 #include "../src/platform/dreamcast/pal_frame_pacer.h"
+#include "gex/platform/timer.h"
 
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 
 extern "C" {
 extern int gTimerCurrentFrameCount;
@@ -37,6 +39,7 @@ int main() {
 
     const auto initial = static_cast<unsigned>(gTimerCurrentFrameCount);
     const auto begin = steady_clock::now();
+    const auto cpu_begin = std::clock();
     for (int tick = 0; tick < 4; ++tick)
         UpdateTimer();
     if (static_cast<unsigned>(gTimerCurrentFrameCount) - initial != 132 ||
@@ -44,4 +47,20 @@ int main() {
         std::fputs("recovered timer did not advance on the host's millisecond schedule\n", stderr);
         return 1;
     }
+    const auto elapsed = steady_clock::now() - begin;
+    const double cpu_seconds = double(std::clock() - cpu_begin) / CLOCKS_PER_SEC;
+#ifndef _WIN32
+    // The Windows CRT clock measures elapsed time, not process CPU time.
+    if (cpu_seconds > duration<double>(elapsed).count() * 0.5) {
+        std::fputs("Frame pacing consumed CPU instead of blocking\n", stderr);
+        return 1;
+    }
+#else
+    (void)elapsed;
+    (void)cpu_seconds;
+#endif
+    const auto before_past_wait = steady_clock::now();
+    gex_wait_until(gex_milliseconds() - 1);
+    if (steady_clock::now() - before_past_wait > milliseconds(20))
+        return 1;
 }

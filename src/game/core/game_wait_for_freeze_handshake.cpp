@@ -14,7 +14,7 @@ int game_wait_for_freeze_handshake(void) {
     while (gGameGameStateFlagSlot3) {
         if (gGameMainLoopState)
             break;
-        gex_sleep(0);
+        gex_sleep(1);
         if (gWindowHandleInitialized)
             window_present_backdrop_after_validation();
     }

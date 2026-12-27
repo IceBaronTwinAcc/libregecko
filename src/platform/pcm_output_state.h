@@ -16,9 +16,13 @@ struct PcmOutput {
     void close();
     void lock();
     void unlock();
+    void request_active(bool active);
+    void set_activity_callback(bool (*callback)(void *));
+    void refresh_activity();
 
   protected:
     virtual void stop_backend() = 0;
+    virtual void set_backend_active(bool) {}
     std::mutex mutex;
     std::condition_variable changed;
     bool closed{};
@@ -28,4 +32,9 @@ struct PcmOutput {
     void *context;
     std::once_flag closing;
     bool locked{};
+    bool requested_active{true};
+    bool backend_active{true};
+    std::mutex backend_mutex;
+    bool (*activity)(void *){};
+    void update_activity();
 };

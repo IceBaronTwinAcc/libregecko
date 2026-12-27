@@ -54,6 +54,25 @@ bool consume_back_trigger() {
     return false;
 }
 
+void set_refresh_rate(int frames_per_second) {
+    JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+    if (!env)
+        return;
+    jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
+    if (!activity)
+        return;
+    jclass clazz = env->GetObjectClass(activity);
+    if (clazz) {
+        jmethodID method = env->GetMethodID(clazz, "applyFrameRate", "(I)V");
+        if (method)
+            env->CallVoidMethod(activity, method, frames_per_second);
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        env->DeleteLocalRef(clazz);
+    }
+    env->DeleteLocalRef(activity);
+}
+
 void vibrate(bool press) {
     JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
     if (!env)

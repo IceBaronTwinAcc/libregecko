@@ -60,7 +60,7 @@ int GameMain(int skipIntro) {
                 const bool queued_local_c =
                     video_post_avi_open_request(kStrLevelRuntimeAviGex000Avi, &openingVideoStatus);
                 while (queued_local_c && openingVideoStatus == 0 && gGameMainLoopState == 0) {
-                    gex_sleep(0);
+                    gex_sleep(1);
                     if (INPUT_GetActiveKeys() != 0 && gGameIsPaused != 0)
                         CloseVideoWindow();
                 }
@@ -74,7 +74,7 @@ int GameMain(int skipIntro) {
                 const bool queued_local_8 =
                     video_post_avi_open_request(kStrLevelRuntimeAviGex001Avi, &completionVideoStatus);
                 while (queued_local_8 && completionVideoStatus == 0 && gGameMainLoopState == 0) {
-                    gex_sleep(0);
+                    gex_sleep(1);
                     if (INPUT_GetActiveKeys() != 0 && gGameIsPaused != 0)
                         CloseVideoWindow();
                 }

@@ -4,8 +4,11 @@
 #include <SDL.h>
 #include <cstdio>
 #include <new>
+#include <vector>
 
 namespace {
+std::mutex outputs_mutex;
+std::vector<std::weak_ptr<PcmOutput>> outputs;
 
 class SdlPcmOutput final : public PcmOutput {
   public:
@@ -42,6 +45,11 @@ class SdlPcmOutput final : public PcmOutput {
     }
 
   private:
+    void set_backend_active(bool active) override {
+        if (id)
+            SDL_PauseAudioDevice(id, active ? 0 : 1);
+    }
+
     static void SDLCALL fill(void *userdata, Uint8 *stream, int bytes) {
         static_cast<SdlPcmOutput *>(userdata)->render(stream, bytes);
     }
@@ -64,8 +72,31 @@ PcmHandle pcm_open(PcmMix mix, void *context) {
         return {};
     try {
         auto output = std::make_shared<SdlPcmOutput>(mix, context);
-        return output->start() ? output : PcmHandle{};
+        if (!output->start())
+            return {};
+        const std::lock_guard<std::mutex> guard(outputs_mutex);
+        outputs.emplace_back(output);
+        return output;
     } catch (const std::bad_alloc &) {
         return {};
+    }
+}
+
+void pcm_poll_idle() {
+    std::size_t index = 0;
+    for (;;) {
+        PcmHandle output;
+        {
+            const std::lock_guard<std::mutex> guard(outputs_mutex);
+            if (index >= outputs.size())
+                return;
+            output = outputs[index].lock();
+            if (output)
+                ++index;
+            else
+                outputs.erase(outputs.begin() + index);
+        }
+        if (output)
+            output->refresh_activity();
     }
 }

@@ -18,7 +18,7 @@
 namespace {
 
 volatile std::uint32_t g_vblank_ticks = 0;
-int g_vblank_handle = -1;
+vblhnd_t *g_vblank_handle = nullptr;
 int g_vblank_wait_obj = 0;
 bool g_pal = false;
 bool g_pal_frame_pending = false;
@@ -39,26 +39,26 @@ void init_vblank(bool pal) {
     g_pal_pacer = {};
     g_pal_frame_pending = false;
     g_vblank_handle = vblank_handler_add(vblank_callback, nullptr);
-    if (g_vblank_handle < 0)
+    if (!g_vblank_handle)
         std::fputs("[GEX DC] Could not register the VBlank timer\n", stderr);
 }
 
 void shutdown_vblank() {
-    if (g_vblank_handle >= 0) {
+    if (g_vblank_handle) {
         vblank_handler_remove(g_vblank_handle);
-        g_vblank_handle = -1;
+        g_vblank_handle = nullptr;
     }
 }
 
 void wait_vblank() {
-    if (g_vblank_handle < 0) {
+    if (!g_vblank_handle) {
         thd_pass();
         return;
     }
     const int old = irq_disable();
     const std::uint32_t start = g_vblank_ticks;
     while (g_vblank_ticks == start)
-        genwait_wait(&g_vblank_wait_obj, "gex_vblank", 50, nullptr);
+        genwait_wait(&g_vblank_wait_obj, "gex_vblank", 50);
     irq_restore(old);
 }
 
@@ -69,7 +69,7 @@ std::uint32_t vblank_count() {
 bool begin_paced_frame() {
     if (!g_pal)
         return true;
-    if (g_vblank_handle < 0)
+    if (!g_vblank_handle)
         return false;
     g_pal_frame_pending = true;
     return g_pal_pacer.begin(g_vblank_ticks);
@@ -82,7 +82,7 @@ bool finish_paced_frame() {
     gex::PerfWaitScope wait_scope;
     const int old = irq_disable();
     while (g_pal_pacer.waiting(g_vblank_ticks)) {
-        if (genwait_wait(&g_vblank_wait_obj, "gex_pal_frame", 50, nullptr) < 0) {
+        if (genwait_wait(&g_vblank_wait_obj, "gex_pal_frame", 50) < 0) {
             g_pal_pacer = {};
             irq_restore(old);
             std::fputs("[GEX DC] PAL frame wait timed out\n", stderr);
@@ -96,7 +96,7 @@ bool finish_paced_frame() {
 } // namespace gex::dc
 
 std::uint32_t gex_milliseconds() {
-    if (g_pal || g_vblank_handle < 0)
+    if (g_pal || !g_vblank_handle)
         return static_cast<std::uint32_t>(timer_ms_gettime64());
     // Keep the inexpensive VBlank-derived clock in the existing 60 Hz path.
     const std::uint32_t ticks = g_vblank_ticks;

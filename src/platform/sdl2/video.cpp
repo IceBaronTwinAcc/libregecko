@@ -3,8 +3,10 @@
 #include "gex/engine/render_api.h"
 #include "gex/game/settings.h"
 #include "gex/platform/pixel_scaler.h"
+#include "gex/platform/timer.h"
 #include "gamepad.h"
 #include "touch_overlay.h"
+#include "../pcm_output.h"
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU)
 #include "app_icon_data.h"
 #endif
@@ -232,6 +234,7 @@ class SdlWindow final : public gex::VideoWindow {
         gex_settings_apply_controls();
 #ifdef __ANDROID__
         gex::android::init_input();
+        sync_refresh_rate();
 #elif !defined(GEX_WIIU)
         SDL_StartTextInput();
 #endif
@@ -255,7 +258,20 @@ class SdlWindow final : public gex::VideoWindow {
         return keyboard().focused() && gamepad.skip_pressed();
     }
 
+    bool wait_for_input(std::uint32_t milliseconds) override {
+#ifdef __EMSCRIPTEN__
+        gex_sleep(milliseconds < 8 ? milliseconds : 8);
+#else
+        SDL_WaitEventTimeout(nullptr, static_cast<int>(milliseconds));
+#endif
+        return true;
+    }
+
     bool pump() override {
+        pcm_poll_idle();
+#ifdef __ANDROID__
+        sync_refresh_rate();
+#endif
 #ifdef __EMSCRIPTEN__
         gex_pump_sound_worker();
 #endif
@@ -272,6 +288,20 @@ class SdlWindow final : public gex::VideoWindow {
 
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_RENDER_TARGETS_RESET) {
+                sharp_dirty = true;
+                continue;
+            }
+            if (event.type == SDL_RENDER_DEVICE_RESET) {
+                SDL_DestroyTexture(sharp_target);
+                SDL_DestroyTexture(rgb_texture);
+                SDL_DestroyTexture(texture);
+                sharp_target = rgb_texture = texture = nullptr;
+                sharp_dirty = game_texture_dirty = true;
+                has_frame = false;
+                touch.release_textures();
+                continue;
+            }
             if (event.type == SDL_QUIT)
                 return false;
 #ifndef GEX_WIIU
@@ -375,14 +405,20 @@ class SdlWindow final : public gex::VideoWindow {
         const int frameWidth = frame.width > 0 ? frame.width : width;
         if (!ensure_texture(frameWidth))
             return false;
+        if (presenting_rgb)
+            sharp_dirty = true;
         presenting_rgb = false;
+        bool changed = game_texture_dirty;
         for (int y = 0; y < height; ++y) {
             std::uint32_t *dst = pixels.data() + y * frameWidth;
             const std::uint16_t *src = frame.pixels + y * frame.pitch;
             for (int x = 0; x < frameWidth; ++x)
-                dst[x] = 0xff000000u | gex::frame_rgb(src[x]);
+                if (const auto pixel = 0xff000000u | gex::frame_rgb(src[x]); dst[x] != pixel) {
+                    dst[x] = pixel;
+                    changed = true;
+                }
         }
-        if (!upload_game_pixels())
+        if (changed && !upload_game_pixels())
             return false;
         has_frame = true;
         paint();
@@ -442,14 +478,27 @@ class SdlWindow final : public gex::VideoWindow {
                 return false;
         }
         has_frame = true;
+        sharp_dirty = true;
         paint();
         return true;
     }
 
   private:
+#ifdef __ANDROID__
+    void sync_refresh_rate() {
+        const int rate = gex_settings_framerate_60() ? 60 : 30;
+        if (requested_refresh_rate != rate) {
+            requested_refresh_rate = rate;
+            gex::android::set_refresh_rate(rate);
+        }
+    }
+#endif
+
     bool upload_game_pixels() {
         if (!texture || logical_width <= 0)
             return false;
+        game_texture_dirty = true;
+        sharp_dirty = true;
         const std::uint32_t *src_ptr = pixels.data();
         if (deband != 0) {
             deband_pixels.resize(static_cast<size_t>(logical_width) * static_cast<size_t>(height));
@@ -460,11 +509,15 @@ class SdlWindow final : public gex::VideoWindow {
             upscaled_pixels.resize(static_cast<size_t>(logical_width * 2) * static_cast<size_t>(height * 2));
             gex::upscale_2x(upscale_filter, src_ptr, logical_width, height, upscaled_pixels.data(), true,
                             pixels.data());
-            return SDL_UpdateTexture(texture, nullptr, upscaled_pixels.data(),
-                                     logical_width * 2 * static_cast<int>(sizeof(std::uint32_t))) == 0;
+            if (SDL_UpdateTexture(texture, nullptr, upscaled_pixels.data(),
+                                  logical_width * 2 * static_cast<int>(sizeof(std::uint32_t))) != 0)
+                return false;
+        } else if (SDL_UpdateTexture(texture, nullptr, src_ptr,
+                                     logical_width * static_cast<int>(sizeof(std::uint32_t))) != 0) {
+            return false;
         }
-        return SDL_UpdateTexture(texture, nullptr, src_ptr,
-                                 logical_width * static_cast<int>(sizeof(std::uint32_t))) == 0;
+        game_texture_dirty = false;
+        return true;
     }
 
     bool ensure_sharp_target(int targetWidth, int targetHeight) {
@@ -483,6 +536,7 @@ class SdlWindow final : public gex::VideoWindow {
 #endif
         sharp_width = targetWidth;
         sharp_height = targetHeight;
+        sharp_dirty = true;
         return true;
     }
 
@@ -533,6 +587,7 @@ class SdlWindow final : public gex::VideoWindow {
         }
         texture_width = texW;
         texture_height = texH;
+        game_texture_dirty = true;
         return true;
     }
 
@@ -635,6 +690,7 @@ class SdlWindow final : public gex::VideoWindow {
         if (filter < GEX_SCALING_NEAREST || filter > GEX_SCALING_SHARP_BILINEAR)
             filter = GEX_SCALING_NEAREST;
         scaling_filter = filter;
+        sharp_dirty = true;
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scaling_filter == GEX_SCALING_BILINEAR ? "1" : "0");
 #if SDL_VERSION_ATLEAST(2, 0, 12)
         const SDL_ScaleMode mode =
@@ -773,9 +829,12 @@ class SdlWindow final : public gex::VideoWindow {
             const gex::SharpPrescale pre = gex::compute_sharp_bilinear_scale(src_w, src_h, dst.w, dst.h);
             if (supports_render_target && (pre.sx > 1 || pre.sy > 1) &&
                 ensure_sharp_target(src_w * pre.sx, src_h * pre.sy)) {
-                SDL_SetRenderTarget(renderer, sharp_target);
-                SDL_RenderCopy(renderer, active, nullptr, nullptr);
-                SDL_SetRenderTarget(renderer, nullptr);
+                if (sharp_dirty) {
+                    SDL_SetRenderTarget(renderer, sharp_target);
+                    SDL_RenderCopy(renderer, active, nullptr, nullptr);
+                    SDL_SetRenderTarget(renderer, nullptr);
+                    sharp_dirty = false;
+                }
                 SDL_RenderClear(renderer);
                 SDL_RenderCopy(renderer, sharp_target, nullptr, &dst);
                 present_with_overlay(outW, outH);
@@ -820,12 +879,17 @@ class SdlWindow final : public gex::VideoWindow {
     int vsync = 1;
     int windowed_scale = 3;
     bool supports_render_target = false;
+    bool game_texture_dirty = true;
+    bool sharp_dirty = true;
     bool video_initialized = false;
     gex::SdlGamepad gamepad;
     bool fullscreen = false;
     bool has_frame = false;
     bool presenting_rgb = false;
     bool pending_aspect_sync = false;
+#ifdef __ANDROID__
+    int requested_refresh_rate = 0;
+#endif
     int pending_aspect_mode = GEX_ASPECT_DISPLAY;
     std::vector<std::uint32_t> pixels;
     std::vector<std::uint32_t> deband_pixels;

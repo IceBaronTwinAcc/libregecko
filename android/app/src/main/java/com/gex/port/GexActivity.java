@@ -9,10 +9,13 @@ import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.DisplayCutout;
+import android.view.Display;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -27,6 +30,7 @@ public class GexActivity extends SDLActivity {
     private int cutoutRight = 0;
     private int cutoutBottom = 0;
     private InputManager inputManager = null;
+    private int requestedFrameRate = 60;
 
     private final InputManager.InputDeviceListener inputDeviceListener =
         new InputManager.InputDeviceListener() {
@@ -73,6 +77,22 @@ public class GexActivity extends SDLActivity {
         configureDisplayCutout();
         hideSystemBars();
         setupSafeAreaInsets();
+        if (mSurface != null) {
+            mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override
+                public void surfaceCreated(SurfaceHolder holder) {
+                    updateFrameRate();
+                }
+
+                @Override
+                public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                    updateFrameRate();
+                }
+
+                @Override
+                public void surfaceDestroyed(SurfaceHolder holder) {}
+            });
+        }
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         if (inputManager != null) {
             inputManager.registerInputDeviceListener(inputDeviceListener, null);
@@ -88,6 +108,7 @@ public class GexActivity extends SDLActivity {
         updateCutoutInsetsFromRoot();
         applyDisplayCutoutInsets();
         pushDeviceCapabilities();
+        updateFrameRate();
     }
 
     @Override
@@ -160,6 +181,52 @@ public class GexActivity extends SDLActivity {
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    @SuppressWarnings("unused")
+    public void applyFrameRate(final int framesPerSecond) {
+        runOnUiThread(() -> {
+            requestedFrameRate = framesPerSecond == 30 ? 30 : 60;
+            updateFrameRate();
+        });
+    }
+
+    private void updateFrameRate() {
+        if (mSurface == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Surface surface = mSurface.getHolder().getSurface();
+            if (surface == null || !surface.isValid()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(requestedFrameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+            } else {
+                surface.setFrameRate(requestedFrameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            }
+        } else {
+            Display display = mSurface.getDisplay();
+            if (display == null) return;
+            Display.Mode current = display.getMode();
+            Display.Mode[] modes = display.getSupportedModes();
+            float[] rates = new float[modes.length];
+            for (int i = 0; i < modes.length; ++i) {
+                if (modes[i].getPhysicalWidth() == current.getPhysicalWidth()
+                    && modes[i].getPhysicalHeight() == current.getPhysicalHeight()) {
+                    rates[i] = modes[i].getRefreshRate();
+                }
+            }
+            float selected = RefreshRatePolicy.select(rates, requestedFrameRate);
+            if (selected == 0) return;
+            for (int i = 0; i < modes.length; ++i) {
+                if (rates[i] == selected) {
+                    WindowManager.LayoutParams params = getWindow().getAttributes();
+                    if (params.preferredDisplayModeId != modes[i].getModeId()) {
+                        params.preferredDisplayModeId = modes[i].getModeId();
+                        getWindow().setAttributes(params);
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     @SuppressWarnings("unused")

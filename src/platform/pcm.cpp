@@ -55,6 +55,7 @@ void PcmOutput::close() {
             closed = true;
         }
         changed.notify_all();
+        const std::lock_guard<std::mutex> backend_guard(backend_mutex);
         stop_backend();
     });
 }
@@ -71,6 +72,40 @@ void PcmOutput::unlock() {
         locked = false;
     }
     changed.notify_all();
+    update_activity();
+}
+
+void PcmOutput::update_activity() {
+    const std::lock_guard<std::mutex> backend_guard(backend_mutex);
+    bool next;
+    {
+        const std::lock_guard<std::mutex> guard(mutex);
+        if (closed || backend_active == requested_active)
+            return;
+        next = requested_active;
+        backend_active = next;
+    }
+    set_backend_active(next);
+}
+
+void PcmOutput::request_active(bool active) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    requested_active = active;
+}
+
+void PcmOutput::set_activity_callback(bool (*callback)(void *)) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    activity = callback;
+}
+
+void PcmOutput::refresh_activity() {
+    {
+        const std::lock_guard<std::mutex> guard(mutex);
+        if (closed || locked || !activity)
+            return;
+        requested_active = activity(context);
+    }
+    update_activity();
 }
 
 void pcm_close(const PcmHandle &output) {
@@ -85,6 +120,9 @@ void pcm_lock(const PcmHandle &output) {
 void pcm_unlock(const PcmHandle &output) {
     output->unlock();
 }
+void pcm_set_active(const PcmHandle &output, bool active) {
+    output->request_active(active);
+}
 
 namespace {
 
@@ -93,13 +131,18 @@ constexpr int out_of_memory = -2;
 constexpr int no_driver = -3;
 
 struct AudioLock {
-    explicit AudioLock(const AudioDevice *device) : output(device->output) {
+    explicit AudioLock(const AudioDevice *device) : output(device->output), device(device) {
         pcm_lock(output);
     }
     ~AudioLock() {
+        bool active = false;
+        for (auto *buffer = device->buffers; buffer; buffer = buffer->next)
+            active |= buffer->playing;
+        pcm_set_active(output, active);
         pcm_unlock(output);
     }
     const PcmHandle output;
+    const AudioDevice *device;
     AudioLock(const AudioLock &) = delete;
     AudioLock &operator=(const AudioLock &) = delete;
 };
@@ -397,6 +440,13 @@ int audio_open(AudioDevice **result) {
     device->output = pcm_open(mix, device.get());
     if (!device->output)
         return no_driver;
+    device->output->set_activity_callback([](void *context) {
+        for (auto *buffer = static_cast<AudioDevice *>(context)->buffers; buffer; buffer = buffer->next)
+            if (buffer->playing)
+                return true;
+        return false;
+    });
+    device->output->refresh_activity();
     *result = device.release();
     return 0;
 }

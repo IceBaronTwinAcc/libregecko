@@ -56,6 +56,9 @@ class VideoWindow {
 
     virtual ~VideoWindow() = default;
     virtual bool pump() = 0;
+    virtual bool wait_for_input(std::uint32_t) {
+        return false;
+    }
     virtual bool gamepad_skip_pressed() {
         return false;
     }
@@ -123,6 +126,7 @@ VideoPlayerBackend *active_video_player();
 extern "C" {
 bool gex_platform_show_error_dialog(int type, const char *text);
 void gex_post_window_close();
+void gex_wait_for_input(std::uint32_t milliseconds);
 bool gex_queue_intro_video(const char *path, volatile int32_t *status);
 void gex_cancel_intro_video();
 int gex_present_frame(const std::uint16_t *pixels);

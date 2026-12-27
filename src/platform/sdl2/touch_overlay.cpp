@@ -1,4 +1,5 @@
 #include "touch_overlay.h"
+#include "circle_geometry.h"
 
 #include "touch_icons_data.h"
 #include "../gamepad.h"
@@ -223,50 +224,35 @@ void glyph_rows(char c, std::uint8_t rows[7]) {
 void draw_filled_circle(SDL_Renderer *r, float cx, float cy, float radius, SDL_Color col, int segments = 32) {
     if (radius <= 0.5f || col.a == 0)
         return;
-    std::vector<SDL_Vertex> verts(static_cast<size_t>(segments + 1));
-    std::vector<int> indices(static_cast<size_t>(segments * 3));
+    const auto &geometry = circle_geometry(segments);
+    segments = geometry.segments;
+    std::array<SDL_Vertex, 37> verts{};
     verts[0].position = {cx, cy};
     verts[0].color = col;
     for (int i = 0; i < segments; ++i) {
-        const float a = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(segments);
-        verts[static_cast<size_t>(i + 1)].position = {cx + std::cos(a) * radius, cy + std::sin(a) * radius};
+        verts[static_cast<size_t>(i + 1)].position = {cx + geometry.points[i].x * radius,
+                                                      cy + geometry.points[i].y * radius};
         verts[static_cast<size_t>(i + 1)].color = col;
-        indices[static_cast<size_t>(i * 3 + 0)] = 0;
-        indices[static_cast<size_t>(i * 3 + 1)] = i + 1;
-        indices[static_cast<size_t>(i * 3 + 2)] = (i + 1 < segments) ? (i + 2) : 1;
     }
-    SDL_RenderGeometry(r, nullptr, verts.data(), static_cast<int>(verts.size()), indices.data(),
-                       static_cast<int>(indices.size()));
+    SDL_RenderGeometry(r, nullptr, verts.data(), segments + 1, geometry.filled_indices.data(), segments * 3);
 }
 
 void draw_ring(SDL_Renderer *r, float cx, float cy, float inner_r, float outer_r, SDL_Color col, int segments = 32) {
     if (outer_r <= inner_r || col.a == 0)
         return;
-    std::vector<SDL_Vertex> verts(static_cast<size_t>(segments * 2));
-    std::vector<int> indices(static_cast<size_t>(segments * 6));
+    const auto &geometry = circle_geometry(segments);
+    segments = geometry.segments;
+    std::array<SDL_Vertex, 72> verts{};
     for (int i = 0; i < segments; ++i) {
-        const float a = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(segments);
-        const float ca = std::cos(a);
-        const float sa = std::sin(a);
+        const float ca = geometry.points[i].x;
+        const float sa = geometry.points[i].y;
         verts[static_cast<size_t>(i * 2 + 0)].position = {cx + ca * inner_r, cy + sa * inner_r};
         verts[static_cast<size_t>(i * 2 + 0)].color = col;
         verts[static_cast<size_t>(i * 2 + 1)].position = {cx + ca * outer_r, cy + sa * outer_r};
         verts[static_cast<size_t>(i * 2 + 1)].color = col;
 
-        const int next = (i + 1) % segments;
-        const int i0 = i * 2;
-        const int i1 = i * 2 + 1;
-        const int n0 = next * 2;
-        const int n1 = next * 2 + 1;
-        indices[static_cast<size_t>(i * 6 + 0)] = i0;
-        indices[static_cast<size_t>(i * 6 + 1)] = i1;
-        indices[static_cast<size_t>(i * 6 + 2)] = n1;
-        indices[static_cast<size_t>(i * 6 + 3)] = i0;
-        indices[static_cast<size_t>(i * 6 + 4)] = n1;
-        indices[static_cast<size_t>(i * 6 + 5)] = n0;
     }
-    SDL_RenderGeometry(r, nullptr, verts.data(), static_cast<int>(verts.size()), indices.data(),
-                       static_cast<int>(indices.size()));
+    SDL_RenderGeometry(r, nullptr, verts.data(), segments * 2, geometry.ring_indices.data(), segments * 6);
 }
 
 void draw_triangle(SDL_Renderer *r, float x0, float y0, float x1, float y1, float x2, float y2, SDL_Color col) {

@@ -11,6 +11,7 @@
 
 #ifdef GEX_HAS_SOFTWARE_PCM
 #include "../src/platform/pcm_output.h"
+#include "../src/platform/pcm_output_state.h"
 
 #include <atomic>
 #include <future>
@@ -74,6 +75,64 @@ static bool test_pcm_lifecycle() {
     std::this_thread::sleep_for(milliseconds(50));
     return still_locked && protected_value == 1 && state.calls.load() == calls_before_close;
 }
+
+static bool test_worker_notifications() {
+    using namespace std::chrono;
+    bool ready = false;
+    static bool *predicate_state;
+    predicate_state = &ready;
+    auto waiter = std::async(std::launch::async, [] { gex_wait_audio_stream([] { return *predicate_state; }); });
+    if (waiter.wait_for(milliseconds(30)) != std::future_status::timeout)
+        return false;
+    {
+        const gex::AudioStreamGuard lock;
+        ready = true;
+        gex_notify_audio_stream();
+    }
+    return waiter.wait_for(seconds(1)) == std::future_status::ready;
+}
+
+#ifdef GEX_TEST_SDL_AUDIO
+static bool test_pcm_idle() {
+    using namespace std::chrono;
+    struct State {
+        std::atomic<unsigned> calls{0};
+        std::atomic<bool> active{true};
+    } state;
+    const auto output = pcm_open(
+        [](void *context, std::uint8_t *stream, std::size_t bytes) {
+            ++static_cast<State *>(context)->calls;
+            std::memset(stream, 0, bytes);
+        },
+        &state);
+    if (!output)
+        return false;
+    output->set_activity_callback([](void *context) { return static_cast<State *>(context)->active.load(); });
+    const auto await_calls = [&] {
+        const auto initial = state.calls.load();
+        const auto deadline = steady_clock::now() + seconds(1);
+        while (state.calls == initial && steady_clock::now() < deadline)
+            std::this_thread::sleep_for(milliseconds(5));
+        return state.calls > initial;
+    };
+    if (!await_calls())
+        return false;
+    state.active = false;
+    pcm_poll_idle();
+    const auto stopped = state.calls.load();
+    std::this_thread::sleep_for(milliseconds(75));
+    if (state.calls != stopped)
+        return false;
+    state.active = true;
+    pcm_lock(output);
+    pcm_set_active(output, true);
+    pcm_unlock(output);
+    const bool resumed = await_calls();
+    pcm_close(output);
+    pcm_poll_idle();
+    return resumed;
+}
+#endif
 #endif
 
 static bool query_status(AudioBuffer *buffer, uint32_t *status) {
@@ -193,6 +252,12 @@ int main(int argc, char **argv) {
         std::fputs("PCM close did not drain playback while preserving client locks\n", stderr);
         return 1;
     }
+    if (argc == 2 && std::strcmp(argv[1], "--worker-notifications") == 0)
+        return test_worker_notifications() ? 0 : 1;
+#ifdef GEX_TEST_SDL_AUDIO
+    if (argc == 2 && std::strcmp(argv[1], "--pcm-idle") == 0)
+        return test_pcm_idle() ? 0 : 1;
+#endif
 #endif
     if (argc != 2) {
         std::fputs("Run gex_sound_test <retail sample sizes> from the asset directory\n", stderr);

@@ -45,6 +45,7 @@ void gex::stop_sound_worker() {
     {
         const AudioStreamGuard lock;
         gAudioWorkerStopRequested = 1;
+        gex_notify_audio_stream();
     }
     gex_join_audio_thread();
 }
