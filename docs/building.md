@@ -6,8 +6,12 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 
 - **Common:** Python 3 generates the runtime symbol lookup table. The command-line presets below need CMake 3.25+ and Ninja.
 - **Linux:** The `linux-native` and `linux-null` presets expect `/usr/bin/clang++`. The SDL2 backend requires SDL2 and X11 development files, plus optionally `zenity`, `kdialog`, or `yad` for first launch. The `linux-alignment` preset also requires a 32-bit multilib toolchain and 32-bit SDL2/X11 libraries.
-- **Windows (MinGW):** x86-64 MinGW cross-compiler (`cmake/mingw-x64.cmake`) and an SDL2 source checkout (see below).
-- **Windows / Xbox (UWP):** LLVM-MinGW x86_64 toolchain targeting UWP (`-DGEX_PLATFORM_BACKEND=UWP`).
+- **Windows:** MSVC x64, the Windows 10 SDK, and an SDL2 source checkout (see below).
+  On Arch Linux, install the AUR package `msvc-wine-git`; on Windows, use an
+  x64 Visual Studio Developer Command Prompt. MinGW presets remain available.
+- **Windows / Xbox (UWP):** The same MSVC/SDK installation, including C++/CX
+  and WinRT metadata. Wine-hosted C++/CX also requires Microsoft's .NET
+  Framework 4.8 in the compiler's isolated prefix.
 - **macOS:** Xcode Command Line Tools and an SDL2 source checkout (see below).
 - **Android:** JDK 17, Android SDK (API 36), NDK `27.2.12479018`, CMake 3.22.1, and an SDL2 source checkout. Use the Gradle wrapper in `android/`.
 - **WebAssembly:** Emscripten SDK (`emcmake cmake`).
@@ -22,7 +26,7 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 ## Backend Configuration
 
 - **`GEX_PLATFORM_BACKEND`** selects `AUTO`, `SDL2`, `UWP`, `DREAMCAST`, `WII`, `GAMECUBE`, or `NULL`:
-  - `AUTO` selects `DREAMCAST`, `WII`, or `GAMECUBE` with the corresponding toolchain and `SDL2` otherwise, including native Wii U and desktop Windows.
+  - `AUTO` selects `DREAMCAST`, `WII`, `GAMECUBE`, or `UWP` with the corresponding toolchain and `SDL2` otherwise, including native Wii U and desktop Windows.
   - `NULL` discards video frames and PCM output while advancing playback, with no SDL2, X11, or Win32 dependencies.
 - **`GEX_RENDERER_BACKEND`** is independent of `GEX_PLATFORM_BACKEND`:
   - `SOFTWARE` (default except on Dreamcast) links the built-in software rasterizer.
@@ -34,7 +38,7 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 ### Desktop & Headless (CMake Presets)
 
 For the Windows preset, set up the [SDL2 source checkout](#sdl2-source-checkout) first.
-Desktop Windows builds that previously selected `WIN32` should use the `mingw` preset or set `GEX_PLATFORM_BACKEND=SDL2`.
+Desktop Windows builds that previously selected `WIN32` should use the `msvc` preset or set `GEX_PLATFORM_BACKEND=SDL2`.
 
 ```sh
 # 64-bit native Linux (SDL2)
@@ -52,20 +56,77 @@ cmake --preset linux-alignment
 cmake --build --preset linux-alignment
 SDL_AUDIODRIVER=dummy ctest --preset linux-alignment
 
-# 64-bit Windows cross-build (x86-64 MinGW, statically linked SDL2)
-cmake --preset mingw
-cmake --build --preset mingw
+# 64-bit Windows (MSVC, static SDL2 and CRT)
+cmake --preset msvc
+cmake --build --preset msvc
 
-# Stripped 64-bit Windows release
-cmake --preset mingw-release
-cmake --build --preset mingw-release
+# 64-bit Windows release without test executables
+cmake --preset msvc-release
+cmake --build --preset msvc-release
 ```
 
-The development executable is `build/mingw-x64/Gex.exe`; the stripped release is
-`build/mingw-x64-release/Gex.exe`. Release builds strip debug sections and the
-symbol table from both desktop Windows and UWP game executables. Any optional
-static FFmpeg libraries must target x86-64 Windows for desktop Windows; use
-`GEX_FFMPEG_INSTALL_PREFIX` to share a dependency build between the two MinGW presets.
+The MSVC executables are `build/msvc-x64/Gex.exe` and
+`build/msvc-x64-release/Gex.exe`. Desktop uses `/MT`; UWP uses `/MD` for
+C++/CX compatibility. Their FFmpeg libraries must therefore be built separately.
+`msvc-release` shares the desktop dependency prefix. The older `mingw` and
+`mingw-release` presets still build with their original toolchain.
+
+### MSVC Through the AUR on Arch Linux
+
+Review and install `msvc-wine-git` using your AUR helper. It installs genuine
+Microsoft tools and SDK files under `/opt/msvc`; it does not replace any
+historical compiler wrapper named `cl` on your `PATH`. Microsoft licensing
+terms apply to the toolchain and redistributables.
+
+From the repository root, isolate Wine and temporary compiler files:
+
+```sh
+yay -S msvc-wine-git
+mkdir -p build/msvc-wine/tmp
+export TMPDIR="$PWD/build/msvc-wine/tmp"
+export WINEPREFIX="$PWD/build/msvc-wine/prefix"
+export WINEDEBUG=-all
+
+# Required additionally for UWP's C++/CX compiler.
+WINETRICKS_CACHE="$PWD/build/msvc-wine/cache" winetricks -q dotnet48
+wine winecfg -v win10
+
+# Use a clean, unconfigured FFmpeg 7.1.x release source tree.
+sh tools/build_windows_ffmpeg.sh /path/to/FFmpeg-7.1.1 desktop
+sh tools/build_windows_ffmpeg.sh /path/to/FFmpeg-7.1.1 uwp
+cmake --preset msvc
+cmake --build --preset msvc
+cmake --preset uwp
+cmake --build --preset uwp
+```
+
+Install `winetricks` if needed for UWP; desktop compilation does not require
+.NET. Do not run its runtime installation concurrently with compiler or test
+processes in the same prefix. Only stop a Wine server when its selected
+`WINEPREFIX` belongs to the task, never a shared/default prefix.
+
+The project toolchains perform real compiler checks. Response files avoid
+Windows' command-line length limit; generated MASM storage retains the same
+zero-initialized spans and alias offsets as other targets. Override the CMake
+cache variable `GEX_MSVC_ROOT` and the build helper's environment variable of
+the same name for a nondefault installation.
+
+The minimal FFmpeg configuration retains AVI, Indeo 3, Cinepak, and PCM
+decoding, without GPL/nonfree components. Its five static COFF archives keep
+FFmpeg's `lib*.a` filenames; CMake also accepts `*.lib`. Preserve LGPL notices,
+matching source, and relinking materials when distributing static builds.
+
+Run Windows tests silently in the isolated prefix:
+
+```sh
+WINEDLLOVERRIDES="winepulse.drv=d;winealsa.drv=d" \
+PULSE_SERVER=/dev/null PIPEWIRE_REMOTE=nonexistent \
+SDL_AUDIODRIVER=dummy ctest --preset msvc --no-tests=error
+```
+
+On native Windows, the same presets use the active Developer Command Prompt,
+without Wine. The FFmpeg helper needs a POSIX shell and make with MSVC's
+`cl`, `link`, and `lib` on `PATH`; set `MSVC_BIN` to their directory.
 
 ### SDL2 Source Checkout
 
@@ -110,8 +171,7 @@ Retail assets are not included: import them at first launch or pass
 
 Run the commands below from the repository root. Set `ANDROID_HOME` to the
 Android SDK path or configure `sdk.dir` in your local `android/local.properties`.
-The UWP toolchain defaults to `/opt/llvm-mingw/llvm-mingw-ucrt`; override
-`GEX_UWP_TOOLCHAIN_ROOT` if it is installed elsewhere.
+The UWP preset uses MSVC and `CMAKE_SYSTEM_NAME=WindowsStore`, not MinGW.
 
 ```sh
 # macOS (on macOS)
@@ -119,9 +179,8 @@ cmake -S . -B build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OF
 cmake --build build/macos --target gex_desktop
 
 # Windows / Xbox (UWP)
-cmake -S . -B build/uwp-x64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/uwp-x64.cmake -DBUILD_TESTING=OFF
-cmake --build build/uwp-x64 --target gex_uwp
+cmake --preset uwp
+cmake --build --preset uwp
 
 # WebAssembly (Emscripten): build both artifacts in separate directories
 emcmake cmake -S . -B build/wasm-threaded -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
@@ -138,6 +197,47 @@ git submodule update --init -- third_party/libmpeg2
 cmake --preset dreamcast
 cmake --build --preset dreamcast
 ```
+
+UWP shares SDL2 video, input, haptics, PCM output, and timers. SDL2's WinRT
+bootstrap owns the CoreWindow lifecycle; the thin UWP glue retains native
+asset import into `LocalFolder/Gex` and saves/settings in `LocalFolder`.
+Suspension is handled synchronously with an SDL event watch, because WinRT
+event pumping can block until resume. Desktop-only window controls and the
+desktop touch-device probe are excluded.
+
+With `openappx` installed, create a checked unsigned UWP package:
+
+```sh
+cmake --preset uwp \
+  -DGEX_UWP_FFMPEG_LICENSE=/path/to/FFmpeg-7.1.1/COPYING.LGPLv2.1
+cmake --build --preset uwp --target uwp-package
+```
+
+The output is `bin/UWP/Release/Gex-x64-unsigned.appx`. The target stages
+only the built executable/WinMD, manifest, named logos and license notices,
+and requires openappx validation and inspection to pass before replacing
+the output. It includes no retail assets and does not sign or deploy.
+FFmpeg-disabled builds do not require `GEX_UWP_FFMPEG_LICENSE`.
+
+The manifest requires Microsoft's
+`Microsoft.VCLibs.140.00` x64 framework, version `14.0.33519.0` or newer,
+which supplies the `_app.dll` CRT imports. Do not copy desktop CRT DLLs.
+Supply that UWP framework dependency and
+a signing certificate whose publisher matches `CN=LibreGecko`; do not include
+retail assets. Compilation or Wine execution does not validate UWP deployment:
+package installation, suspend/resume, input, audio, and persistence must be
+checked on Windows or Xbox. Native openappx packing does not require Wine or
+the SDK's MakeAppx; signing remains a separate authorized operation. See the
+[packaging guide](agents/release-and-packaging.md#msvc-uwp-packaging).
+
+To sign using the existing LLVM-era development certificate, run
+`cmake --build --preset uwp --target uwp-sign`. This uses native
+osslsigncode and writes `bin/UWP/Release/Gex-x64-dev-signed.appx` only
+after certificate-pinned verification and signed-archive checks pass.
+It reuses `bin/Xbox/GexDev.{pfx,cer}`; no key is generated or bundled.
+For encrypted PFX files, use the `GEX_UWP_PFX_PASSWORD` environment variable.
+This development certificate must be trusted on the target; no timestamp
+or device deployment is performed.
 
 ### Wii / Wii U Wii Mode
 

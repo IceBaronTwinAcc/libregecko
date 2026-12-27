@@ -10,6 +10,8 @@
 #include "gex/game/player.h"
 #include "gex/game/object.h"
 
+#include <cstring>
+
 // --- player_plat_side_outside90_trans_backward ---
 extern "C" {
 extern "C" void PlayerPlatSideOutside90TransBackward() {}
@@ -233,7 +235,7 @@ extern "C" void player_reset_powerups(GXObject *player) {
     gPlayerCollisionResponsePending = 0;
     if (player != 0 && gPlayerScaleResetEnabled != 0) {
         const int scale[] = {0x10000, 0x10000};
-        __builtin_memcpy(&player->gob_xScale, scale, sizeof(scale));
+        std::memcpy(&player->gob_xScale, scale, sizeof(scale));
     }
 }
 }

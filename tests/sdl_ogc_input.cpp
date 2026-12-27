@@ -86,6 +86,16 @@ bool test_input() {
     event.key.keysym.sym = SDLK_x;
     SDL_PushEvent(&event);
     check(poll().primary == action(Action::Jump), "shared keyboard translation without video");
+    keyboard.character('x');
+    event.type = SDL_APP_WILLENTERBACKGROUND;
+    check(input.handle_app_event(event) && !keyboard.focused() && !input.poll(true).primary,
+          "suspension immediately clears held input");
+    event.type = SDL_APP_DIDENTERBACKGROUND;
+    check(!input.handle_app_event(event) && !keyboard.focused(), "worker background event leaves focus unchanged");
+    event.type = SDL_APP_DIDENTERFOREGROUND;
+    check(input.handle_app_event(event) && keyboard.focused() && !input.poll(true).primary &&
+              !input.poll(true).character,
+          "resume restores focus without stale keys or text");
     event.type = SDL_KEYUP;
     SDL_PushEvent(&event);
     poll();

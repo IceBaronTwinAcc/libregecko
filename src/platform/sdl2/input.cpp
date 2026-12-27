@@ -83,6 +83,16 @@ bool gex::SdlInputBackend::handle_controller_event(const SDL_Event &event) {
     return handled;
 }
 
+bool gex::SdlInputBackend::handle_app_event(const SDL_Event &event) {
+    if (event.type == SDL_APP_WILLENTERBACKGROUND)
+        keyboard_.focus(false);
+    else if (event.type == SDL_APP_DIDENTERFOREGROUND)
+        keyboard_.focus(true);
+    else
+        return false;
+    return true;
+}
+
 bool gex::SdlInputBackend::handle_event(const SDL_Event &event) {
     if (handle_controller_event(event))
         return true;

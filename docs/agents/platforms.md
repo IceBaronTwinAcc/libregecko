@@ -7,8 +7,8 @@ Read this when modifying platform-specific code or adding a new target platform.
 | Platform | `GEX_PLATFORM_BACKEND` | Key Source Files | Output / Packaging |
 | --- | --- | --- | --- |
 | Linux | `SDL2` (auto) | `src/platform/sdl2/*`, `asset_picker_linux.cpp`, `launcher.cpp` | `gex` |
-| Windows (MinGW) | `SDL2` (auto) | `src/platform/sdl2/*`, `src/platform/win32/asset_picker.cpp`, `launcher.cpp` | `Gex.exe` |
-| Windows / Xbox (UWP) | `UWP` | `src/platform/uwp/main.cpp`, `src/platform/uwp/asset_picker.cpp`, `uwp/AppxManifest.xml` | `Gex.exe` (`gex_uwp` target) |
+| Windows (MSVC; MinGW retained) | `SDL2` (auto) | `src/platform/sdl2/*`, `src/platform/win32/asset_picker.cpp`, `launcher.cpp` | `Gex.exe` |
+| Windows / Xbox (UWP, MSVC) | `UWP` | Shared `sdl2/*`; thin `uwp/main.cpp`, `runtime.cpp`, native asset picker | `Gex.exe`, `Gex.winmd`, `uwp/AppxManifest.xml` |
 | macOS | `SDL2` | `src/platform/sdl2/*`, `src/platform/macos/asset_picker.mm`, `launcher.cpp` | `Gex` |
 | Android | `SDL2` | `GexSetupActivity.kt` (import), `GexActivity.kt`, `src/platform/android/touch_input.cpp` | `libmain.so` / APK |
 | WebAssembly | `SDL2` (Emscripten) | `web/gex_boot.js` (variant selection, import, persistence), `src/platform/launcher.cpp` | `gex_web_threaded.js` + `.wasm`, `gex_web.js` + `.wasm` fallback |
@@ -22,9 +22,10 @@ Read this when modifying platform-specific code or adding a new target platform.
 
 1. Keep platform-specific `#ifdef`s inside `src/platform/` (avoid sprinkling `#ifdef __ANDROID__` or `#ifdef GEX_UWP` into `src/engine/` or `src/game/` unless strictly required for UI options like `options_menu.cpp`).
 2. Follow the [branding conventions](licensing-and-branding.md#3-branding--naming) and the [user-visible text rules](../../AGENTS.md#non-negotiable-rules). Do not rename existing package IDs, save paths, JNI symbols, or loader filenames just to enforce branding; they are compatibility boundaries.
-3. If modifying a shared `sdl2/` file, check impact on Linux, macOS, Android, and WebAssembly (all four use `GEX_PLATFORM_BACKEND=SDL2`).
+3. If modifying shared `sdl2/` files, check Linux, Windows, macOS, Android, WebAssembly, and UWP. Wii/GameCube also share input/audio while retaining native presentation.
 4. Cross-compile any affected targets available under `build/` (e.g., `cmake --build --preset mingw --target gex_desktop`, `cmake --build build/uwp-x64 --target gex_uwp`, `cmake --build build/wasm`).
 5. For installer, app bundle, or disc image changes, follow [Packaging & Release](release-and-packaging.md). A successful cross-build does not verify installation or runtime behavior.
+6. UWP keeps `LocalFolder/Gex` assets and `LocalFolder` saves/settings. Handle `SDL_APP_WILLENTERBACKGROUND` in an event watch, not only polling: SDL's WinRT dispatcher can block until resume. Do not access UI/game state from the worker-thread `SDL_APP_DIDENTERBACKGROUND` event.
 
 ## Checklist: Adding a New Platform
 

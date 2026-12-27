@@ -1,7 +1,6 @@
 #include "gex/game/object.h"
 #include "gex/game/object_api.h"
-
-extern unsigned char gPaletteOverlayDebugMessage[];
+#include "gex/engine/palette_source.h"
 
 extern "C" void object_draw_with_palette_overlay(GXObject *object) {
     GOB_DisplayObjectScaleAndRotate(reinterpret_cast<GXObject *>(object));

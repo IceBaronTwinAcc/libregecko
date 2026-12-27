@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cstring>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 namespace gex::dc {
 
@@ -95,7 +98,12 @@ unsigned NativeTextureMemory::update_view(int mode, int page_x, int page_y, void
     for (unsigned word = 0; word < needed.size(); ++word) {
         std::uint64_t remaining = dirty[word] & needed[word];
         while (remaining) {
+#ifdef _MSC_VER
+            unsigned long bit;
+            _BitScanForward64(&bit, remaining);
+#else
             const unsigned bit = __builtin_ctzll(remaining);
+#endif
             remaining &= remaining - 1;
             const unsigned index = word * 64 + bit;
             const unsigned x = index & 15, y = index >> 4;

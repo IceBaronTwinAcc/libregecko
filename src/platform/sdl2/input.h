@@ -16,6 +16,7 @@ class SdlInputBackend final : public InputBackend {
 
     bool init();
     bool handle_controller_event(const SDL_Event &event);
+    bool handle_app_event(const SDL_Event &event);
     bool handle_event(const SDL_Event &event);
     bool pump();
     bool skip_pressed() const {

@@ -4,6 +4,8 @@
 #include "gex/platform/timer.h"
 #include "gex/platform/fs.h"
 
+#include <cstring>
+
 extern "C" {
 
 void assert_fail(const char *, ...);
@@ -38,7 +40,7 @@ extern "C" void IMG_Unpack(void *destination, const void *packet, int output_byt
             return;
         }
         for (unsigned i = 0; i < count; ++i) {
-            __builtin_memcpy(output, source, 4);
+            std::memcpy(output, source, 4);
             output += 4;
             if (!(token & 0x80))
                 source += 4;

@@ -4,9 +4,6 @@
 #include <roapi.h>
 #include <winstring.h>
 #include <asyncinfo.h>
-#ifndef ____FIReference_1_boolean_INTERFACE_DEFINED__
-#define ____FIReference_1_boolean_INTERFACE_DEFINED__
-#endif
 #include <windows.applicationmodel.core.h>
 #include <windows.foundation.h>
 #include <windows.storage.h>
@@ -18,8 +15,9 @@
 
 namespace gex::uwp {
 
-template <typename T>
-class ComPtr {
+bool window_closed();
+
+template <typename T> class ComPtr {
   public:
     ComPtr() = default;
     explicit ComPtr(T *p) : ptr_(p) {}
@@ -150,6 +148,10 @@ inline bool wait_async_info(IUnknown *async_obj, ABI::Windows::UI::Core::ICoreDi
         return false;
     AsyncStatus status = AsyncStatus::Started;
     while (SUCCEEDED(info->get_Status(&status)) && status == AsyncStatus::Started) {
+        if (window_closed()) {
+            info->Cancel();
+            return false;
+        }
         if (dispatcher) {
             dispatcher->ProcessEvents(ABI::Windows::UI::Core::CoreProcessEventsOption_ProcessAllIfPresent);
         }
@@ -176,17 +178,9 @@ inline bool await_async_action(ABI::Windows::Foundation::IAsyncAction *action,
     return SUCCEEDED(action->GetResults());
 }
 
-// Global UWP CoreWindow state managed by main.cpp.
-ABI::Windows::UI::Core::ICoreWindow *core_window();
+void initialize_runtime();
+void shutdown_runtime();
 ABI::Windows::UI::Core::ICoreDispatcher *core_dispatcher();
-bool window_closed();
-bool consume_window_resized(int *out_width, int *out_height);
-void get_window_pixel_size(int *out_width, int *out_height);
-void request_window_close();
-
-// Keyboard events captured on CoreWindow.
-void on_core_key_event(unsigned vk, bool down);
-void on_core_char_event(unsigned ch);
 
 // Writable UWP LocalState folder and interactive first-run asset setup.
 std::filesystem::path local_folder_path();

@@ -790,7 +790,7 @@ def generate(data, inventory, source_root, kind):
     return rename_generated("\n".join(lines))
 
 
-def generate_runtime_loader(inventory, source_root):
+def generate_runtime_loader(inventory, source_root, masm=None):
     """Generate a single TU with zero-initialized storage and a runtime loader from GEX.exe.
 
     Reads only tools/functions.tsv, tools/symbol_renames.json, and repo sources — zero retail bytes.
@@ -1018,8 +1018,11 @@ def generate_runtime_loader(inventory, source_root):
     ]
 
     # Emit zero-initialized asm spans in .data
+    out.append('#ifndef _MSC_VER')
     out.append('asm(')
     out.append('    ".data\\n.balign 4\\n"')
+    if masm is not None:
+        masm.extend(("OPTION CASEMAP:NONE", ".data"))
     span_decls = []
     for idx, (start, end, entries) in enumerate(asm_spans):
         anchor = f"gex_retail_span_{idx}"
@@ -1027,6 +1030,8 @@ def generate_runtime_loader(inventory, source_root):
         out.append('    ".balign 4\\n"')
         out.append(f'    ".globl " GEX_ASM_SYMBOL({anchor}) "\\n"')
         out.append(f'    GEX_ASM_SYMBOL({anchor}) ":\\n"')
+        if masm is not None:
+            masm.extend(("ALIGN 4", f"PUBLIC {anchor}", f"{anchor} LABEL BYTE"))
         by_addr = {}
         for a, n in entries:
             by_addr.setdefault(a, []).append(n)
@@ -1037,12 +1042,19 @@ def generate_runtime_loader(inventory, source_root):
             for n in by_addr[addr]:
                 out.append(f'    ".globl " GEX_ASM_SYMBOL({n}) "\\n"')
                 out.append(f'    GEX_ASM_SYMBOL({n}) ":\\n"')
+                if masm is not None:
+                    masm.extend((f"PUBLIC {n}", f"{n} LABEL BYTE"))
             out.append(f'    ".space {size}, 0\\n"')
+            if masm is not None:
+                masm.append(f"BYTE {size} DUP (0)")
             for n in by_addr[addr]:
                 out.append(f'    GEX_ASM_SIZE({n})')
         out.append(f'    GEX_ASM_SIZE({anchor})')
     out.append('    ".text\\n"')
     out.append(');')
+    out.append('#endif')
+    if masm is not None:
+        masm.extend(("END", ""))
     out.append('')
 
     def sym(name):
@@ -1547,6 +1559,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--runtime-loader", action="store_true",
                         help="Generate zero-initialized runtime table storage and GEX.exe loader (no retail .bin required)")
+    parser.add_argument("--masm-output", type=Path,
+                        help="Emit the same zero-initialized runtime spans for MSVC x64")
     parser.add_argument("--kind", choices=("objects", "tiles", "player-data", "player-dispatch", "corner-motion",
         "voice-situations", "level-selector", "menu-graphics", "title-data", "player-effects", "hub-tv",
         "state-names", "results-ui", "encounter-motion", "script-routines", "player-motion", "object-runtime",
@@ -1558,7 +1572,12 @@ def main():
         if not inventory.is_file():
             inventory = args.source_root / "tools" / "functions.tsv"
         if args.runtime_loader:
-            code = generate_runtime_loader(inventory, args.source_root)
+            masm = [] if args.masm_output else None
+            code = generate_runtime_loader(inventory, args.source_root, masm)
+            if args.masm_output:
+                assembly = "\n".join(masm)
+                if not args.masm_output.is_file() or args.masm_output.read_text(encoding="ascii") != assembly:
+                    args.masm_output.write_text(assembly, encoding="ascii")
         else:
             if not args.kind or not args.table:
                 parser.error("--kind and table path are required unless --runtime-loader is specified")

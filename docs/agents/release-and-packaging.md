@@ -12,11 +12,11 @@ for each artifact.
 
 | Target | Inputs and packaging checks |
 | --- | --- |
-| Linux / Win32 | Stage `gex` / `Gex.exe` and check runtime dependencies on a clean target. Keep the port executable separate from the user's retail `GEX.exe`. |
+| Linux / Windows | Stage `gex` / `Gex.exe` and check runtime dependencies on a clean target. MSVC desktop uses static SDL2/CRT; keep the port executable separate from the user's retail `GEX.exe`. |
 | Linux AppImage | Use the [`linux-appimage` preset](../building.md#linux-appimage-x86-64) on the oldest supported Linux baseline; inspect the AppDir and test both normal and no-FUSE startup. |
 | macOS | Use the `Gex` executable. If shipping an app bundle, verify bundle metadata, architecture, signing/notarization as applicable, and launch from Finder. |
 | Android | Use the Gradle release output; verify ABI coverage, signing, installation, and storage permissions on the target device. |
-| Windows / Xbox (UWP) | Stage `Gex.exe`, `uwp/AppxManifest.xml`, and its referenced assets; verify the package publisher matches the signing certificate and test an install on the target. |
+| Windows / Xbox (UWP) | Stage `Gex.exe`, `Gex.winmd`, `uwp/AppxManifest.xml`, and its referenced assets. Deploy the Microsoft.VCLibs.140.00 x64 framework (14.0.33519.0 or newer), not ordinary desktop CRT DLLs. Preserve identity/publisher and test a signed install on Windows/Xbox. |
 | WebAssembly | Stage [both WebAssembly variants](../building.md#hosting-the-web-build) alongside `web/`. Test folder import, persistence, filtered rendering on the threaded build, and the serial fallback. Do not preload retail assets. |
 | Dreamcast | `gex_dc.elf` is a build output, not a ready retail-data-free disc image. Verify the intended distribution format separately from any private emulator/hardware test image containing local game files. |
 
@@ -47,3 +47,76 @@ for each artifact.
 4. **Record what passed.** Identify the exact artifacts tested and any
    platforms checked only at build time. Do not label an untested package
    as runtime-verified or publish without authorization.
+
+## MSVC UWP Packaging
+
+Use the `uwp-package` CMake target with native `openappx` to pack on Linux.
+Openappx is MIT-licensed build tooling, not a bundled application dependency.
+
+```sh
+cmake --preset uwp \
+  -DGEX_UWP_FFMPEG_LICENSE=/path/to/FFmpeg-7.1.1/COPYING.LGPLv2.1
+cmake --build --preset uwp --target uwp-package
+```
+
+The unsigned output is `bin/UWP/Release/Gex-x64-unsigned.appx`. The target
+builds the game, stages only named binaries, manifest, logos and license
+notices in a fresh private directory, runs `validate`, `pack`, and `inspect`,
+then replaces the output only on success. No validation bypasses, retail
+data, signing keys, or framework DLLs are included. Failed openappx checks
+preserve the previous package and remove its temporary staging.
+The project GPL notice is staged as `COPYING.txt` so it has an explicit
+package content type.
+If FFmpeg is disabled, its license is not required. Set `GEX_OPENAPPX`
+for a nondefault executable; game compilation does not require openappx.
+
+### Development Signing (Existing LLVM Workflow)
+
+The compiler-independent `uwp-sign` target retains the old LLVM workflow:
+openappx packing followed by native `osslsigncode` signing and verification.
+It reuses `bin/Xbox/GexDev.pfx` and `bin/Xbox/GexDev.cer` by default, without
+generating a new key or changing the publisher. These local credentials
+are not committed or included in the package.
+
+```sh
+cmake --build --preset uwp --target uwp-sign
+```
+
+The signed output is `bin/UWP/Release/Gex-x64-dev-signed.appx`, accompanied
+by a public `.signer.pem` certificate and a `.verification.txt` report.
+Override `GEX_UWP_SIGNING_PFX` and `GEX_UWP_SIGNING_CERT` at configure time
+for another authorized key/certificate pair. Keep private keys owner-readable
+only. For an encrypted PFX, supply `GEX_UWP_PFX_PASSWORD` in the process
+environment; it is never a CMake cache variable or command-line argument.
+
+The signing helper requires the PFX certificate to match the configured
+public certificate and the manifest publisher exactly. It verifies the
+certificate chain with that explicit trust anchor, pins the signing leaf's
+SHA-256 fingerprint, inspects the signed archive, and checks unchanged
+payload bytes before replacing the signed output. No publisher, certificate
+validity, or signature-verification bypasses are used. The unsigned package
+is retained, and failures leave the previous signed package intact.
+
+This is self-signed development signing, not Store certification or
+system-wide certificate trust. No timestamp authority is contacted; the
+signature expires with its certificate. The target Windows/Xbox installation
+must trust that certificate. Test a signed install on the device:
+archive/signature checks do not establish full Windows manifest validation
+or runtime correctness. Openappx's optional `[sign]` extra is not needed
+for this osslsigncode workflow.
+
+The Microsoft framework package comes with the C++ UWP tools under
+`Microsoft SDKs/Windows Kits/10/ExtensionSDKs/Microsoft.VCLibs/14.0/Appx/Retail/x64`.
+For sideloading, supply that framework as an installation dependency; Store
+distribution uses the manifest dependency. Follow Microsoft's runtime
+redistribution terms, and include SDL2/FFmpeg notices and matching source.
+
+SDL2's NonXAML bootstrap calls `SDL_WinRTRunApp` from `WinMain`; retain the
+existing `GexApp` manifest entry and generated WinMD rather than substituting
+the full-trust desktop entry point. The app remains AppContainer/UWP.
+
+Native openappx avoids the current Wine environment's SDK MakeAppx failure.
+SDK 10.0.26100.9457's native argument parser requires Wine's unimplemented
+`Rtl*GenericTableAvl` functions and exits before validating inputs. Do not
+bypass validation or substitute a ZIP for a verified Appx. Build/PE import
+checks do not replace Windows/Xbox package installation and runtime testing.

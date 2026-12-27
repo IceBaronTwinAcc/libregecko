@@ -71,7 +71,6 @@ extern "C" void draw_tile_layer_one_inner(const void *command, int blendMode) {
     int otherEdgeSpan;
     int edgeSpan;
 
-    (void)__builtin_return_address(0);
     vertexYOrRowCount = 0;
     clipTopAdjustment = 0;
     gTileDrawWidth = abs((int)gex::load_native_i16(quad + 0x20) - (int)gex::load_native_i16(quad + 8));

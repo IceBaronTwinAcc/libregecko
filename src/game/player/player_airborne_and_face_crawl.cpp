@@ -11,6 +11,8 @@
 #include "gex/game/object.h"
 #include "gex/game/collision.h"
 
+#include <cstring>
+
 // --- player_air_to_face_crawl ---
 extern "C" {
 void PlayerAirToFaceCrawl(GXObject *player) {
@@ -237,8 +239,9 @@ extern "C" int TILES_CheckXTileClid(void *, GXObject *, int (*)(GXObject *, unsi
 extern "C" int player_stop_leftward_motion_on_tile_contact(GXObject *, unsigned char *);
 extern "C" int player_stop_rightward_motion_on_tile_contact(GXObject *, unsigned char *);
 extern "C" void player_check_horizontal_tile_collision(void *p1, GXObject *object) {
-    TILES_CheckXTileClid(p1, object, object->gob_xVel < 0 ? player_stop_leftward_motion_on_tile_contact
-                                                          : player_stop_rightward_motion_on_tile_contact);
+    TILES_CheckXTileClid(p1, object,
+                         object->gob_xVel < 0 ? player_stop_leftward_motion_on_tile_contact
+                                              : player_stop_rightward_motion_on_tile_contact);
 }
 }
 
@@ -246,10 +249,10 @@ extern "C" void player_check_horizontal_tile_collision(void *p1, GXObject *objec
 extern "C" {
 
 void player_clear_face_crawl_support_samples(void) {
-    __builtin_memset(gPlayerPlayerAirborneFaceCrawlTableSlot3, 0, sizeof(gPlayerPlayerAirborneFaceCrawlTableSlot3));
-    __builtin_memset(gPlayerPlayerAirborneFaceCrawlTableSlot2, 0, sizeof(gPlayerPlayerAirborneFaceCrawlTableSlot2));
-    __builtin_memset(gPlayerPlayerAirborneFaceCrawlTable, 0, sizeof(gPlayerPlayerAirborneFaceCrawlTable));
-    __builtin_memset(gPlayerPlayerAirborneFaceCrawlTableSlot4, 0, sizeof(gPlayerPlayerAirborneFaceCrawlTableSlot4));
+    std::memset(gPlayerPlayerAirborneFaceCrawlTableSlot3, 0, sizeof(gPlayerPlayerAirborneFaceCrawlTableSlot3));
+    std::memset(gPlayerPlayerAirborneFaceCrawlTableSlot2, 0, sizeof(gPlayerPlayerAirborneFaceCrawlTableSlot2));
+    std::memset(gPlayerPlayerAirborneFaceCrawlTable, 0, sizeof(gPlayerPlayerAirborneFaceCrawlTable));
+    std::memset(gPlayerPlayerAirborneFaceCrawlTableSlot4, 0, sizeof(gPlayerPlayerAirborneFaceCrawlTableSlot4));
 }
 }
 

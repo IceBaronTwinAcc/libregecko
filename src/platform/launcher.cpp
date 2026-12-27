@@ -21,6 +21,7 @@
 #include <android/log.h>
 #elif defined(_WIN32)
 #include <windows.h>
+#include <SDL_main.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
 #elif defined(__linux__)
@@ -108,8 +109,7 @@ std::filesystem::path find_entry_case_insensitive(const std::filesystem::path &d
             continue;
         std::error_code status_ec;
         const auto st = std::filesystem::status(it->path(), status_ec);
-        if (!status_ec &&
-            (want_directory ? std::filesystem::is_directory(st) : std::filesystem::is_regular_file(st))) {
+        if (!status_ec && (want_directory ? std::filesystem::is_directory(st) : std::filesystem::is_regular_file(st))) {
             return it->path();
         }
     }

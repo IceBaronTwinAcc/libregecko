@@ -7,11 +7,14 @@
 #include "input.h"
 #include "touch_overlay.h"
 #include "../pcm_output.h"
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU) && !defined(GEX_UWP)
 #include "app_icon_data.h"
 #endif
 #ifdef __ANDROID__
 #include "../android/touch_input.h"
+#endif
+#ifdef GEX_UWP
+#include "../uwp/uwp_runtime.h"
 #endif
 #ifdef __EMSCRIPTEN__
 #include "gex/engine/sound_worker.h"
@@ -29,7 +32,7 @@ extern "C" int gCelDrawInHalfStep;
 
 namespace {
 
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU) && !defined(GEX_UWP)
 void apply_window_icon(SDL_Window *window) {
     constexpr int size = gex::sdl::kAppIconSize;
     constexpr std::size_t total_pixels = static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
@@ -67,6 +70,9 @@ void apply_window_icon(SDL_Window *window) {
 class SdlWindow final : public gex::VideoWindow {
   public:
     ~SdlWindow() override {
+#ifdef GEX_UWP
+        SDL_DelEventWatch(watch_app_events, this);
+#endif
         if (sharp_target)
             SDL_DestroyTexture(sharp_target);
         if (rgb_texture)
@@ -119,7 +125,7 @@ class SdlWindow final : public gex::VideoWindow {
             return false;
         }
         fullscreen = true;
-#elif defined(GEX_WIIU)
+#elif defined(GEX_WIIU) || defined(GEX_UWP)
         (void)init_logical_w;
         (void)window_flags;
         window = SDL_CreateWindow("Gex", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 0, 0, SDL_WINDOW_FULLSCREEN);
@@ -173,22 +179,26 @@ class SdlWindow final : public gex::VideoWindow {
             return false;
 
         input.init();
-#ifndef GEX_WIIU
+#if !defined(GEX_WIIU) && !defined(GEX_UWP)
         gex::sdl::touch_overlay().init();
 #endif
         gex_settings_apply_controls();
 #ifdef __ANDROID__
         gex::android::init_input();
         sync_refresh_rate();
-#elif !defined(GEX_WIIU)
+#elif !defined(GEX_WIIU) && !defined(GEX_UWP)
         SDL_StartTextInput();
+#endif
+#ifdef GEX_UWP
+        keyboard().focus((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
+        SDL_AddEventWatch(watch_app_events, this);
 #endif
         return true;
     }
 
     gex::InputFrame read_actions(bool sample_primary) override {
         gex::InputFrame frame = gex::VideoWindow::read_actions(sample_primary);
-#ifndef GEX_WIIU
+#if !defined(GEX_WIIU) && !defined(GEX_UWP)
         gex::sdl::touch_overlay().merge_input(sample_primary, frame);
 #endif
 #ifdef __ANDROID__
@@ -213,6 +223,10 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     bool pump() override {
+#ifdef GEX_UWP
+        if (gex::uwp::window_closed())
+            return false;
+#endif
         pcm_poll_idle();
 #ifdef __ANDROID__
         sync_refresh_rate();
@@ -249,7 +263,7 @@ class SdlWindow final : public gex::VideoWindow {
             }
             if (event.type == SDL_QUIT)
                 return false;
-#ifndef GEX_WIIU
+#if !defined(GEX_WIIU) && !defined(GEX_UWP)
             if (touch.handle_event(event, winW, winH, outW, outH)) {
                 need_repaint = true;
                 continue;
@@ -271,14 +285,14 @@ class SdlWindow final : public gex::VideoWindow {
                 need_repaint = true;
                 continue;
             }
-#if defined(__ANDROID__) || defined(GEX_WIIU)
+#if defined(__ANDROID__) || defined(GEX_WIIU) || defined(GEX_UWP)
             if (event.type == SDL_APP_WILLENTERBACKGROUND) {
-                keyboard().focus(false);
+                input.handle_app_event(event);
                 touch.release_all_inputs();
                 continue;
             }
             if (event.type == SDL_APP_DIDENTERFOREGROUND) {
-                keyboard().focus(true);
+                input.handle_app_event(event);
                 sync_viewport();
                 if (has_frame)
                     paint();
@@ -326,7 +340,7 @@ class SdlWindow final : public gex::VideoWindow {
             }
         }
         const bool is_editing = touch.editing();
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU) && !defined(GEX_UWP)
         if (is_editing != was_editing) {
             SDL_ShowCursor((is_editing || !fullscreen) ? SDL_ENABLE : SDL_DISABLE);
         }
@@ -542,7 +556,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void set_output_mode(int mode) override {
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(GEX_WIIU)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(GEX_WIIU) || defined(GEX_UWP)
         (void)mode;
         return;
 #else
@@ -686,7 +700,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void set_windowed_scale(int scale) override {
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(GEX_WIIU)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(GEX_WIIU) || defined(GEX_UWP)
         (void)scale;
         return;
 #else
@@ -710,7 +724,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void toggle_fullscreen() {
-#ifdef GEX_WIIU
+#if defined(GEX_WIIU) || defined(GEX_UWP)
         return;
 #else
         const int next_mode = fullscreen ? GEX_OUTPUT_WINDOWED : GEX_OUTPUT_FULLSCREEN_WINDOW;
@@ -730,7 +744,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void present_with_overlay(int outW, int outH) {
-#ifdef GEX_WIIU
+#if defined(GEX_WIIU) || defined(GEX_UWP)
         (void)outW;
         (void)outH;
 #else
@@ -794,6 +808,15 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     SDL_Window *window = nullptr;
+#ifdef GEX_UWP
+    static int SDLCALL watch_app_events(void *userdata, SDL_Event *event) {
+        auto &self = *static_cast<SdlWindow *>(userdata);
+        // SDL's WinRT suspension handler can block polling until the app resumes.
+        if (self.input.handle_app_event(*event) && !self.keyboard().focused())
+            gex::sdl::touch_overlay().release_all_inputs();
+        return 1;
+    }
+#endif
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *texture = nullptr;
     SDL_Texture *rgb_texture = nullptr;
@@ -843,6 +866,12 @@ std::unique_ptr<gex::VideoWindow> gex::VideoWindow::create() {
     return nullptr;
 }
 
-extern "C" bool gex_platform_show_error_dialog(int, const char *) {
+extern "C" bool gex_platform_show_error_dialog(int, const char *text) {
+#ifdef GEX_UWP
+    gex::uwp::show_message_dialog(L"Gex", gex::uwp::utf8_to_wide(text ? text : "Unknown error"), false);
+    return true;
+#else
+    (void)text;
     return false;
+#endif
 }

@@ -19,8 +19,10 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(GEX_UWP)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #endif
 
@@ -391,7 +393,7 @@ bool detect_physical_keyboard(bool android_caps_known, bool android_has_keyboard
         }
     }
     return false;
-#elif defined(_WIN32)
+#elif defined(_WIN32) && !defined(GEX_UWP)
     (void)android_caps_known;
     (void)android_has_keyboard;
     UINT num_devices = 0;

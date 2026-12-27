@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <cstring>
 
 struct Rect16 {
     int16_t x, y, w, h;
@@ -18,7 +19,7 @@ struct VramUpload {
 
 inline VramUpload read_vram_upload(const void *packet) {
     VramUpload upload;
-    __builtin_memcpy(&upload, packet, sizeof(upload));
+    std::memcpy(&upload, packet, sizeof(upload));
     return upload;
 }
 

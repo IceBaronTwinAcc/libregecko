@@ -4,6 +4,8 @@
 
 #include <windows.foundation.collections.h>
 #include <windows.storage.h>
+#include <windows.storage.pickers.h>
+#include <windows.ui.popups.h>
 
 #include <algorithm>
 #include <cwctype>
@@ -15,98 +17,14 @@ namespace {
 using gex::uwp::ComPtr;
 using gex::uwp::HString;
 
-// Minimal WinRT ABI declarations for Windows.UI.Popups and Windows.Storage.Pickers
-// (not included in mingw-w64's WinRT headers; GUIDs verified from Windows 10/11 SDK).
-
-struct IUICommand : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_Label(HSTRING *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_Label(HSTRING value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Invoked(IUnknown **value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_Invoked(IUnknown *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Id(IInspectable **value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_Id(IInspectable *value) = 0;
-};
-
-struct IUICommandFactory : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE Create(HSTRING label, IUICommand **instance) = 0;
-    virtual HRESULT STDMETHODCALLTYPE CreateWithHandler(HSTRING label, IUnknown *action, IUICommand **instance) = 0;
-    virtual HRESULT STDMETHODCALLTYPE CreateWithHandlerAndId(HSTRING label, IUnknown *action, IInspectable *commandId,
-                                                             IUICommand **instance) = 0;
-};
-
-struct IUICommandVector : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE GetAt(UINT32 index, IUICommand **item) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Size(UINT32 *size) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetView(IInspectable **view) = 0;
-    virtual HRESULT STDMETHODCALLTYPE IndexOf(IUICommand *value, UINT32 *index, boolean *found) = 0;
-    virtual HRESULT STDMETHODCALLTYPE SetAt(UINT32 index, IUICommand *item) = 0;
-    virtual HRESULT STDMETHODCALLTYPE InsertAt(UINT32 index, IUICommand *item) = 0;
-    virtual HRESULT STDMETHODCALLTYPE RemoveAt(UINT32 index) = 0;
-    virtual HRESULT STDMETHODCALLTYPE Append(IUICommand *item) = 0;
-    virtual HRESULT STDMETHODCALLTYPE RemoveAtEnd() = 0;
-    virtual HRESULT STDMETHODCALLTYPE Clear() = 0;
-};
-
-struct IAsyncOperation_IUICommand : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE put_Completed(IUnknown *handler) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Completed(IUnknown **handler) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetResults(IUICommand **results) = 0;
-};
-
-struct IMessageDialog : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_Title(HSTRING *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_Title(HSTRING value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Commands(IUICommandVector **value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_DefaultCommandIndex(UINT32 *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_DefaultCommandIndex(UINT32 value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_CancelCommandIndex(UINT32 *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_CancelCommandIndex(UINT32 value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Content(HSTRING *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_Content(HSTRING value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE ShowAsync(IAsyncOperation_IUICommand **op) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Options(UINT32 *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_Options(UINT32 value) = 0;
-};
-
-struct IMessageDialogFactory : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE Create(HSTRING content, IMessageDialog **dialog) = 0;
-    virtual HRESULT STDMETHODCALLTYPE CreateWithTitle(HSTRING content, HSTRING title, IMessageDialog **dialog) = 0;
-};
-
-struct IHStringVector : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE GetAt(UINT32 index, HSTRING *item) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Size(UINT32 *size) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetView(IInspectable **view) = 0;
-    virtual HRESULT STDMETHODCALLTYPE IndexOf(HSTRING value, UINT32 *index, boolean *found) = 0;
-    virtual HRESULT STDMETHODCALLTYPE SetAt(UINT32 index, HSTRING item) = 0;
-    virtual HRESULT STDMETHODCALLTYPE InsertAt(UINT32 index, HSTRING item) = 0;
-    virtual HRESULT STDMETHODCALLTYPE RemoveAt(UINT32 index) = 0;
-    virtual HRESULT STDMETHODCALLTYPE Append(HSTRING item) = 0;
-    virtual HRESULT STDMETHODCALLTYPE RemoveAtEnd() = 0;
-    virtual HRESULT STDMETHODCALLTYPE Clear() = 0;
-};
-
-struct IFolderPicker : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_ViewMode(INT32 *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_ViewMode(INT32 value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_SettingsIdentifier(HSTRING *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_SettingsIdentifier(HSTRING value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_SuggestedStartLocation(INT32 *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_SuggestedStartLocation(INT32 value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_CommitButtonText(HSTRING *value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_CommitButtonText(HSTRING value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_FileTypeFilter(IHStringVector **value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE PickSingleFolderAsync(
-        ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Storage::StorageFolder *> **operation) = 0;
-};
-
-// Verified Windows SDK WinRT interface IIDs.
-const IID kIidMessageDialogFactory = {
-    0x2d161777, 0xa66f, 0x4ea5, {0xbb, 0x87, 0x79, 0x3f, 0xfa, 0x49, 0x41, 0xf2}};
-const IID kIidUICommandFactory = {
-    0xa21a8189, 0x26b0, 0x4676, {0xae, 0x94, 0x54, 0x04, 0x1b, 0xc1, 0x25, 0xe8}};
-const IID kIidFolderPicker = {
-    0x084f7799, 0xf3fb, 0x400a, {0x99, 0xb1, 0x7b, 0x4a, 0x77, 0x2f, 0xd6, 0x0d}};
+using ABI::Windows::Storage::Pickers::IFolderPicker;
+using ABI::Windows::UI::Popups::IMessageDialog;
+using ABI::Windows::UI::Popups::IMessageDialogFactory;
+using ABI::Windows::UI::Popups::IUICommand;
+using ABI::Windows::UI::Popups::IUICommandFactory;
+using IUICommandVector = ABI::Windows::Foundation::Collections::IVector<IUICommand *>;
+using IAsyncOperation_IUICommand = ABI::Windows::Foundation::IAsyncOperation<IUICommand *>;
+using IHStringVector = ABI::Windows::Foundation::Collections::IVector<HSTRING>;
 
 bool equals_icase(const std::wstring &a, const wchar_t *b) {
     std::size_t i = 0;
@@ -214,7 +132,7 @@ ComPtr<IMessageDialog> create_message_dialog(const std::wstring &title, const st
     HString class_name(L"Windows.UI.Popups.MessageDialog");
     ComPtr<IMessageDialogFactory> factory;
     ComPtr<IMessageDialog> dialog;
-    if (SUCCEEDED(RoGetActivationFactory(class_name.get(), kIidMessageDialogFactory, factory.put_void())) && factory) {
+    if (SUCCEEDED(RoGetActivationFactory(class_name.get(), IID_PPV_ARGS(factory.put()))) && factory) {
         HString htitle(title);
         HString hcontent(content);
         if (FAILED(factory->CreateWithTitle(hcontent.get(), htitle.get(), dialog.put())))
@@ -228,10 +146,9 @@ bool add_dialog_command(IMessageDialog *dialog, const wchar_t *label, ComPtr<IUI
     HString text(label);
     ComPtr<IUICommandFactory> factory;
     ComPtr<IUICommandVector> commands;
-    return SUCCEEDED(RoGetActivationFactory(class_name.get(), kIidUICommandFactory, factory.put_void())) && factory &&
+    return SUCCEEDED(RoGetActivationFactory(class_name.get(), IID_PPV_ARGS(factory.put()))) && factory &&
            SUCCEEDED(factory->Create(text.get(), command.put())) && command &&
-           SUCCEEDED(dialog->get_Commands(commands.put())) && commands &&
-           SUCCEEDED(commands->Append(command.get()));
+           SUCCEEDED(dialog->get_Commands(commands.put())) && commands && SUCCEEDED(commands->Append(command.get()));
 }
 
 class CopyProgress {
@@ -240,8 +157,7 @@ class CopyProgress {
         dialog_ = create_message_dialog(L"Gex", L"Copying game files, this may take a while...");
         ComPtr<IUICommand> cancel;
         if (!dialog_ || !add_dialog_command(dialog_.get(), L"Cancel", cancel) ||
-            FAILED(dialog_->put_CancelCommandIndex(0)) ||
-            FAILED(dialog_->ShowAsync(operation_.put())) || !operation_ ||
+            FAILED(dialog_->put_CancelCommandIndex(0)) || FAILED(dialog_->ShowAsync(operation_.put())) || !operation_ ||
             FAILED(operation_->QueryInterface(IID_PPV_ARGS(info_.put())))) {
             OutputDebugStringW(L"Gex: could not open the system setup dialog.\n");
             return false;
@@ -282,8 +198,7 @@ class CopyProgress {
         return gex::uwp::window_closed() || !running();
     }
 
-    template <typename Op, typename Result>
-    bool wait(Op *op, Result *result) {
+    template <typename Op, typename Result> bool wait(Op *op, Result *result) {
         ComPtr<IAsyncInfo> info;
         if (FAILED(op->QueryInterface(IID_PPV_ARGS(info.put()))))
             return false;
@@ -373,8 +288,7 @@ bool copy_folder_recursive(const AssetFolder &source, ABI::Windows::Storage::ISt
         ComPtr<IStorageFolder> sub;
         if (gex::uwp::window_closed() ||
             FAILED(dst->CreateFolderAsync(name.get(), CreationCollisionOption_OpenIfExists, op.put())) || !op ||
-            !progress.wait(op.get(), sub.put()) || !sub ||
-            !copy_folder_recursive(child, sub.get(), progress))
+            !progress.wait(op.get(), sub.put()) || !sub || !copy_folder_recursive(child, sub.get(), progress))
             return false;
     }
     return true;
@@ -387,11 +301,10 @@ ComPtr<ABI::Windows::Storage::IStorageFolder> pick_single_folder() {
         return {};
 
     ComPtr<IFolderPicker> picker;
-    if (FAILED(insp->QueryInterface(kIidFolderPicker, picker.put_void())) || !picker)
+    if (FAILED(insp->QueryInterface(IID_PPV_ARGS(picker.put()))) || !picker)
         return {};
 
-    // PickerLocationId::ComputerFolder = 1
-    picker->put_SuggestedStartLocation(1);
+    picker->put_SuggestedStartLocation(ABI::Windows::Storage::Pickers::PickerLocationId_ComputerFolder);
 
     ComPtr<IHStringVector> filter;
     if (SUCCEEDED(picker->get_FileTypeFilter(filter.put())) && filter) {
@@ -421,9 +334,8 @@ bool show_message_dialog(const std::wstring &title, const std::wstring &content,
     ComPtr<IUICommand> ok_cmd;
     ComPtr<IUICommand> cancel_cmd;
     if (ok_cancel) {
-        if (!add_dialog_command(dlg.get(), L"OK", ok_cmd) ||
-            !add_dialog_command(dlg.get(), L"Cancel", cancel_cmd) || FAILED(dlg->put_DefaultCommandIndex(0)) ||
-            FAILED(dlg->put_CancelCommandIndex(1))) {
+        if (!add_dialog_command(dlg.get(), L"OK", ok_cmd) || !add_dialog_command(dlg.get(), L"Cancel", cancel_cmd) ||
+            FAILED(dlg->put_DefaultCommandIndex(0)) || FAILED(dlg->put_CancelCommandIndex(1))) {
             OutputDebugStringW(L"Gex: could not configure the setup dialog commands.\n");
             return false;
         }
@@ -492,8 +404,7 @@ std::filesystem::path run_asset_setup() {
         if (FAILED(root_folder->CreateFolderAsync(
                 gex_name.get(), ABI::Windows::Storage::CreationCollisionOption_OpenIfExists, mk_op.put())) ||
             !mk_op || !progress.wait(mk_op.get(), dst_folder.put()) || !dst_folder ||
-            !copy_folder_recursive(source, dst_folder.get(), progress) ||
-            !gex::has_required_assets(dest)) {
+            !copy_folder_recursive(source, dst_folder.get(), progress) || !gex::has_required_assets(dest)) {
             const bool interrupted = progress.interrupted();
             progress.close();
             if (!interrupted)

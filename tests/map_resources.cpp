@@ -885,7 +885,7 @@ static bool test_terrain_packets(const gex::LevelState *level, int current) {
     RM_DrawTiles(level, gCameraXPosition, gCameraYPosition);
 
     constexpr int list_end = 0xffffff;
-    const auto count = [](int head, const int *tail) {
+    const auto count = [=](int head, const int *tail) {
         unsigned sprites = 0;
         for (unsigned i = 0; i < 2048; ++i) {
             if (head == list_end)
@@ -920,7 +920,7 @@ static bool test_terrain_packets(const gex::LevelState *level, int current) {
 
     gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag = 0;
     RM_LinkHiPriCels();
-    const auto linked = [](int high, const int *high_tail, const int *low_tail, const int *tail) {
+    const auto linked = [=](int high, const int *high_tail, const int *low_tail, const int *tail) {
         return high == list_end ? tail == low_tail : *low_tail == high && tail == high_tail;
     };
     const bool ok = gGraphicsGraphicsQueueSpriteDrawPacketsStateFlag == 0xffff &&

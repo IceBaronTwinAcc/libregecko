@@ -15,6 +15,8 @@
 #include "gex/game/object_api.h"
 #include "gex/game/string_resources.h"
 
+#include <cstring>
+
 // --- m1_close_level_dirs ---
 extern "C" {
 
@@ -209,7 +211,7 @@ extern "C" void M1_ProcessBlockAnims(gex::LevelState *level) {
         }
         gex::write_archive_word(anim + 12, elapsed - 0x10000);
         gex::write_archive_word(anim + 8, index);
-        __builtin_memcpy(gex::block_for_tile(*level, gex::archive_word(anim + 4)), frame, 16);
+        std::memcpy(gex::block_for_tile(*level, gex::archive_word(anim + 4)), frame, 16);
     }
 }
 

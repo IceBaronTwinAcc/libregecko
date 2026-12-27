@@ -9,10 +9,10 @@ void queue_upload(Rect16 rect, const void *pixels, VramPixelEncoding encoding) {
     constexpr auto words = (sizeof(VramUpload) + sizeof(int) - 1) / sizeof(int);
     void *packet = reserve_draw_words(words);
     const VramUpload upload{nullptr, rect, pixels, encoding};
-    __builtin_memcpy(packet, &upload, sizeof(upload));
+    std::memcpy(packet, &upload, sizeof(upload));
     if (upload_tail) {
         const void *next = packet;
-        __builtin_memcpy(upload_tail, &next, sizeof(next));
+        std::memcpy(upload_tail, &next, sizeof(next));
     } else {
         upload_head = packet;
     }

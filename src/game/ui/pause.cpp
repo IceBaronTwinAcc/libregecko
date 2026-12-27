@@ -200,17 +200,16 @@ PauseResult gex::menu::run_pause_menu() {
     auto result = PauseResult::Resume;
     auto *glyphs = font ? &font->object : nullptr;
 
-    auto state =
-        std::tie(gLevelM1PlayLevelStateFlag, gLevelM1PlayLevelStateFlagSlot3, gRenderCameraOffsetX, gGraphicsRenderMode,
-                 gGraphicsViewportWidth, gMenuMainTextWavePhase);
+    auto state = std::tie(gLevelM1PlayLevelStateFlag, gLevelM1PlayLevelStateFlagSlot3, gRenderCameraOffsetX,
+                          gGraphicsRenderMode, gGraphicsViewportWidth, gMenuMainTextWavePhase);
     auto fade_state =
-        std::tie(gObjectPalWaitFadeStateFlag, gGraphicsGraphicsResolveSpriteModulationColorStateFlag, gPaletteFadeInitialRed,
-                 gPaletteFadeInitialGreen, gPaletteFadeInitialBlue, gPaletteFadeCurrentRed, gPaletteFadeCurrentGreen,
-                 gPaletteFadeCurrentBlue, gFadeTargetRedFixed, gFadeTargetGreenFixed, gFadeTargetBlueFixed,
-                 gFadeStepRedFixed, gFadeStepGreenFixed, gFadeStepBlueFixed);
+        std::tie(gObjectPalWaitFadeStateFlag, gGraphicsGraphicsResolveSpriteModulationColorStateFlag,
+                 gPaletteFadeInitialRed, gPaletteFadeInitialGreen, gPaletteFadeInitialBlue, gPaletteFadeCurrentRed,
+                 gPaletteFadeCurrentGreen, gPaletteFadeCurrentBlue, gFadeTargetRedFixed, gFadeTargetGreenFixed,
+                 gFadeTargetBlueFixed, gFadeStepRedFixed, gFadeStepGreenFixed, gFadeStepBlueFixed);
     const auto saved = std::apply([](auto... values) { return std::make_tuple(values...); }, state);
     const auto saved_fade = std::apply([](auto... values) { return std::make_tuple(values...); }, fade_state);
-    const auto fade_to = [](int max) { GFX_Fade(fade_ticks, 0, max, 0, max, 0, max); };
+    const auto fade_to = [=](int max) { GFX_Fade(fade_ticks, 0, max, 0, max, 0, max); };
     const auto transition_to = [&](Page destination) {
         next_page = destination;
         if (destination == Page::Resume) {

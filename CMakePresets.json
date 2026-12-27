@@ -56,6 +56,36 @@
       }
     },
     {
+      "name": "msvc",
+      "inherits": "retail-data",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/msvc-x64",
+      "toolchainFile": "${sourceDir}/cmake/msvc-x64.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "GEX_PLATFORM_BACKEND": "SDL2"
+      }
+    },
+    {
+      "name": "msvc-release",
+      "inherits": "msvc",
+      "binaryDir": "${sourceDir}/build/msvc-x64-release",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "GEX_FFMPEG_INSTALL_PREFIX": "${sourceDir}/build/msvc-x64/ffmpeg-install"
+      }
+    },
+    {
+      "name": "uwp",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/uwp-x64",
+      "toolchainFile": "${sourceDir}/cmake/uwp-x64.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "OFF"
+      }
+    },
+    {
       "name": "mingw",
       "inherits": "retail-data",
       "generator": "Ninja",
@@ -126,6 +156,18 @@
   ],
   "buildPresets": [
     {
+      "name": "msvc",
+      "configurePreset": "msvc"
+    },
+    {
+      "name": "msvc-release",
+      "configurePreset": "msvc-release"
+    },
+    {
+      "name": "uwp",
+      "configurePreset": "uwp"
+    },
+    {
       "name": "wiiu",
       "configurePreset": "wiiu"
     },
@@ -168,6 +210,14 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "msvc",
+      "inherits": "headless",
+      "configurePreset": "msvc",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
     {
       "name": "headless",
       "hidden": true,
