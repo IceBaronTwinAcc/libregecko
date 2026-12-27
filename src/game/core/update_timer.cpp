@@ -24,8 +24,10 @@ int UpdateTimer(void) {
     currentTime = gex_milliseconds();
     if (gCelDrawDirectHalfStepPresented) {
         gCelDrawDirectHalfStepPresented = 0;
-        gTimerCurrentFrameCount = currentTime;
-        return 1;
+        if (gex_renderer_paces_game_ticks()) {
+            gTimerCurrentFrameCount = currentTime;
+            return 1;
+        }
     }
     if (!gTimerCurrentFrameCount) {
         gTimerCurrentFrameCount = currentTime;

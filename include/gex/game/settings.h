@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gex/game/input_bindings.h"
+#include "gex/platform/graphics_api.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -85,9 +86,10 @@ struct GexSettings {
     GexInputBindings bindings;
     int dreamcast_refresh_hz; // 60 or 50 (Dreamcast only)
     GexInputBindings controller_profiles[GEX_CONTROLLER_PROFILE_COUNT - 1];
+    int renderer_api; // GraphicsApi; changes take effect on the next launch.
 };
 
-inline constexpr std::size_t GEX_SETTINGS_FILE_SIZE = 1236;
+inline constexpr std::size_t GEX_SETTINGS_FILE_SIZE = 1240;
 
 extern "C" {
 void gex_settings_init(void);

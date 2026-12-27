@@ -7,6 +7,9 @@
 #include "input.h"
 #include "touch_overlay.h"
 #include "../pcm_output.h"
+#ifdef GEX_RENDERER_BGFX
+#include "../bgfx/renderer.h"
+#endif
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_WIIU) && !defined(GEX_UWP)
 #include "app_icon_data.h"
 #endif
@@ -70,8 +73,16 @@ void apply_window_icon(SDL_Window *window) {
 class SdlWindow final : public gex::VideoWindow {
   public:
     ~SdlWindow() override {
-#ifdef GEX_UWP
+#if defined(GEX_UWP) || defined(__ANDROID__)
         SDL_DelEventWatch(watch_app_events, this);
+#endif
+#ifdef GEX_RENDERER_BGFX
+        bgfx.reset();
+        gex::sdl::touch_overlay().release_textures();
+        if (overlay_renderer)
+            SDL_DestroyRenderer(overlay_renderer);
+        if (overlay_surface)
+            SDL_FreeSurface(overlay_surface);
 #endif
         if (sharp_target)
             SDL_DestroyTexture(sharp_target);
@@ -84,6 +95,9 @@ class SdlWindow final : public gex::VideoWindow {
             SDL_DestroyRenderer(renderer);
         if (window)
             SDL_DestroyWindow(window);
+#if defined(__ANDROID__) && defined(GEX_RENDERER_BGFX)
+        SDL_ResetHint(SDL_HINT_VIDEO_EXTERNAL_CONTEXT);
+#endif
         if (video_initialized) {
             SDL_ShowCursor(SDL_ENABLE);
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -92,6 +106,9 @@ class SdlWindow final : public gex::VideoWindow {
 
     bool open() {
         const GexSettings *settings = gex_settings_get();
+#ifdef GEX_RENDERER_BGFX
+        const auto requested_api = static_cast<gex::GraphicsApi>(settings->renderer_api);
+#endif
         output_mode = settings ? settings->output_mode : GEX_OUTPUT_FULLSCREEN_WINDOW;
         scaling_filter = settings ? settings->scaling_filter : GEX_SCALING_NEAREST;
         upscale_filter = settings ? settings->upscale_filter : GEX_UPSCALE_NONE;
@@ -115,6 +132,10 @@ class SdlWindow final : public gex::VideoWindow {
         const int init_logical_w = (aspect_ratio == GEX_ASPECT_16_9) ? 398 : width;
         Uint32 window_flags = SDL_WINDOW_RESIZABLE;
 #if defined(__ANDROID__)
+#ifdef GEX_RENDERER_BGFX
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_EXTERNAL_CONTEXT,
+                                requested_api == gex::GraphicsApi::software ? "0" : "1", SDL_HINT_OVERRIDE);
+#endif
         (void)init_logical_w;
         SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
         SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -160,21 +181,37 @@ class SdlWindow final : public gex::VideoWindow {
         SDL_ShowCursor(fullscreen ? SDL_DISABLE : SDL_ENABLE);
 #endif
 
-        const Uint32 renderer_flags = SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0u);
-        renderer = SDL_CreateRenderer(window, -1, renderer_flags);
-        if (!renderer)
-            renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
-        if (!renderer) {
-            std::fprintf(stderr, "GEX SDL2 renderer creation failed: %s\n", SDL_GetError());
-            return false;
+#ifdef GEX_RENDERER_BGFX
+        if (requested_api != gex::GraphicsApi::software)
+            bgfx = gex::BgfxRenderer::create(window, requested_api);
+        if (bgfx) {
+            configure_bgfx();
+            bgfx->set_overlay_painter([this](int w, int h) { return paint_bgfx_overlay(w, h); });
+            gex::bind_renderer(bgfx.get());
         }
+        if (!bgfx) {
+#ifdef __ANDROID__
+            SDL_SetHintWithPriority(SDL_HINT_VIDEO_EXTERNAL_CONTEXT, "0", SDL_HINT_OVERRIDE);
+#endif
+#endif
+            const Uint32 renderer_flags = SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0u);
+            renderer = SDL_CreateRenderer(window, -1, renderer_flags);
+            if (!renderer)
+                renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+            if (!renderer) {
+                std::fprintf(stderr, "GEX SDL2 renderer creation failed: %s\n", SDL_GetError());
+                return false;
+            }
 
-        SDL_RendererInfo rinfo{};
-        if (SDL_GetRendererInfo(renderer, &rinfo) == 0)
-            supports_render_target = (rinfo.flags & SDL_RENDERER_TARGETTEXTURE) != 0;
+            SDL_RendererInfo rinfo{};
+            if (SDL_GetRendererInfo(renderer, &rinfo) == 0)
+                supports_render_target = (rinfo.flags & SDL_RENDERER_TARGETTEXTURE) != 0;
 
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+#ifdef GEX_RENDERER_BGFX
+        }
+#endif
         SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         if (!sync_viewport())
             return false;
 
@@ -191,6 +228,8 @@ class SdlWindow final : public gex::VideoWindow {
 #endif
 #ifdef GEX_UWP
         keyboard().focus((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
+#endif
+#if defined(GEX_UWP) || defined(__ANDROID__)
         SDL_AddEventWatch(watch_app_events, this);
 #endif
         return true;
@@ -252,6 +291,10 @@ class SdlWindow final : public gex::VideoWindow {
                 continue;
             }
             if (event.type == SDL_RENDER_DEVICE_RESET) {
+#ifdef GEX_RENDERER_BGFX
+                if (bgfx)
+                    continue;
+#endif
                 SDL_DestroyTexture(sharp_target);
                 SDL_DestroyTexture(rgb_texture);
                 SDL_DestroyTexture(texture);
@@ -294,6 +337,10 @@ class SdlWindow final : public gex::VideoWindow {
             if (event.type == SDL_APP_DIDENTERFOREGROUND) {
                 input.handle_app_event(event);
                 sync_viewport();
+#ifdef GEX_RENDERER_BGFX
+                if (bgfx && !bgfx->resume())
+                    return false;
+#endif
                 if (has_frame)
                     paint();
                 continue;
@@ -354,6 +401,12 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     bool present(gex::FrameView frame) override {
+#ifdef GEX_RENDERER_BGFX
+        if (bgfx) {
+            has_frame = bgfx->present_frame(frame);
+            return has_frame;
+        }
+#endif
         if (!window || !renderer)
             return false;
         const int frameWidth = frame.width > 0 ? frame.width : width;
@@ -388,6 +441,12 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     bool present_rgb(gex::RgbFrameView frame) override {
+#ifdef GEX_RENDERER_BGFX
+        if (bgfx) {
+            has_frame = bgfx->present_rgb(frame);
+            return has_frame;
+        }
+#endif
         if (!window || !renderer || !frame.pixels || frame.width <= 0 || frame.height <= 0 || frame.pitch_bytes <= 0)
             return false;
         const bool do_deband = frame.apply_upscale && (deband != 0);
@@ -437,6 +496,42 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
   private:
+#ifdef GEX_RENDERER_BGFX
+    void configure_bgfx() {
+        if (bgfx)
+            bgfx->configure(scaling_filter, upscale_filter, image_fit, vsync, deband);
+    }
+
+    const std::uint32_t *paint_bgfx_overlay(int w, int h) {
+        has_frame = true;
+        if (pending_aspect_sync && !gCelDrawInHalfStep) {
+            pending_aspect_sync = false;
+            apply_aspect_ratio_now(pending_aspect_mode);
+        }
+        auto &touch = gex::sdl::touch_overlay();
+        if (!touch.visible() && !touch.editing())
+            return nullptr;
+        if (!overlay_surface || overlay_surface->w != w || overlay_surface->h != h) {
+            touch.release_textures();
+            if (overlay_renderer)
+                SDL_DestroyRenderer(overlay_renderer);
+            if (overlay_surface)
+                SDL_FreeSurface(overlay_surface);
+            overlay_renderer = nullptr;
+            overlay_surface = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+            if (!overlay_surface)
+                return nullptr;
+            overlay_renderer = SDL_CreateSoftwareRenderer(overlay_surface);
+        }
+        if (!overlay_renderer)
+            return nullptr;
+        SDL_SetRenderDrawColor(overlay_renderer, 0, 0, 0, 0);
+        SDL_RenderClear(overlay_renderer);
+        touch.render(overlay_renderer, w, h);
+        SDL_RenderPresent(overlay_renderer);
+        return static_cast<const std::uint32_t *>(overlay_surface->pixels);
+    }
+#endif
 #ifdef __ANDROID__
     void sync_refresh_rate() {
         const int rate = gex_settings_framerate_60() ? 60 : 30;
@@ -551,10 +646,17 @@ class SdlWindow final : public gex::VideoWindow {
 
     bool sync_viewport() {
         int outW = 0, outH = 0;
-        if (renderer && SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
+        if (!renderer || SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
             SDL_GetWindowSize(window, &outW, &outH);
         const int targetWidth = gex_renderer_configured_width(outW, outH);
         gex_renderer_set_viewport_width(targetWidth);
+#ifdef GEX_RENDERER_BGFX
+        if (bgfx) {
+            logical_width = targetWidth;
+            bgfx->resize(outW, outH);
+            return true;
+        }
+#endif
         if (!ensure_texture(targetWidth))
             return false;
         return true;
@@ -605,10 +707,10 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void apply_aspect_ratio_now(int mode) {
-        if (!window || !renderer)
+        if (!window)
             return;
         int outW = 0, outH = 0;
-        if (SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
+        if (!renderer || SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
             SDL_GetWindowSize(window, &outW, &outH);
         const int targetWidth = gex_renderer_configured_width(outW, outH);
         gex_renderer_set_viewport_width(targetWidth);
@@ -623,7 +725,7 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void set_aspect_ratio(int mode) override {
-        if (!window || !renderer)
+        if (!window)
             return;
         if (has_frame) {
             pending_aspect_mode = mode;
@@ -648,6 +750,9 @@ class SdlWindow final : public gex::VideoWindow {
         if (filter < GEX_SCALING_NEAREST || filter > GEX_SCALING_SHARP_BILINEAR)
             filter = GEX_SCALING_NEAREST;
         scaling_filter = filter;
+#ifdef GEX_RENDERER_BGFX
+        configure_bgfx();
+#endif
         sharp_dirty = true;
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scaling_filter == GEX_SCALING_BILINEAR ? "1" : "0");
 #if SDL_VERSION_ATLEAST(2, 0, 12)
@@ -666,6 +771,14 @@ class SdlWindow final : public gex::VideoWindow {
         if (upscale_filter == filter)
             return;
         upscale_filter = filter;
+#ifdef GEX_RENDERER_BGFX
+        configure_bgfx();
+        if (bgfx) {
+            if (has_frame)
+                paint();
+            return;
+        }
+#endif
         if (renderer && logical_width > 0 && ensure_texture(logical_width) && has_frame && !presenting_rgb) {
             if (upload_game_pixels())
                 paint();
@@ -677,6 +790,14 @@ class SdlWindow final : public gex::VideoWindow {
         if (deband == next)
             return;
         deband = next;
+#ifdef GEX_RENDERER_BGFX
+        configure_bgfx();
+        if (bgfx) {
+            if (has_frame)
+                paint();
+            return;
+        }
+#endif
         if (renderer && logical_width > 0 && has_frame && !presenting_rgb) {
             if (upload_game_pixels())
                 paint();
@@ -689,6 +810,9 @@ class SdlWindow final : public gex::VideoWindow {
         if (image_fit == fit)
             return;
         image_fit = fit;
+#ifdef GEX_RENDERER_BGFX
+        configure_bgfx();
+#endif
         if (has_frame)
             paint();
     }
@@ -698,6 +822,9 @@ class SdlWindow final : public gex::VideoWindow {
         if (vsync == next)
             return;
         vsync = next;
+#ifdef GEX_RENDERER_BGFX
+        configure_bgfx();
+#endif
 #if SDL_VERSION_ATLEAST(2, 0, 18)
         if (renderer)
             SDL_RenderSetVSync(renderer, vsync);
@@ -759,6 +886,12 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     void paint() {
+#ifdef GEX_RENDERER_BGFX
+        if (bgfx) {
+            bgfx->repaint();
+            return;
+        }
+#endif
         int outW = 0, outH = 0;
         if (SDL_GetRendererOutputSize(renderer, &outW, &outH) != 0)
             SDL_GetWindowSize(window, &outW, &outH);
@@ -813,10 +946,19 @@ class SdlWindow final : public gex::VideoWindow {
     }
 
     SDL_Window *window = nullptr;
-#ifdef GEX_UWP
+#ifdef GEX_RENDERER_BGFX
+    std::unique_ptr<gex::BgfxRenderer> bgfx;
+    SDL_Surface *overlay_surface = nullptr;
+    SDL_Renderer *overlay_renderer = nullptr;
+#endif
+#if defined(GEX_UWP) || defined(__ANDROID__)
     static int SDLCALL watch_app_events(void *userdata, SDL_Event *event) {
         auto &self = *static_cast<SdlWindow *>(userdata);
-        // SDL's WinRT suspension handler can block polling until the app resumes.
+        // Release the GPU before SDL blocks polling or Android destroys its native surface.
+#ifdef GEX_RENDERER_BGFX
+        if (event->type == SDL_APP_WILLENTERBACKGROUND && self.bgfx)
+            self.bgfx->suspend();
+#endif
         if (self.input.handle_app_event(*event) && !self.keyboard().focused())
             gex::sdl::touch_overlay().release_all_inputs();
         return 1;

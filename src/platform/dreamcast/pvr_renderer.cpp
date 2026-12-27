@@ -171,6 +171,10 @@ class DreamcastPvrRenderer final : public RendererBackend, private NativeTexture
         return true;
     }
 
+    bool paces_game_ticks() const override {
+        return true;
+    }
+
     void capture_pause_backdrop() override {
         pause_backdrop_vram_ = pvr_mem_malloc(512u * 256u * sizeof(std::uint16_t));
         if (!pause_backdrop_vram_) {

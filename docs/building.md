@@ -6,6 +6,7 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 
 - **Common:** Python 3 generates the runtime symbol lookup table. The command-line presets below need CMake 3.25+ and Ninja.
 - **Linux:** The `linux-native` and `linux-null` presets expect `/usr/bin/clang++`. The SDL2 backend requires SDL2 and X11 development files, plus optionally `zenity`, `kdialog`, or `yad` for first launch. The `linux-alignment` preset also requires a 32-bit multilib toolchain and 32-bit SDL2/X11 libraries.
+- **Linux native GPU builds:** Also require the Wayland EGL development library; native Wayland OpenGL uses the system EGL and Wayland EGL libraries rather than GLX.
 - **Windows:** MSVC x64, the Windows 10 SDK, and an SDL2 source checkout (see below).
   On Arch Linux, install the AUR package `msvc-wine-git`; on Windows, use an
   x64 Visual Studio Developer Command Prompt. MinGW presets remain available.
@@ -13,7 +14,7 @@ No retail game files or extracted data tables are required to build LibreGecko. 
   and WinRT metadata. Wine-hosted C++/CX also requires Microsoft's .NET
   Framework 4.8 in the compiler's isolated prefix.
 - **macOS:** Xcode Command Line Tools and an SDL2 source checkout (see below).
-- **Android:** JDK 17, Android SDK (API 36), NDK `27.2.12479018`, CMake 3.22.1, and an SDL2 source checkout. Use the Gradle wrapper in `android/`.
+- **Android:** JDK 17, Android SDK (API 36), NDK `27.2.12479018`, CMake 3.31.6, and an SDL2 source checkout. Use the Gradle wrapper in `android/`.
 - **WebAssembly:** Emscripten SDK (`emcmake cmake`).
 - **Dreamcast:** KallistiOS (KOS) toolchain (`/opt/toolchains/dc/kos`).
 - **Wii:** devkitPro's `wii-dev` group, including devkitPPC, libogc, and
@@ -29,11 +30,174 @@ No retail game files or extracted data tables are required to build LibreGecko. 
   - `AUTO` selects `DREAMCAST`, `WII`, `GAMECUBE`, or `UWP` with the corresponding toolchain and `SDL2` otherwise, including native Wii U and desktop Windows.
   - `NULL` discards video frames and PCM output while advancing playback, with no SDL2, X11, or Win32 dependencies.
 - **`GEX_RENDERER_BACKEND`** is independent of `GEX_PLATFORM_BACKEND`:
-  - `SOFTWARE` (default except on Dreamcast) links the built-in software rasterizer.
+  - `SOFTWARE` links the built-in software rasterizer and is the default when bgfx is not included.
+  - `BGFX` is the default when `GEX_ENABLE_BGFX=ON`; SDL2 still owns windows, input, and audio.
   - `CUSTOM` omits the software rasterizer; the platform must bind a `gex::RendererBackend` (Dreamcast uses PVR).
 - **`GEX_ENABLE_FFMPEG`** controls optional static FFmpeg on Linux, Win32, UWP, and macOS; CMake also requires the target's five FFmpeg archives. Android and WebAssembly detect those archives regardless of this option. Wii requires its minimal static FFmpeg build. Dreamcast uses libmpeg2; `NULL` has no movie backend.
 
 ## Building
+
+### Optional bgfx Renderer
+
+Enable bgfx in a fresh desktop, UWP, Android, or WebAssembly build directory:
+
+```sh
+cmake --preset linux-native -B build/linux-bgfx -DGEX_ENABLE_BGFX=ON
+cmake --build build/linux-bgfx
+SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy xvfb-run -a \
+  ctest --test-dir build/linux-bgfx -R '^bgfx-renderer$' --output-on-failure
+
+emcmake cmake -S . -B build/wasm-bgfx -G Ninja \
+  -DGEX_ENABLE_BGFX=ON -DGEX_WASM_THREADS=OFF -DBUILD_TESTING=OFF
+cmake --build build/wasm-bgfx --target gex_web
+```
+
+For Windows, use the `msvc` preset with a separate build directory and the same
+`GEX_ENABLE_BGFX=ON` option. Native macOS builds use the same option with their
+normal SDL2/Xcode configuration. The available native APIs are:
+
+| Platform | Renderer choices (in addition to Software) |
+| --- | --- |
+| Linux/X11 or Wayland | Vulkan, OpenGL 4.3+ |
+| Windows | Direct3D 11, Direct3D 12, Vulkan, OpenGL 4.3+ |
+| UWP/Xbox | Direct3D 11 |
+| Android | Vulkan, OpenGL ES 3 |
+| macOS | Metal |
+| WebAssembly | WebGL 2 |
+
+The Video tab's **Renderer** option shows native API names, without middleware
+branding. Changes are saved and take effect on the next application launch;
+they do not replace the active renderer during gameplay or pause. Existing
+settings files migrate without losing their other values.
+
+The value always shows the active API, including Software after fallback; a
+pending next-launch preference does not change the displayed API.
+
+The performance overlay is drawn through bgfx after image filtering. Debanding,
+Scale2x/xBRZ upscaling, and nearest/bilinear/sharp-bilinear display scaling run
+in GPU passes on desktop and WebGL 2; software fallback retains its CPU filters.
+Normal GPU presentation performs no framebuffer readback.
+
+The initial default tries available native APIs until initialization succeeds
+and the required capabilities are present: at least 2048-pixel textures, five
+texture samplers, sixteen views, two vertex attributes, sampled RG8/RGBA8
+textures, and RGBA8 render targets. It performs no startup rendering test or
+performance benchmark. An unavailable selected API also falls back through the
+remaining native choices, then to Software if none is usable. Software selections
+remain explicit. Serial and threaded WebAssembly use the same main-thread
+renderer.
+
+An explicit `-DGEX_RENDERER_BACKEND=SOFTWARE` remains supported even with bgfx
+included. Existing CMake caches retain that selection; remove the cached
+`GEX_RENDERER_BACKEND` value or use a fresh directory to adopt the new default.
+Initialization failure falls back to SDL/software rendering. Linux supports
+native Wayland and X11 windows without forcing a different SDL video driver.
+Wayland OpenGL uses EGL and requires the system Wayland EGL library.
+Native Wii U and the other console backends retain their existing renderers.
+
+Software names the game rasterizer, not SDL's presentation API; MangoHud can
+report OpenGL even when the Renderer value correctly shows Software.
+
+UWP uses SDL's CoreWindow handle rather than a desktop HWND. Its dependencies
+use the UWP API family and dynamic CRT; C++/CX remains confined to the existing
+SDL/bootstrap code. To include bgfx in an existing UWP build:
+
+```sh
+cmake --preset uwp -DGEX_ENABLE_BGFX=ON -DGEX_RENDERER_BACKEND=BGFX
+cmake --build --preset uwp --target uwp-package
+```
+
+Android Gradle builds include bgfx and select it by default in fresh native
+caches. Install SDK CMake `3.31.6` and prepare the host shader compiler below
+before building, or let the build prepare it automatically. Direct NDK CMake
+builds can explicitly select `GEX_RENDERER_BACKEND=SOFTWARE`.
+
+Android and UWP release GPU resources synchronously before SDL suspends the
+app or destroys the native window surface. Foreground handling reacquires the
+native handle and reconstructs textures, the held frame, and pause state from
+owned CPU data, without steady-state GPU readback. Native window handles are
+borrowed from SDL; bgfx alone owns the graphics context. Build/package checks
+do not establish physical Android or Xbox rendering or suspension behavior.
+Android windows enable `SDL_HINT_VIDEO_EXTERNAL_CONTEXT` before creation to
+prevent SDL from implicitly creating a competing EGL surface. The build stages
+a marked SDL2 adaptation under the build directory that honors that hint on
+surface changes and acknowledges GPU release after the synchronous background
+event, retaining SDL's surface-destruction handshake. It does not modify the SDL2 checkout, and
+ordinary SDL/software context handling remains unchanged.
+
+Configuration downloads pinned bgfx, bx, bimg, and bgfx.cmake archives.
+Only bgfx and its adapter require C++20; the game core remains C++17.
+Matching GLSL, ESSL, Direct3D, Metal, and SPIR-V shaders are compiled and embedded
+at build time as required by each platform. Cross-builds need a native
+host `shaderc`; `GEX_BGFX_SHADERC` can select an existing executable. Otherwise
+the build prepares one automatically, or reuses `build/bgfx-host`. To prepare
+it explicitly:
+
+```sh
+cmake -S cmake/bgfx-host -B build/bgfx-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/bgfx-host --target shaderc --parallel 4
+```
+
+Generating Direct3D shaders on Linux also requires Wine: the host tools use
+upstream's D3D4Linux helper with the native D3DCompiler DLL, not Wine's incomplete
+builtin compiler. These compiler tools and DLLs are not game runtime dependencies.
+All generated shaders and tools stay under the build directory.
+
+GPU presentation does not control game speed: bgfx retains the software
+renderer's 30 Hz simulation deadlines and optional 60 Hz midpoint presentation,
+independently of VSync or display refresh rate. Dreamcast retains its separate
+hardware-paced schedule.
+
+The synthetic fixture checks strict GPU/software pixels, rotated/flipped quads, filters, pause/freeze,
+backdrops, loading cards, suspend/resume (including frozen frames with pending
+VRAM changes), and default SDL binding without retail assets. Browser
+coverage additionally exercises context restoration during pause/freeze and
+game pacing through the browser's asynchronous waits:
+
+```sh
+# Linux native Wayland: explicit API matching, then game-window startup/resize.
+SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=wayland build/linux-bgfx/gex_bgfx_test 4
+SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=wayland build/linux-bgfx/gex_bgfx_test 1
+SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=wayland build/linux-bgfx/gex_bgfx_test 4 --window
+# Verify 30 simulation ticks per second with VSync disabled and enabled.
+SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=wayland build/linux-bgfx/gex_bgfx_test 4 --pacing
+
+cmake --build build/wasm-bgfx --target gex_bgfx_web_test
+# Requires the Playwright Node package and an installed Chromium executable.
+NODE_PATH=/path/to/playwright/node_modules \
+  node tests/bgfx_browser.cjs build/wasm-bgfx
+```
+
+The optional Android fixture is compiled into a separate test library and adds
+a test activity only when requested; normal APKs contain neither. With a
+running x86-64 emulator, build and run it without importing retail files:
+
+```sh
+(cd android && ./gradlew assembleDebug -PbgfxTests=true -PbgfxTestAbi=x86_64)
+python tests/bgfx_android.py bin/Android/gex-bgfx-test.apk --serial emulator-5586
+# Explicit Vulkan or OpenGL ES; mismatched fallback does not count as a pass.
+python tests/bgfx_android.py bin/Android/gex-bgfx-test.apk --serial emulator-5586 --api 4
+python tests/bgfx_android.py bin/Android/gex-bgfx-test.apk --serial emulator-5586 --api 2
+```
+
+Omit `bgfxTestAbi` to build the standard ARM ABIs for an explicitly selected
+test device. The runner checks exact pixels and backgrounds/foregrounds the
+activity to exercise native-surface destruction and reconstruction. It
+installs the test APK over `com.gex.port`, so use a dedicated emulator/device.
+Android disables Vulkan debug object names to avoid an emulator driver metadata
+crash; Debug assertions and strict pixel comparisons remain enabled. Backbuffer
+formats negotiated during initialization are retained for reset and recovery.
+
+The pinned runtime libraries [bgfx](https://github.com/bkaradzic/bgfx),
+[bx](https://github.com/bkaradzic/bx), and [bimg](https://github.com/bkaradzic/bimg)
+use BSD-2-Clause notices; [bgfx.cmake](https://github.com/bkaradzic/bgfx.cmake)
+uses CC0. Exact revisions are recorded in `cmake/bgfx-dependencies.cmake`.
+Keep their upstream license files with redistributed builds.
+Unused Apache-2.0 ASTC encoder sources are excluded from the runtime bimg target.
+Shader compiler dependencies are host-only. The Linux host adapter D3D4Linux
+uses WTFPL-2.0; Microsoft compiler licensing still applies to its DLL.
+Filter shaders implement the existing LibreGecko CPU filter algorithms and
+retain their GPL-2.0-or-later provenance and guest(r)/xBRZ attribution.
 
 ### Desktop & Headless (CMake Presets)
 

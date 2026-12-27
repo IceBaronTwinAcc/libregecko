@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>bgfx synthetic renderer test</title>
+<canvas id="canvas" width="320" height="224"></canvas>
+<pre id="result"></pre>
+<script>
+var Module = {
+    canvas: document.getElementById("canvas"),
+    arguments: new URLSearchParams(location.search).has("pacing") ? ["3", "--pacing"] : [],
+    print: text => document.getElementById("result").textContent += text + "\n",
+    printErr: text => document.getElementById("result").textContent += text + "\n",
+    onExit: code => document.body.dataset.exit = String(code),
+    onAbort: error => { document.body.dataset.exit = "abort"; console.error(error); },
+};
+</script>
+{{{ SCRIPT }}}

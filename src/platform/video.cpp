@@ -1,5 +1,10 @@
 #include "gex/platform/video.h"
 #include "gex/platform/timer.h"
+#include "gex/platform/graphics_api.h"
+#include "gex/platform/renderer.h"
+#ifdef GEX_HAVE_BGFX
+#include "bgfx/renderer.h"
+#endif
 
 #ifdef GEX_HAVE_FFMPEG
 #include "ffmpeg_video.h"
@@ -15,6 +20,54 @@ gex::InputBackend *input_backend;
 gex::VideoPlayerBackend *video_player;
 std::atomic<bool> posted_close{false};
 } // namespace
+
+int gex::graphics_api_count() {
+#ifdef GEX_HAVE_BGFX
+    return 1 + static_cast<int>(BgfxRenderer::supported_apis().size());
+#else
+    return 1;
+#endif
+}
+
+gex::GraphicsApi gex::graphics_api_at(int index) {
+#ifdef GEX_HAVE_BGFX
+    const auto &apis = BgfxRenderer::supported_apis();
+    if (index > 0 && index <= static_cast<int>(apis.size()))
+        return apis[index - 1];
+#endif
+    return GraphicsApi::software;
+}
+
+gex::GraphicsApi gex::active_graphics_api() {
+#ifdef GEX_HAVE_BGFX
+    if (const auto *renderer = dynamic_cast<BgfxRenderer *>(active_renderer()))
+        return renderer->graphics_api();
+#endif
+    return GraphicsApi::software;
+}
+
+const char *gex::graphics_api_name(GraphicsApi api) {
+    switch (api) {
+    case GraphicsApi::opengl:
+        return "OpenGL";
+    case GraphicsApi::opengles:
+        return "OpenGL ES";
+    case GraphicsApi::webgl2:
+        return "WebGL 2";
+    case GraphicsApi::vulkan:
+        return "Vulkan";
+    case GraphicsApi::metal:
+        return "Metal";
+    case GraphicsApi::direct3d11:
+        return "Direct3D 11";
+    case GraphicsApi::direct3d12:
+        return "Direct3D 12";
+    case GraphicsApi::automatic:
+        return graphics_api_name(active_graphics_api());
+    default:
+        return "Software";
+    }
+}
 
 extern "C" {
 int gWindowGameFocused = 1;

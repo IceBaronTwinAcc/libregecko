@@ -37,13 +37,13 @@ int CEL_PresentInterpolatedHalfStep(void) {
     if (!gex_60hz_enabled())
         return 0;
     const bool direct = gex_renderer_uses_direct_submission();
-    if (!direct && (gGraphicsFrameRedrawPending == 0 || gGraphicsRedrawRequested != 0 || gGraphicsFlushSuppressed != 0 ||
-                    gTimerCurrentFrameCount == 0))
+    if (!direct && (gGraphicsFrameRedrawPending == 0 || gGraphicsRedrawRequested != 0 ||
+                    gGraphicsFlushSuppressed != 0 || gTimerCurrentFrameCount == 0))
         return 0;
     if (direct && (gGraphicsRedrawRequested != 0 || gGraphicsFlushSuppressed != 0 || gTimerCurrentFrameCount == 0))
         return 0;
 
-    if (direct) {
+    if (direct && gex_renderer_paces_game_ticks()) {
         // Direct VSync-paced backends (e.g. Dreamcast PVR) pace half-step and full-step
         // submissions directly on hardware VBlank. PAL schedules the available half-steps above.
         // Never software-sleep right up to the VBlank edge or skip half-steps on timer drift,
@@ -67,8 +67,10 @@ int CEL_PresentInterpolatedHalfStep(void) {
         return 0;
 
     submit_vram_uploads();
-    *gGraphicsGraphicsQueueSpriteDrawPacketsTable |= 0xffffff;
-    gex_renderer_submit_packets(gCelDrawBuffers[gCelDrawBufferIndex]);
+    if (!direct) {
+        *gGraphicsGraphicsQueueSpriteDrawPacketsTable |= 0xffffff;
+        gex_renderer_submit_packets(gCelDrawBuffers[gCelDrawBufferIndex]);
+    }
 
     {
         gex::PerfWaitScope wait_scope;
@@ -76,10 +78,14 @@ int CEL_PresentInterpolatedHalfStep(void) {
     }
 
     gCelDrawInHalfStep = 1;
-    GFX_Flush();
+    int presented = 1;
+    if (direct)
+        presented = gex_renderer_present_half_step();
+    else
+        GFX_Flush();
     gCelDrawInHalfStep = 0;
-    gCelDrawUseFullStepNext = 1;
-    return 1;
+    gCelDrawUseFullStepNext = presented ? 1 : 0;
+    return presented;
 }
 
 void CEL_DrawCels(int drawTilePackets) {

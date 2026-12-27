@@ -701,6 +701,7 @@ const char *image_fit_label(int fit) {
 }
 
 enum VideoOptionId {
+    kVidRenderer = -1,
     kVidOutputMode = 0,
     kVidWindowedScale,
     kVidAspectRatio,
@@ -715,15 +716,17 @@ enum VideoOptionId {
 };
 
 constexpr VideoOptionId kVideoOptions[] = {
+#ifdef GEX_HAVE_BGFX
+    kVidRenderer,
+#endif
 #if defined(__ANDROID__)
-    kVidAspectRatio, kVidImageFit, kVidScalingFilter, kVidUpscaleFilter, kVidDeband, kVidFramerate, kVidAvoidNotch,
-    kVidPerfOverlay,
+    kVidAspectRatio, kVidImageFit,  kVidScalingFilter, kVidUpscaleFilter,
+    kVidDeband,      kVidFramerate, kVidAvoidNotch,    kVidPerfOverlay,
 #elif defined(__EMSCRIPTEN__)
     kVidAspectRatio, kVidImageFit, kVidScalingFilter, kVidUpscaleFilter, kVidDeband, kVidFramerate, kVidPerfOverlay,
 #elif defined(GEX_UWP)
-    kVidOutputMode,    kVidAspectRatio, kVidImageFit, kVidScalingFilter,
-    kVidUpscaleFilter, kVidDeband,      kVidFramerate, kVidVsync,
-    kVidPerfOverlay,
+    kVidOutputMode, kVidAspectRatio, kVidImageFit, kVidScalingFilter, kVidUpscaleFilter,
+    kVidDeband,     kVidFramerate,   kVidVsync,    kVidPerfOverlay,
 #elif defined(GEX_WIIU)
     kVidAspectRatio, kVidImageFit,  kVidScalingFilter, kVidUpscaleFilter,
     kVidDeband,      kVidFramerate, kVidVsync,         kVidPerfOverlay,
@@ -732,8 +735,8 @@ constexpr VideoOptionId kVideoOptions[] = {
     kVidFramerate,
     kVidPerfOverlay,
 #else
-    kVidOutputMode,   kVidWindowedScale, kVidAspectRatio, kVidImageFit, kVidScalingFilter,
-    kVidUpscaleFilter, kVidDeband,       kVidFramerate,   kVidVsync,    kVidPerfOverlay,
+    kVidOutputMode,    kVidWindowedScale, kVidAspectRatio, kVidImageFit, kVidScalingFilter,
+    kVidUpscaleFilter, kVidDeband,        kVidFramerate,   kVidVsync,    kVidPerfOverlay,
 #endif
 };
 
@@ -1001,6 +1004,18 @@ void adjust_video_option(int row, int delta) {
     if (row < 0 || row >= kVideoOptionCount)
         return;
     switch (kVideoOptions[row]) {
+    case kVidRenderer: {
+        const int count = gex::graphics_api_count();
+        auto api = static_cast<gex::GraphicsApi>(s->renderer_api);
+        if (api == gex::GraphicsApi::automatic)
+            api = gex::active_graphics_api();
+        int index = 0;
+        for (int i = 1; i < count; ++i)
+            if (gex::graphics_api_at(i) == api)
+                index = i;
+        s->renderer_api = static_cast<int>(gex::graphics_api_at((index + delta + count) % count));
+        break;
+    }
     case kVidOutputMode:
         s->output_mode = (s->output_mode + delta + 3) % 3;
         gex_settings_apply_video();
@@ -1518,6 +1533,9 @@ void render_page(GXObject *gob) {
                 continue;
             const bool sel = (g_options_cursor == idx);
             switch (kVideoOptions[idx]) {
+            case kVidRenderer:
+                draw_option_row(gob, row_y, sel, "Renderer", gex::graphics_api_name(gex::active_graphics_api()), true);
+                break;
             case kVidOutputMode:
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_CONSOLE)
                 draw_option_row(gob, row_y, sel, "Output\nmode", output_mode_label(s->output_mode), true);

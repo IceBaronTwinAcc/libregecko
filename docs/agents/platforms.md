@@ -26,6 +26,7 @@ Read this when modifying platform-specific code or adding a new target platform.
 4. Cross-compile any affected targets available under `build/` (e.g., `cmake --build --preset mingw --target gex_desktop`, `cmake --build build/uwp-x64 --target gex_uwp`, `cmake --build build/wasm`).
 5. For installer, app bundle, or disc image changes, follow [Packaging & Release](release-and-packaging.md). A successful cross-build does not verify installation or runtime behavior.
 6. UWP keeps `LocalFolder/Gex` assets and `LocalFolder` saves/settings. Handle `SDL_APP_WILLENTERBACKGROUND` in an event watch, not only polling: SDL's WinRT dispatcher can block until resume. Do not access UI/game state from the worker-thread `SDL_APP_DIDENTERBACKGROUND` event.
+7. bgfx supports desktop SDL2, UWP CoreWindow/D3D11, Android ANativeWindow/Vulkan or OpenGL ES 3, and WebGL 2. Android Gradle includes it by default. Native API preferences in the Video tab take effect on the next launch; initialization checks capabilities and falls back through available APIs, then to Software. On UWP/Android, release graphics resources before suspension and reconstruct them after foreground return; do not create an SDL window renderer alongside bgfx.
 
 ## Checklist: Adding a New Platform
 

@@ -27,25 +27,35 @@ constexpr std::uint32_t kSettingsVersionV11 = 11u;
 constexpr std::uint32_t kSettingsVersionV12 = 12u;
 constexpr std::uint32_t kSettingsVersionV13 = 13u;
 constexpr std::uint32_t kSettingsVersionV14 = 14u;
-constexpr std::size_t kSettingsFileSizeV1 = 4 + 4 + 10 * 4 + 4; // 52 bytes
-constexpr std::size_t kSettingsFileSizeV2 = 4 + 4 + 11 * 4 + 4; // 56 bytes
-constexpr std::size_t kSettingsFileSizeV3 = 4 + 4 + 12 * 4 + 4; // 60 bytes
-constexpr std::size_t kSettingsFileSizeV4 = 4 + 4 + 17 * 4 + 4; // 80 bytes
-constexpr std::size_t kSettingsFileSizeV5 = 4 + 4 + 18 * 4 + 4; // 84 bytes
-constexpr std::size_t kSettingsFileSizeV6 = 4 + 4 + 19 * 4 + 4; // 88 bytes
-constexpr std::size_t kSettingsFileSizeV7 = 4 + 4 + 21 * 4 + 4; // 96 bytes
-constexpr std::size_t kSettingsFileSizeV8 = 4 + 4 + 22 * 4 + 4; // 100 bytes
-constexpr std::size_t kSettingsFileSizeV9 = 4 + 4 + 23 * 4 + 4; // 104 bytes
+constexpr std::uint32_t kSettingsVersionV15 = 15u;
+constexpr std::size_t kSettingsFileSizeV1 = 4 + 4 + 10 * 4 + 4;  // 52 bytes
+constexpr std::size_t kSettingsFileSizeV2 = 4 + 4 + 11 * 4 + 4;  // 56 bytes
+constexpr std::size_t kSettingsFileSizeV3 = 4 + 4 + 12 * 4 + 4;  // 60 bytes
+constexpr std::size_t kSettingsFileSizeV4 = 4 + 4 + 17 * 4 + 4;  // 80 bytes
+constexpr std::size_t kSettingsFileSizeV5 = 4 + 4 + 18 * 4 + 4;  // 84 bytes
+constexpr std::size_t kSettingsFileSizeV6 = 4 + 4 + 19 * 4 + 4;  // 88 bytes
+constexpr std::size_t kSettingsFileSizeV7 = 4 + 4 + 21 * 4 + 4;  // 96 bytes
+constexpr std::size_t kSettingsFileSizeV8 = 4 + 4 + 22 * 4 + 4;  // 100 bytes
+constexpr std::size_t kSettingsFileSizeV9 = 4 + 4 + 23 * 4 + 4;  // 104 bytes
 constexpr std::size_t kSettingsFileSizeV10 = 4 + 4 + 24 * 4 + 4; // 108 bytes
 constexpr std::size_t kSettingsBindingsPayloadSize =
-    static_cast<std::size_t>(GEX_BIND_ACTION_COUNT) * GEX_BIND_MAX_SLOTS * 2 * 2 + 3 * 4; // 252 bytes
+    static_cast<std::size_t>(GEX_BIND_ACTION_COUNT) * GEX_BIND_MAX_SLOTS * 2 * 2 + 3 * 4;         // 252 bytes
 constexpr std::size_t kSettingsFileSizeV11 = kSettingsFileSizeV10 + kSettingsBindingsPayloadSize; // 360 bytes
 constexpr std::size_t kControllerPayloadSize = GEX_BIND_ACTION_COUNT * GEX_BIND_MAX_SLOTS * 2 + 3 * 4;
 constexpr std::size_t kSettingsFileSizeV12 =
     kSettingsFileSizeV11 + (GEX_CONTROLLER_PROFILE_COUNT - 1) * kControllerPayloadSize;
 constexpr std::size_t kSettingsFileSizeV14 =
     kSettingsFileSizeV12 + GEX_CONTROLLER_PROFILE_COUNT * GEX_BIND_ACTION_COUNT * GEX_BIND_MAX_SLOTS * 2;
-static_assert(kSettingsFileSizeV14 == GEX_SETTINGS_FILE_SIZE);
+constexpr std::size_t kSettingsFileSizeV15 = kSettingsFileSizeV14 + 4;
+static_assert(kSettingsFileSizeV15 == GEX_SETTINGS_FILE_SIZE);
+
+constexpr int default_renderer_api() {
+#if defined(GEX_HAVE_BGFX) && !defined(GEX_DEFAULT_SOFTWARE_RENDERER)
+    return static_cast<int>(gex::GraphicsApi::automatic);
+#else
+    return static_cast<int>(gex::GraphicsApi::software);
+#endif
+}
 
 int default_aspect_ratio() {
 #ifdef __DREAMCAST__
@@ -87,6 +97,7 @@ GexSettings g_settings = {
     {},                      // bindings (populated by set_defaults)
     60,                      // dreamcast_refresh_hz
     {},                      // controller_profiles
+    default_renderer_api(),
 };
 
 void write_u16(std::uint8_t *dst, std::uint16_t v) {
@@ -179,6 +190,9 @@ void clamp_settings(GexSettings &s) {
     s.pause_on_controller_disconnect = s.pause_on_controller_disconnect ? 1 : 0;
     s.performance_overlay = s.performance_overlay ? 1 : 0;
     s.dreamcast_refresh_hz = s.dreamcast_refresh_hz == 50 ? 50 : 60;
+    if (s.renderer_api < static_cast<int>(gex::GraphicsApi::automatic) ||
+        s.renderer_api > static_cast<int>(gex::GraphicsApi::direct3d12))
+        s.renderer_api = default_renderer_api();
     gex_input_bindings_clamp(&s.bindings);
     for (auto &profile : s.controller_profiles)
         gex_input_bindings_clamp(&profile);
@@ -209,6 +223,7 @@ void set_defaults(GexSettings &s) {
     s.pause_on_controller_disconnect = 1;
     s.performance_overlay = 0;
     s.dreamcast_refresh_hz = 60;
+    s.renderer_api = default_renderer_api();
     gex_input_bindings_set_defaults(&s.bindings);
     for (auto &profile : s.controller_profiles)
         profile = s.bindings;
@@ -392,8 +407,9 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
     }
     if (version == kSettingsVersionV8 || version == kSettingsVersionV9 || version == kSettingsVersionV10 ||
         version == kSettingsVersionV11 || version == kSettingsVersionV12 || version == kSettingsVersionV13 ||
-        version == kSettingsVersionV14) {
-        const auto size = version >= kSettingsVersionV14   ? kSettingsFileSizeV14
+        version == kSettingsVersionV14 || version == kSettingsVersionV15) {
+        const auto size = version >= kSettingsVersionV15   ? kSettingsFileSizeV15
+                          : version >= kSettingsVersionV14 ? kSettingsFileSizeV14
                           : version >= kSettingsVersionV12 ? kSettingsFileSizeV12
                           : version == kSettingsVersionV11
                               ? kSettingsFileSizeV11
@@ -443,6 +459,8 @@ bool deserialize_settings(const std::uint8_t *buf, std::size_t len, GexSettings 
             if (version >= kSettingsVersionV12)
                 for (auto &profile : out.controller_profiles)
                     bp = read_controller_bindings(bp, profile, version >= kSettingsVersionV14);
+            if (version >= kSettingsVersionV15)
+                out.renderer_api = static_cast<std::int32_t>(read_u32(bp));
         }
         clamp_settings(out);
         return true;
@@ -455,7 +473,7 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     buf[1] = 'E';
     buf[2] = 'X';
     buf[3] = 'O';
-    write_u32(buf + 4, kSettingsVersionV14);
+    write_u32(buf + 4, kSettingsVersionV15);
     std::uint8_t *p = buf + 8;
     write_u32(p + 0, static_cast<std::uint32_t>(s.output_mode));
     write_u32(p + 4, static_cast<std::uint32_t>(s.aspect_ratio));
@@ -491,7 +509,8 @@ void serialize_settings(const GexSettings &s, std::uint8_t *buf) {
     bp = write_controller_bindings(bp, s.bindings);
     for (const auto &profile : s.controller_profiles)
         bp = write_controller_bindings(bp, profile);
-    write_u32(buf + kSettingsFileSizeV14 - 4, fnv1a_32(buf, kSettingsFileSizeV14 - 4));
+    write_u32(bp, static_cast<std::uint32_t>(s.renderer_api));
+    write_u32(buf + kSettingsFileSizeV15 - 4, fnv1a_32(buf, kSettingsFileSizeV15 - 4));
 }
 
 } // namespace
@@ -514,7 +533,7 @@ int gex_settings_reload(void) {
     set_defaults(g_settings);
 
     int loaded_from_storage = 0;
-    std::uint8_t raw[kSettingsFileSizeV14]{};
+    std::uint8_t raw[kSettingsFileSizeV15]{};
     std::size_t got = 0;
     if (gex_platform_settings_read(raw, sizeof(raw), &got)) {
         GexSettings loaded{};
@@ -613,7 +632,7 @@ void gex_settings_apply_all(void) {
 
 int gex_settings_save(void) {
     clamp_settings(g_settings);
-    std::uint8_t raw[kSettingsFileSizeV14]{};
+    std::uint8_t raw[kSettingsFileSizeV15]{};
     serialize_settings(g_settings, raw);
     return gex_platform_settings_write(raw, sizeof(raw));
 }

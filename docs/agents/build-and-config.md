@@ -17,7 +17,8 @@ SDKs before changing application code.
 ## Core CMake Options
 
 - `GEX_PLATFORM_BACKEND`: `AUTO` | `SDL2` | `UWP` | `DREAMCAST` | `WII` | `GAMECUBE` | `NULL`.
-- `GEX_RENDERER_BACKEND`: `SOFTWARE` by default, `CUSTOM` by default on Dreamcast.
+- `GEX_RENDERER_BACKEND`: `BGFX` by default when `GEX_ENABLE_BGFX=ON`, otherwise `SOFTWARE`; Dreamcast defaults to `CUSTOM`. Explicit `SOFTWARE` caches retain their initial software preference. bgfx-enabled builds expose the next-launch native API preference in the Video tab, including Software.
+- `GEX_ENABLE_BGFX`: optional desktop/UWP/Android/WebAssembly renderer. Pinned runtime dependencies and embedded shader generation live in `cmake/bgfx*.cmake`; `cmake/bgfx-host` builds native shader tools for cross-compilation. Keep dependency C++20 requirements isolated from the C++17 core. See [bgfx configuration and verification](../building.md#optional-bgfx-renderer).
 - `GEX_ENABLE_FFMPEG`: controls FFmpeg on Linux/SDL2, Windows, UWP, and macOS. Android and Emscripten detect it regardless of that option. All five target-specific static archives must exist. MSVC accepts COFF `lib*.a` or `*.lib`; build desktop `/MT` and UWP `/MD` separately with `tools/build_windows_ffmpeg.sh`. Dreamcast uses libmpeg2; `NULL` uses neither.
 - `GEX_WASM_THREADS`: on by default for Emscripten. Build `OFF` in a separate directory for the browser fallback. Each variant needs matching FFmpeg archives when FMV playback is included.
 - `BUILD_TESTING`: enabled by the Linux and MinGW presets; disabled by the Dreamcast preset and Android Gradle config. Pass `-DBUILD_TESTING=OFF` for UWP and WebAssembly artifact builds.

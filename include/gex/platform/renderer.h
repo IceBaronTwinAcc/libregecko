@@ -30,6 +30,7 @@ struct TexturedQuadDraw {
     uint8_t blend_mode;
     bool semi_transparent;
     int16_t step_dx{0}, step_dy{0};
+    uint8_t opacity{255};
 };
 
 struct RenderViewport {
@@ -63,6 +64,10 @@ class RendererBackend {
     // Keep this choice stable while the backend is bound.
 
     virtual bool uses_direct_submission() const {
+        return false;
+    }
+    // Monitor VSync alone does not enforce the game's fixed simulation cadence.
+    virtual bool paces_game_ticks() const {
         return false;
     }
     // Replace any unpresented draws from the previous engine frame.
@@ -149,6 +154,11 @@ void gex_renderer_clear_framebuffer(void);
 inline bool gex_renderer_uses_direct_submission(void) {
     const auto *renderer = gex::active_renderer();
     return renderer && renderer->uses_direct_submission();
+}
+
+inline bool gex_renderer_paces_game_ticks(void) {
+    const auto *renderer = gex::active_renderer();
+    return renderer && renderer->paces_game_ticks();
 }
 
 inline void gex_renderer_begin_frame(void) {

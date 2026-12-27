@@ -42,7 +42,7 @@ struct DirectTextureCursor {
 
 // Adapt shared quad geometry in stack scratch storage without allocating or linking a draw packet.
 inline void draw_quad_payload(const void *payload, uint32_t color, int offset_x = 0, int offset_y = 0,
-                              const DirectTextureCursor *cursor = nullptr) {
+                              const DirectTextureCursor *cursor = nullptr, uint8_t opacity = 255) {
     const auto *bytes = static_cast<const uint8_t *>(payload);
     TexturedQuadDraw draw{};
     for (unsigned i = 0; i < 4; ++i) {
@@ -67,6 +67,7 @@ inline void draw_quad_payload(const void *payload, uint32_t color, int offset_x 
     draw.semi_transparent = (color & 0x02000000u) != 0;
     draw.step_dx = static_cast<int16_t>(offset_x);
     draw.step_dy = static_cast<int16_t>(offset_y);
+    draw.opacity = opacity;
     gex_renderer_draw_textured_quad(&draw);
 }
 

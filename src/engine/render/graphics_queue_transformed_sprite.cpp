@@ -301,7 +301,7 @@ void graphics_operation_secondary(GXObject *object) {
                                 direct_texture.write_quad_texture(tileCommand, segment.width, segment.height,
                                                                   drawColor);
                                 gex::draw_quad_payload(tileCommand, packet_color, cameraOffsetX, cameraOffsetY,
-                                                       &direct_texture);
+                                                       &direct_texture, gGraphicsTexturedQuadAlpha);
                                 imageSegmentCursor += 8;
                                 continue;
                             }

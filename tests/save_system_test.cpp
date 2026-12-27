@@ -6,6 +6,7 @@
 #include "gex/platform/pixel_scaler.h"
 
 #undef NDEBUG
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -148,6 +149,7 @@ int main() {
 
     assert(gex_settings_reload() == 0);
     GexSettings *opt = gex_settings_mut();
+    const int default_api = opt->renderer_api;
     assert(opt->pause_on_controller_disconnect == 1);
     assert(opt->performance_overlay == 0);
     assert(opt->avoid_notch == 1);
@@ -173,6 +175,7 @@ int main() {
     opt->performance_overlay = 1;
     opt->avoid_notch = 0;
     opt->dreamcast_refresh_hz = 50;
+    opt->renderer_api = static_cast<int>(gex::GraphicsApi::vulkan);
     assert(gex_settings_save() == 1);
 
     /* Clobber in-memory settings, reload from disk, and verify all fields. */
@@ -195,6 +198,7 @@ int main() {
     opt->performance_overlay = 0;
     opt->avoid_notch = 1;
     opt->dreamcast_refresh_hz = 60;
+    opt->renderer_api = static_cast<int>(gex::GraphicsApi::software);
 
     assert(gex_settings_reload() == 1);
     const GexSettings *reloaded = gex_settings_get();
@@ -217,6 +221,7 @@ int main() {
     assert(reloaded->performance_overlay == 1);
     assert(reloaded->avoid_notch == 0);
     assert(reloaded->dreamcast_refresh_hz == 50);
+    assert(reloaded->renderer_api == static_cast<int>(gex::GraphicsApi::vulkan));
 
     // Load checksum-valid settings with retired Super-xBR, 2xSaI, and MMPX IDs.
     constexpr int kRetiredFilters[] = {2, 3, 4};
@@ -232,6 +237,24 @@ int main() {
         for (std::size_t i = 0; i < 4; ++i)
             raw[offset + i] = static_cast<std::uint8_t>(checksum >> (8 * i));
     };
+    const auto modern_settings = std::vector<std::uint8_t>(std::begin(raw), std::end(raw));
+    raw[4] = 14;
+    set_checksum(sizeof(raw) - 8);
+    assert(gex_platform_settings_write(raw, sizeof(raw) - 4) == 1);
+    assert(gex_settings_reload() == 1);
+    assert(reloaded->renderer_api == default_api);
+    assert(reloaded->dreamcast_refresh_hz == 50 && reloaded->music_volume == 40);
+    std::copy(modern_settings.begin(), modern_settings.end(), raw);
+    assert(gex_platform_settings_write(raw, sizeof(raw)) == 1);
+    assert(gex_settings_reload() == 1);
+    assert(reloaded->renderer_api == static_cast<int>(gex::GraphicsApi::vulkan));
+    opt->renderer_api = static_cast<int>(gex::GraphicsApi::software);
+    assert(gex_settings_save() == 1 && gex_settings_reload() == 1);
+    assert(reloaded->renderer_api == static_cast<int>(gex::GraphicsApi::software));
+    opt->renderer_api = 999;
+    assert(gex_settings_save() == 1 && gex_settings_reload() == 1);
+    assert(reloaded->renderer_api == default_api);
+    std::copy(modern_settings.begin(), modern_settings.end(), raw);
     for (const auto filter : kRetiredFilters) {
         raw[kFilterOffset] = static_cast<std::uint8_t>(filter);
         set_checksum(sizeof(raw) - 4);
