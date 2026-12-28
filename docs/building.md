@@ -70,8 +70,21 @@ branding. Changes are saved and take effect on the next application launch;
 they do not replace the active renderer during gameplay or pause. Existing
 settings files migrate without losing their other values.
 
-The value always shows the active API, including Software after fallback; a
-pending next-launch preference does not change the displayed API.
+The value defaults to the active API, including Software after fallback, then
+shows the pending API after an adjustment. Reopening the menu retains that selection.
+
+FMV playback also requires FFmpeg in the new build directory. If the native
+static libraries are already installed under `build/linux-native/ffmpeg-install`,
+reuse them explicitly:
+
+```sh
+cmake -S . -B build/linux-bgfx -DGEX_ENABLE_FFMPEG=ON \
+  -DGEX_FFMPEG_INSTALL_PREFIX="$PWD/build/linux-native/ffmpeg-install"
+cmake --build build/linux-bgfx --target gex_desktop gex_fmv_test
+```
+
+Check that configuration reports FMV playback enabled. Enabling bgfx alone does
+not provide a movie decoder.
 
 The performance overlay is drawn through bgfx after image filtering. Debanding,
 Scale2x/xBRZ upscaling, and nearest/bilinear/sharp-bilinear display scaling run

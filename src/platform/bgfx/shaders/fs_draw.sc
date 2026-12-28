@@ -17,7 +17,11 @@ void main()
     bool textured = u_material[1].x > 0.5;
     if (textured)
     {
-        vec2 uv = floor(v_uv - (dFdx(v_uv) - dFdy(v_uv)) * 0.5 + 0.00001);
+        vec2 uv;
+        if (u_material[1].z > 2.5)
+            uv = clamp(floor(v_uv + 0.00001), u_effect.xy, u_effect.zw);
+        else
+            uv = floor(v_uv - (dFdx(v_uv) - dFdy(v_uv)) * 0.5 + 0.00001);
         float depth = u_material[0].z;
         float divisor = depth < 0.5 ? 4.0 : (depth < 1.5 ? 2.0 : 1.0);
         word = word_at(u_material[0].xy + vec2(floor(uv.x / divisor), uv.y));

@@ -8,6 +8,7 @@
 #include "gex/game/input_bindings.h"
 #include "gex/game/level_api.h"
 #include "gex/game/object.h"
+#include "gex/game/renderer_option.h"
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
 #include "menu_text.h"
@@ -80,6 +81,7 @@ int g_options_cursor = 0;
 int g_root_cursor = 0;
 int g_video_scroll = 0;
 int g_video_scroll_y_fp = 0;
+gex::menu::RendererOption g_renderer_option;
 
 enum ControlsTab {
 #ifdef GEX_WII
@@ -1005,15 +1007,7 @@ void adjust_video_option(int row, int delta) {
         return;
     switch (kVideoOptions[row]) {
     case kVidRenderer: {
-        const int count = gex::graphics_api_count();
-        auto api = static_cast<gex::GraphicsApi>(s->renderer_api);
-        if (api == gex::GraphicsApi::automatic)
-            api = gex::active_graphics_api();
-        int index = 0;
-        for (int i = 1; i < count; ++i)
-            if (gex::graphics_api_at(i) == api)
-                index = i;
-        s->renderer_api = static_cast<int>(gex::graphics_api_at((index + delta + count) % count));
+        s->renderer_api = static_cast<int>(g_renderer_option.adjust(delta));
         break;
     }
     case kVidOutputMode:
@@ -1534,7 +1528,7 @@ void render_page(GXObject *gob) {
             const bool sel = (g_options_cursor == idx);
             switch (kVideoOptions[idx]) {
             case kVidRenderer:
-                draw_option_row(gob, row_y, sel, "Renderer", gex::graphics_api_name(gex::active_graphics_api()), true);
+                draw_option_row(gob, row_y, sel, "Renderer", gex::graphics_api_name(g_renderer_option.value()), true);
                 break;
             case kVidOutputMode:
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(GEX_CONSOLE)

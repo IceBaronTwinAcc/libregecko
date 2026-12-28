@@ -555,7 +555,9 @@ extern "C" void draw_tiles_inner(const unsigned char *tileData, const gex::Level
                                                                              blend,
                                                                              semi,
                                                                              step_dx,
-                                                                             step_dy});
+                                                                             step_dy,
+                                                                             255,
+                                                                             true});
                                 }
                             } else if ((tileFlagsOrIndex & 0xc000) == 0) {
                                 packetWords = reserve_draw_words(10);

@@ -92,6 +92,30 @@ with the SDL dummy device. The audio-enabled check needs `MUS/` and `VFX/`.
 Build `gex_cdio_test` with the `linux-native` preset. Run from the retail folder
 with `SDL_AUDIODRIVER=dummy`; see [fixture coverage and flags](../testing.md#retail-resource--terrain-fixtures-gex_cdio_test).
 
+### 5. Native FMV Presentation
+
+An FFmpeg-enabled build provides `gex_fmv_test`. Without a renderer override it
+records decoded frames; `GEX_FMV_RENDERER` additionally presents 30 frames from
+each movie through a real window and verifies the requested API is active:
+
+```sh
+SDL_AUDIODRIVER=dummy GEX_FMV_RENDERER=4 \
+  build/linux-bgfx/gex_fmv_test /path/to/retail/Gex/AVI/GEX000.AVI \
+  /path/to/retail/Gex/AVI/GEX001.AVI /path/to/retail/Gex/AVI/GEX002.AVI
+```
+
+Use `0` for Software or `1` for OpenGL. Native GPU checks require a real display,
+not SDL's dummy video driver. Missing movies must fail rather than report playback
+success. Check `GEX_ENABLE_FFMPEG` and the static-library prefix if movies are skipped.
+
+Keep automated GPU tests headless as well as silent. On Linux, an isolated
+`gamescope --backend headless --expose-wayland` compositor can use the hardware
+GPU with the parent `DISPLAY` and `WAYLAND_DISPLAY` unset. Inside it, use
+`SDL_VIDEODRIVER=x11` for the hidden-window pixel fixture; use Wayland for normal
+window, pacing, and FMV checks. A hidden Wayland window can stall while waiting
+for presentation callbacks. Xvfb is not suitable for hardware performance
+measurements because missing DRI3 support can force software rendering.
+
 ## Common Failure Modes & Where to Look
 
 | Symptom | Likely Cause & Fix |

@@ -201,8 +201,31 @@ struct Draw {
     std::uint16_t tpage{}, clut{};
     std::uint8_t red{}, green{}, blue{}, opacity{255};
     std::int16_t step_dx{}, step_dy{};
-    bool textured{}, semi{}, quad{};
+    bool textured{}, semi{}, quad{}, continuous_uv{};
 };
+
+bool same_opaque_material(const Draw &a, const Draw &b) {
+    return !a.quad && !b.quad && !a.semi && !b.semi && a.opacity == 255 && b.opacity == 255 &&
+           a.textured == b.textured && a.tpage == b.tpage && a.clut == b.clut && a.red == b.red && a.green == b.green &&
+           a.blue == b.blue;
+}
+
+std::array<Vertex, 4> positioned_vertices(const Draw &draw, bool half_step) {
+    auto vertices = draw.vertices;
+    if (!half_step)
+        for (auto &vertex : vertices) {
+            vertex.x += draw.step_dx;
+            vertex.y += draw.step_dy;
+        }
+    return vertices;
+}
+
+bool outside_clip(const std::array<Vertex, 4> &vertices, int left, int right, int height) {
+    const auto &a = vertices[0], &b = vertices[1], &c = vertices[2], &d = vertices[3];
+    // Legacy scanline quads can cover their maximum X edge.
+    return std::max({a.x, b.x, c.x, d.x}) < left || std::min({a.x, b.x, c.x, d.x}) >= right ||
+           std::max({a.y, b.y, c.y, d.y}) < 0 || std::min({a.y, b.y, c.y, d.y}) >= height;
+}
 
 std::array<Vertex, 4> rectangle(double x, double y, double w, double h, double u0 = 0, double v0 = 0, double u1 = 1,
                                 double v1 = 1) {
@@ -343,7 +366,7 @@ class Renderer final : public BgfxRenderer {
         const std::uint32_t zero = 0;
         dummy_texture_ = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, point_sampler,
                                                bgfx::copy(&zero, sizeof(zero)));
-        vram_dirty_ = true;
+        invalidate_vram();
 #ifdef __EMSCRIPTEN__
         emscripten_set_webglcontextlost_callback("#canvas", this, false, context_lost);
         emscripten_set_webglcontextrestored_callback("#canvas", this, false, context_restored);
@@ -366,13 +389,17 @@ class Renderer final : public BgfxRenderer {
                     std::memcpy(&value, word, sizeof(value));
                 vram_[(rect.y + y) * vram_pitch + rect.x + x] = value;
             }
-        vram_dirty_ = true;
+        vram_dirty_left_ = std::min(vram_dirty_left_, static_cast<int>(rect.x));
+        vram_dirty_top_ = std::min(vram_dirty_top_, static_cast<int>(rect.y));
+        vram_dirty_right_ = std::max(vram_dirty_right_, rect.x + rect.w);
+        vram_dirty_bottom_ = std::max(vram_dirty_bottom_, rect.y + rect.h);
+        recovery_vram_dirty_ = true;
         return true;
     }
 
     void reset_vram() override {
         // Cache invalidation must not erase uploaded words whose sources have already been freed.
-        vram_dirty_ = true;
+        invalidate_vram();
     }
 
     bool uses_direct_submission() const override {
@@ -428,6 +455,7 @@ class Renderer final : public BgfxRenderer {
         draw.green = quad.green;
         draw.blue = quad.blue;
         draw.textured = draw.quad = true;
+        draw.continuous_uv = quad.continuous_uv;
         draw.semi = quad.semi_transparent;
         draw.step_dx = quad.step_dx;
         draw.step_dy = quad.step_dy;
@@ -663,8 +691,11 @@ class Renderer final : public BgfxRenderer {
         for (int row = 0; row < height; ++row)
             for (int col = 0; col < width; ++col)
                 if (x + col >= 0 && x + col < 320 && y + row >= 0 && y + row < 240 &&
-                    (pixels[row * width + col] & 0x8000))
-                    card[(y + row) * 320 + x + col] = frame_rgb(pixels[row * width + col]);
+                    (pixels[row * width + col] & 0x8000)) {
+                    // Cards use ARGB1555, not the framebuffer's PS1 BGR555 format.
+                    const auto rgb = frame_rgb(pixels[row * width + col]);
+                    card[(y + row) * 320 + x + col] = (rgb >> 16) | (rgb & 0x00ff00u) | ((rgb & 0xffu) << 16);
+                }
         present_rgb({card.data(), 320 * 4, 320, 240, false});
     }
 
@@ -691,6 +722,18 @@ class Renderer final : public BgfxRenderer {
     }
 
   private:
+    void invalidate_vram() {
+        vram_dirty_left_ = vram_dirty_top_ = 0;
+        vram_dirty_right_ = vram_pitch;
+        vram_dirty_bottom_ = vram_height;
+    }
+
+    void restore_vram(const std::vector<std::uint16_t> &pixels) {
+        vram_ = pixels;
+        invalidate_vram();
+        recovery_vram_dirty_ = true;
+    }
+
     bool read_surface(Surface &surface, std::vector<std::uint32_t> &pixels) {
         const int width = surface.width, height = surface.height;
         const auto readback = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA8,
@@ -788,7 +831,7 @@ class Renderer final : public BgfxRenderer {
                     return false;
                 if (!pause_vram_.empty()) {
                     pause_brightness_ = pause_alpha_ = 0;
-                    vram_ = pause_vram_;
+                    restore_vram(pause_vram_);
                     draws_ = pause_draws_;
                     viewport_ = pause_viewport_;
                     viewport_.freeze_frame = false;
@@ -801,8 +844,7 @@ class Renderer final : public BgfxRenderer {
                     pause_brightness_ = brightness;
                     pause_alpha_ = alpha;
                 }
-                vram_ = saved_last_vram;
-                vram_dirty_ = true;
+                restore_vram(saved_last_vram);
                 backdrop_active_ = saved_last_backdrop;
                 backdrop_pixels_ = saved_last_backdrop_pixels;
                 backdrop_dirty_ = true;
@@ -821,9 +863,8 @@ class Renderer final : public BgfxRenderer {
             viewport_ = saved_viewport;
             last_draws_ = saved_last_draws;
             last_viewport_ = saved_last_viewport;
-            vram_ = saved_vram;
+            restore_vram(saved_vram);
             last_vram_ = saved_last_vram;
-            vram_dirty_ = true;
             backdrop_pixels_ = saved_backdrop_pixels;
             last_backdrop_pixels_ = saved_last_backdrop_pixels;
             backdrop_active_ = saved_backdrop;
@@ -924,7 +965,10 @@ class Renderer final : public BgfxRenderer {
         return true;
     }
 
-    bool submit_quad(bgfx::ViewId id, const std::array<Vertex, 4> &vertices, int left, int right, int height) {
+    bool submit_quad(bgfx::ViewId id, const std::array<Vertex, 4> &vertices, int left, int right, int height,
+                     bool continuous) {
+        if (continuous)
+            return submit(id, programs_[0], vertices);
         const auto &a = vertices[0];
         const auto &b = vertices[1];
         const auto &c = vertices[2];
@@ -1093,14 +1137,21 @@ class Renderer final : public BgfxRenderer {
         if (!scene_.ensure(w, h) || !snapshot_.ensure(w, h) || !resolved_.ensure(w, h))
             return 0;
         next_view_ = 0;
-        if (vram_dirty_) {
-            const auto *memory = bgfx::alloc(static_cast<std::uint32_t>(vram_.size() * 2));
-            for (std::size_t i = 0; i < vram_.size(); ++i) {
-                memory->data[i * 2] = static_cast<std::uint8_t>(vram_[i]);
-                memory->data[i * 2 + 1] = static_cast<std::uint8_t>(vram_[i] >> 8);
-            }
-            bgfx::updateTexture2D(vram_texture_, 0, 0, 0, 0, vram_pitch, vram_height, memory);
-            vram_dirty_ = false;
+        if (vram_dirty_right_ > vram_dirty_left_ && vram_dirty_bottom_ > vram_dirty_top_) {
+            const int width = vram_dirty_right_ - vram_dirty_left_;
+            const int height = vram_dirty_bottom_ - vram_dirty_top_;
+            const auto *memory = bgfx::alloc(width * height * 2);
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x) {
+                    const auto value = vram_[(vram_dirty_top_ + y) * vram_pitch + vram_dirty_left_ + x];
+                    const int offset = (y * width + x) * 2;
+                    memory->data[offset] = static_cast<std::uint8_t>(value);
+                    memory->data[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+                }
+            bgfx::updateTexture2D(vram_texture_, 0, 0, vram_dirty_left_, vram_dirty_top_, width, height, memory);
+            vram_dirty_left_ = vram_pitch;
+            vram_dirty_top_ = vram_height;
+            vram_dirty_right_ = vram_dirty_bottom_ = 0;
         }
         if (backdrop_active_ && backdrop_dirty_) {
             if (!bgfx::isValid(backdrop_texture_))
@@ -1126,8 +1177,12 @@ class Renderer final : public BgfxRenderer {
         const int left = std::clamp(viewport_.clip_left, 0, w);
         const int right = std::clamp(viewport_.clip_right, left, w);
         const int clip_height = std::clamp(viewport_.framebuffer_height, 0, h);
-        for (const auto &draw : draws_) {
+        for (std::size_t index = 0; index < draws_.size(); ++index) {
+            const auto &draw = draws_[index];
             if (right == left || !clip_height)
+                continue;
+            const auto vertices = positioned_vertices(draw, half_step);
+            if (outside_clip(vertices, left, right, clip_height))
                 continue;
             if (draw.opacity < 255 || draw.semi) {
                 if (!copy(snapshot_, scene_.texture))
@@ -1143,34 +1198,65 @@ class Renderer final : public BgfxRenderer {
                                    static_cast<float>(draw.clut * 16),
                                    draw.textured ? 1.0f : 0.0f,
                                    draw.semi ? 1.0f : 0.0f,
-                                   draw.quad ? 2.0f : 1.0f,
+                                   draw.continuous_uv ? 3.0f : (draw.quad ? 2.0f : 1.0f),
                                    static_cast<float>(draw.opacity)};
             bgfx::setUniform(color_uniform_, color);
             bgfx::setUniform(material_uniform_, material, 2);
+            if (draw.continuous_uv) {
+                const float u0 =
+                    std::min({draw.vertices[0].u, draw.vertices[1].u, draw.vertices[2].u, draw.vertices[3].u});
+                const float v0 =
+                    std::min({draw.vertices[0].v, draw.vertices[1].v, draw.vertices[2].v, draw.vertices[3].v});
+                const float u1 =
+                    std::max({draw.vertices[0].u, draw.vertices[1].u, draw.vertices[2].u, draw.vertices[3].u});
+                const float v1 =
+                    std::max({draw.vertices[0].v, draw.vertices[1].v, draw.vertices[2].v, draw.vertices[3].v});
+                const float bounds[]{u0, v0, std::max(u0, u1 - 1), std::max(v0, v1 - 1)};
+                bgfx::setUniform(effect_uniform_, bounds);
+            }
             bgfx::setTexture(2, samplers_[2], vram_texture_, point_sampler);
             bgfx::setTexture(1, samplers_[1], draw.opacity < 255 || draw.semi ? snapshot_.texture : dummy_texture_,
                              point_sampler);
             bgfx::setScissor(left, 0, right - left, clip_height);
-            auto vertices = draw.vertices;
-            if (!half_step)
-                for (auto &vertex : vertices) {
-                    vertex.x += draw.step_dx;
-                    vertex.y += draw.step_dy;
+            if (!draw.quad && !draw.semi && draw.opacity == 255) {
+                batch_vertices_.clear();
+                const auto append = [&](const std::array<Vertex, 4> &quad) {
+                    for (unsigned vertex : {0u, 1u, 2u, 2u, 1u, 3u})
+                        batch_vertices_.push_back(quad[vertex]);
+                };
+                append(vertices);
+                constexpr unsigned max_batch_vertices = 1024 * 6;
+                while (index + 1 < draws_.size() && batch_vertices_.size() < max_batch_vertices &&
+                       same_opaque_material(draw, draws_[index + 1])) {
+                    const auto next = positioned_vertices(draws_[++index], half_step);
+                    if (!outside_clip(next, left, right, clip_height))
+                        append(next);
                 }
-            if (!(draw.quad ? submit_quad(current_view, vertices, left, right, clip_height)
-                            : submit(current_view, programs_[0], vertices)))
+                if (!submit_triangles(current_view, programs_[0], batch_vertices_.data(),
+                                      static_cast<unsigned>(batch_vertices_.size())))
+                    return 0;
+            } else if (!(draw.quad ? submit_quad(current_view, vertices, left, right, clip_height, draw.continuous_uv)
+                                   : submit(current_view, programs_[0], vertices)))
                 return 0;
         }
-        if (!copy(resolved_, scene_.texture, true, 256, bgfx::isValid(pause_.texture) ? pause_alpha_ : 0,
-                  backdrop_active_))
-            return 0;
+        Surface *source = &scene_;
+        const unsigned alpha = bgfx::isValid(pause_.texture) ? pause_alpha_ : 0;
+        if (backdrop_active_ || alpha) {
+            if (!copy(resolved_, scene_.texture, true, 256, alpha, backdrop_active_))
+                return 0;
+            source = &resolved_;
+        }
         logical_width_ = w;
         logical_height_ = h;
-        if (!finish(resolved_, true))
+        if (!finish(*source, true))
             return 0;
         last_draws_ = draws_;
         last_viewport_ = viewport_;
-        last_vram_ = vram_;
+        // Upload completion does not publish recovery state: a later draw/filter can still fail.
+        if (recovery_vram_dirty_) {
+            last_vram_ = vram_;
+            recovery_vram_dirty_ = false;
+        }
         last_backdrop_active_ = backdrop_active_;
         last_backdrop_pixels_ = backdrop_pixels_;
         last_half_ = half_step;
@@ -1263,7 +1349,9 @@ class Renderer final : public BgfxRenderer {
 #ifdef __APPLE__
     SDL_MetalView metal_view_{};
 #endif
-    bool initialized_{}, origin_bottom_left_{}, vram_dirty_{true}, backdrop_dirty_{true}, backdrop_active_{};
+    bool initialized_{}, origin_bottom_left_{}, backdrop_dirty_{true}, backdrop_active_{};
+    bool recovery_vram_dirty_{true};
+    int vram_dirty_left_{}, vram_dirty_top_{}, vram_dirty_right_{vram_pitch}, vram_dirty_bottom_{vram_height};
     bool vsync_{true}, deband_{};
     bool filters_dirty_{}, source_filters_{};
     std::function<const std::uint32_t *(int, int)> overlay_painter_;
@@ -1278,6 +1366,7 @@ class Renderer final : public BgfxRenderer {
     bgfx::VertexLayout layout_;
     std::vector<std::uint16_t> vram_;
     std::vector<Draw> draws_;
+    std::vector<Vertex> batch_vertices_;
     std::vector<std::uint32_t> cpu_pixels_, backdrop_pixels_;
     Surface scene_, snapshot_, image_, resolved_, horizontal_, vertical_, scaled_, mask_, pause_, presentation_;
     Surface *final_{};

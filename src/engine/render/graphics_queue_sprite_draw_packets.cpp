@@ -122,19 +122,20 @@ extern "C" void graphics_operation_primary(char *spriteData, int16_t originX, in
             const auto v0 = static_cast<uint16_t>(v);
             const auto u1 = static_cast<uint16_t>(static_cast<unsigned>(u) + width);
             const auto v1 = static_cast<uint16_t>(static_cast<unsigned>(v) + height);
-            const gex::TexturedQuadDraw draw{{x0, x1, x0, x1},
-                                             {y0, y0, y1, y1},
-                                             {u0, u1, u0, u1},
-                                             {v0, v0, v1, v1},
-                                             material,
-                                             clut,
-                                             static_cast<uint8_t>(modulated),
-                                             static_cast<uint8_t>(modulated >> 8),
-                                             static_cast<uint8_t>(modulated >> 16),
-                                             static_cast<uint8_t>((material >> 5) & 3),
-                                             (opcode & 2) != 0,
-                                             xOffset,
-                                             yOffset};
+            gex::TexturedQuadDraw draw{{x0, x1, x0, x1},
+                                       {y0, y0, y1, y1},
+                                       {u0, u1, u0, u1},
+                                       {v0, v0, v1, v1},
+                                       material,
+                                       clut,
+                                       static_cast<uint8_t>(modulated),
+                                       static_cast<uint8_t>(modulated >> 8),
+                                       static_cast<uint8_t>(modulated >> 16),
+                                       static_cast<uint8_t>((material >> 5) & 3),
+                                       (opcode & 2) != 0,
+                                       xOffset,
+                                       yOffset};
+            draw.continuous_uv = true;
             gex_renderer_draw_textured_quad(&draw);
             continue;
         }

@@ -1,4 +1,6 @@
 #include "gex/platform/video.h"
+#include "gex/game/settings.h"
+#include "gex/platform/graphics_api.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -9,10 +11,11 @@ namespace {
 
 class RecordingVideoWindow final : public gex::VideoWindow {
   public:
-    explicit RecordingVideoWindow(int cancel_after) : limit(cancel_after) {}
+    explicit RecordingVideoWindow(int cancel_after, gex::VideoWindow *display = nullptr)
+        : limit(cancel_after), display(display) {}
 
     bool pump() override {
-        return true;
+        return !display || display->pump();
     }
 
     bool present(gex::FrameView) override {
@@ -21,6 +24,8 @@ class RecordingVideoWindow final : public gex::VideoWindow {
 
     bool present_rgb(gex::RgbFrameView frame) override {
         if (!frame.pixels || frame.width <= 0 || frame.height <= 0 || frame.pitch_bytes < frame.width * 4)
+            return false;
+        if (display && !display->present_rgb(frame))
             return false;
         last_width = frame.width;
         last_height = frame.height;
@@ -53,13 +58,28 @@ class RecordingVideoWindow final : public gex::VideoWindow {
 
   private:
     int limit;
+    gex::VideoWindow *display;
 };
 
 } // namespace
 
 int main(int argc, char **argv) {
-    const int limit = std::getenv("GEX_FMV_DUMP_DIR") ? 30 : 3;
-    RecordingVideoWindow window(limit);
+    const char *renderer = std::getenv("GEX_FMV_RENDERER");
+    const int limit = std::getenv("GEX_FMV_DUMP_DIR") || renderer ? 30 : 3;
+    std::unique_ptr<gex::VideoWindow> display;
+    if (renderer) {
+        auto *settings = gex_settings_mut();
+        settings->output_mode = GEX_OUTPUT_WINDOWED;
+        settings->windowed_scale = 1;
+        settings->renderer_api = std::atoi(renderer);
+        display = gex::VideoWindow::create();
+        if (!display || static_cast<int>(gex::active_graphics_api()) != settings->renderer_api) {
+            std::fputs("FAIL: requested FMV renderer unavailable\n", stderr);
+            return 1;
+        }
+        std::printf("Graphics API: %s\n", gex::graphics_api_name(gex::active_graphics_api()));
+    }
+    RecordingVideoWindow window(limit, display.get());
     gex::bind_video_window(&window);
 
     volatile int32_t missing_done = 0;

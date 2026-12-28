@@ -31,6 +31,8 @@ struct TexturedQuadDraw {
     bool semi_transparent;
     int16_t step_dx{0}, step_dy{0};
     uint8_t opacity{255};
+    // Direct hardware quads use texel-edge UVs, unlike legacy packed quad packets.
+    bool continuous_uv{false};
 };
 
 struct RenderViewport {

@@ -53,6 +53,7 @@ inline void draw_quad_payload(const void *payload, uint32_t color, int offset_x 
         draw.v[i] = vertex[5];
     }
     if (cursor) {
+        draw.continuous_uv = true;
         draw.u[0] = draw.u[2] = cursor->u0;
         draw.u[1] = draw.u[3] = cursor->u1;
         draw.v[0] = draw.v[1] = cursor->v0;

@@ -2,6 +2,9 @@
 #include "gex/engine/render_api.h"
 #include "gex/engine/perf_overlay.h"
 #include "gex/engine/render_commands.h"
+#include "gex/engine/direct_draw.h"
+#include "gex/engine/sprite_submit.h"
+#include "gex/game/renderer_option.h"
 #include "gex/engine/graphics_storage.h"
 #include "gex/game/settings.h"
 #include "gex/platform/pixel_scaler.h"
@@ -20,6 +23,7 @@
 
 extern "C" {
 int graphics_init_vram_and_modulation_table();
+extern short gGraphicsWindowTransparencyKeys[];
 void inner_graphics_tiles(void *);
 extern int gTimerCurrentFrameCount;
 int CEL_PresentInterpolatedHalfStep();
@@ -71,6 +75,148 @@ std::vector<std::uint32_t> software_pixels() {
             output[y * 320 + x] = 0xff000000u | gex::frame_rgb(gex::framebuffer[y * gex::vram_pitch + x]);
     return output;
 }
+
+bool renderer_option_selection() {
+    const auto active = gex::active_graphics_api();
+    const auto saved = gex_settings_mut()->renderer_api;
+    gex_settings_mut()->renderer_api =
+        static_cast<int>(active == gex::GraphicsApi::software ? gex::GraphicsApi::vulkan : gex::GraphicsApi::software);
+    gex::menu::RendererOption option;
+    bool ok = option.value() == active;
+    const int count = gex::graphics_api_count();
+    int index = 0;
+    for (int i = 0; i < count; ++i)
+        if (gex::graphics_api_at(i) == active)
+            index = i;
+    for (int delta : {1, -1}) {
+        for (int step = 1; step <= count; ++step) {
+            const auto expected = gex::graphics_api_at((index + delta * step + count) % count);
+            ok &= option.adjust(delta) == expected && option.value() == expected;
+            ok &= gex::active_graphics_api() == active;
+        }
+    }
+    gex_settings_mut()->renderer_api = saved;
+    if (!ok)
+        std::fputs("renderer option selection: FAIL\n", stderr);
+    return ok;
+}
+
+bool partial_vram_recovery(gex::BgfxRenderer &renderer) {
+    std::vector<std::uint16_t> texture(16 * 4, 0x83e0);
+    bool ok = renderer.upload_vram({256, 0, 16, 4}, texture.data(), VramPixelEncoding::native);
+    const auto present = [&] {
+        renderer.begin_frame();
+        renderer.draw_sprite({8, 8, 16, 4, 0, 0, 260, 0, 128, 128, 128, 0, false, true});
+        return renderer.present() != 0;
+    };
+    const auto expected = [&] {
+        std::vector<std::uint32_t> pixels(320 * 224, 0xff000000u);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 16; ++x)
+                pixels[(y + 8) * 320 + x + 8] = 0xff000000u | gex::frame_rgb(texture[y * 16 + x]);
+        return pixels;
+    };
+    ok &= present();
+    const std::uint16_t red[]{0x801f, 0x801f, 0x801f, 0x801f, 0x801f, 0x801f};
+    ok &= renderer.upload_vram({258, 0, 3, 2}, red, VramPixelEncoding::native);
+    std::uint8_t blue[]{0, 0, 0xfc, 0, 0xfc, 0, 0xfc, 0, 0xfc};
+    ok &= renderer.upload_vram({266, 2, 2, 2}, blue + 1, VramPixelEncoding::little_endian);
+    std::fill(std::begin(blue), std::end(blue), 0);
+    for (int y = 0; y < 2; ++y) {
+        std::fill_n(texture.begin() + y * 16 + 2, 3, 0x801f);
+        std::fill_n(texture.begin() + (y + 2) * 16 + 10, 2, 0xfc00);
+    }
+    ok &= present();
+    ok &= compare(renderer, expected(), 320, 224, "disjoint partial VRAM uploads preserve untouched words");
+    const std::uint16_t patch[]{0x801f, 0xfc00, 0x83e0, 0xffff, 0x801f, 0xfc00};
+    ok &= renderer.upload_vram({261, 1, 3, 2}, patch, VramPixelEncoding::native);
+    for (int y = 0; y < 2; ++y)
+        std::copy_n(patch + y * 3, 3, texture.begin() + (y + 1) * 16 + 5);
+    ok &= present();
+    ok &= compare(renderer, expected(), 320, 224, "odd-width multirow VRAM upload pitch");
+    ok &= present() && renderer.present_half_step() != 0;
+    const auto held = expected();
+    renderer.capture_pause_backdrop();
+    renderer.set_viewport({320, 224, 0, 320, true});
+    const std::uint16_t pending = 0xffff;
+    ok &= renderer.upload_vram({256, 0, 1, 1}, &pending, VramPixelEncoding::native);
+    renderer.suspend();
+    ok &= renderer.resume();
+    ok &= compare(renderer, held, 320, 224, "cached recovery snapshot excludes pending uploads");
+#ifdef __EMSCRIPTEN__
+    EM_ASM({
+        const extension = Module.canvas.getContext("webgl2").getExtension("WEBGL_lose_context");
+        extension.loseContext();
+        setTimeout(extension.restoreContext.bind(extension), 50);
+    });
+    emscripten_sleep(250);
+    ok &= renderer.present() != 0;
+    ok &= compare(renderer, held, 320, 224, "context recovery retains frozen and pending VRAM separately");
+#endif
+    renderer.release_pause_backdrop();
+    renderer.set_viewport({320, 224, 0, 320, false});
+    texture[0] = pending;
+    ok &= present();
+    ok &= compare(renderer, expected(), 320, 224, "pending partial upload after cached recovery");
+    renderer.reset_vram();
+    ok &= present();
+    renderer.suspend();
+    ok &= renderer.resume();
+    ok &= compare(renderer, expected(), 320, 224, "VRAM cache reset retains latest recovery snapshot");
+    return ok;
+}
+
+bool opaque_batch_order(gex::BgfxRenderer &renderer) {
+    std::vector<std::uint16_t> texture(16 * 8);
+    for (unsigned i = 0; i < texture.size(); ++i)
+        texture[i] = static_cast<std::uint16_t>(0x8000u | (i % 31 + 1) | ((i % 23 + 1) << 5) | ((i % 17 + 1) << 10));
+    bool ok = renderer.upload_vram({256, 0, 16, 8}, texture.data(), VramPixelEncoding::native);
+    for (int y = 0; y < 8; ++y)
+        std::copy_n(texture.begin() + y * 16, 16, gex::vram.begin() + y * gex::vram_pitch + 256);
+    for (bool half_step : {false, true}) {
+        renderer.begin_frame();
+        std::fill(gex::framebuffer.begin(), gex::framebuffer.end(), 0);
+        const auto sprite = [&](std::int16_t x, std::int16_t y, std::uint8_t u, std::uint8_t v, std::int16_t dx,
+                                std::int16_t dy, bool semi, unsigned blend, std::uint8_t red) {
+            const auto page = static_cast<std::uint16_t>(260 | (blend << 5));
+            gex::DrawModeCommand mode{0, page, 0, gex::kOpcodeDrawMode, 0};
+            inner_graphics_tiles(&mode);
+            gex::SpriteCommand packet{0,
+                                      red,
+                                      128,
+                                      128,
+                                      static_cast<std::uint8_t>(gex::kOpcodeSprite | (semi ? 2 : 0)),
+                                      static_cast<std::int16_t>(x + (half_step ? 0 : dx)),
+                                      static_cast<std::int16_t>(y + (half_step ? 0 : dy)),
+                                      static_cast<std::uint8_t>(u),
+                                      static_cast<std::uint8_t>(v),
+                                      0,
+                                      8,
+                                      4};
+            inner_graphics_tiles(&packet);
+            renderer.draw_sprite({x, y, 8, 4, u, v, page, 0, red, 128, 128, static_cast<std::uint8_t>(blend), semi,
+                                  true, static_cast<std::int16_t>(dx), static_cast<std::int16_t>(dy)});
+        };
+        for (int i = 0; i < 2304; ++i) {
+            const bool semi = i >= 1200 && i < 1204;
+            sprite(i * 17 % 380 - 30, i * 11 % 250 - 10, i % 8, (i / 8) % 4, i % 7 - 3, i % 5 - 2, semi,
+                   semi ? i % 4 : 0, i == 1800 ? 96 : 128);
+            if (i == 1600) {
+                gex::SolidRectCommand rect{0, 248, 0, 0, gex::kOpcodeSolidRect, 0, 0, 64, 64};
+                inner_graphics_tiles(&rect);
+                renderer.draw_solid_rect({0, 0, 64, 64, 248, 0, 0, 0, false});
+                renderer.draw_textured_quad(
+                    {{0, 8, 0, 8}, {0, 0, 0, 0}, {0, 8, 0, 8}, {0, 0, 0, 0}, 260, 0, 128, 128, 128, 0, false});
+            }
+        }
+        sprite(-16, 8, 0, 0, 24, 0, false, 0, 128);
+        sprite(320, 16, 0, 0, -24, 0, false, 0, 128);
+        sprite(319, 223, 0, 0, 0, 0, true, 0, 128);
+        ok &= (half_step ? renderer.present_half_step() : renderer.present()) != 0;
+        ok &= compare(renderer, software_pixels(), 320, 224, "opaque batches preserve order, clipping and offsets");
+    }
+    return ok;
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -88,6 +234,7 @@ int main(int argc, char **argv) {
         const auto expected =
             std::strcmp(argv[2], "--software-fallback") == 0 ? gex::GraphicsApi::software : requested_api;
         bool ok = display && active == expected;
+        ok &= renderer_option_selection();
         std::printf("SDL video driver: %s\nGraphics API: %s\n", SDL_GetCurrentVideoDriver(),
                     gex::graphics_api_name(active));
         if (std::strcmp(argv[2], "--pacing") == 0) {
@@ -244,11 +391,26 @@ int main(int argc, char **argv) {
     const std::uint16_t card[]{0x801f, 0xfc00};
     renderer->draw_rgb555_card(card, 2, 1, -1, 239);
     std::fill(backdrop.begin(), backdrop.end(), 0);
-    backdrop[239 * 320] = 0x000000ff;
+    backdrop[239 * 320] = 0x00ff0000;
     ok &= compare(*renderer, backdrop, 320, 240, "standalone loading card");
     renderer->suspend();
     ok &= renderer->resume();
     ok &= compare(*renderer, backdrop, 320, 240, "loading card recovery");
+
+    const std::vector<short> saved_loading(gGraphicsWindowTransparencyKeys, gGraphicsWindowTransparencyKeys + 160 * 21);
+    const short loading_colors[]{0x7c1f, 0x001f, 0x03e0, 0x7c00, 0, 0x7fff};
+    for (int i = 0; i < 160 * 21; ++i)
+        gGraphicsWindowTransparencyKeys[i] = loading_colors[i % 6];
+    gex::bind_renderer(nullptr);
+    graphics_draw_keyed_window_backdrop();
+    for (int y = 0; y < 240; ++y)
+        for (int x = 0; x < 320; ++x)
+            backdrop[y * 320 + x] = gex::frame_rgb(gex::framebuffer[y * gex::vram_pitch + x]);
+    gex::bind_renderer(renderer.get());
+    graphics_draw_keyed_window_backdrop();
+    gex::bind_renderer(nullptr);
+    std::copy(saved_loading.begin(), saved_loading.end(), gGraphicsWindowTransparencyKeys);
+    ok &= compare(*renderer, backdrop, 320, 240, "keyed loading bitmap software color parity");
 
     const std::uint16_t palette[]{0, 0x001f, 0x03e0, 0x7c00, 0x8000, 0x801f, 0x83e0, 0xfc00};
     std::copy(std::begin(palette), std::end(palette), gex::vram.begin() + 480 * gex::vram_pitch);
@@ -415,6 +577,98 @@ int main(int argc, char **argv) {
     }
     renderer->set_viewport({320, 224, 0, 320, false});
 
+    std::vector<std::uint16_t> atlas(16 * 16, 0xfc1fu);
+    for (unsigned y = 0; y < 8; ++y)
+        for (unsigned x = 0; x < 8; ++x)
+            atlas[(y + 4) * 16 + x + 4] =
+                static_cast<std::uint16_t>(0x8000u | (x + 1) | ((y + 1) << 5) | ((x + y + 1) << 10));
+    ok &= renderer->upload_vram({256, 0, 16, 16}, atlas.data(), VramPixelEncoding::native);
+    ImageCacheEntry cache{};
+    cache.id = 4 | (2 << 7) | (4 << 16) | (4 << 24);
+    for (unsigned flip = 0; flip < 4; ++flip) {
+        if (!flip) {
+            renderer->begin_frame();
+            renderer->draw_sprite({40, 32, 8, 8, 4, 4, 4 | (2 << 7), 0, 128, 128, 128, 0, false, true});
+        } else {
+            char image[36]{};
+            image[16] = 0x42;
+            image[20] = 1;
+            image[22] = image[23] = 8;
+            auto *saved_cache = gGobTextureCacheEntries;
+            gGobTextureCacheEntries = &cache;
+            gex::bind_renderer(renderer.get());
+            graphics_operation_primary(image, flip & 1 ? 48 : 40, flip & 2 ? 40 : 32, nullptr, 0x7f7f7f,
+                                       (flip & 1 ? 0x80000000u : 0) | (flip & 2 ? 0x40000000u : 0), 0, 0,
+                                       VramPixelEncoding::native);
+            gGobTextureCacheEntries = saved_cache;
+        }
+        ok &= renderer->present() != 0;
+        gex::bind_renderer(nullptr);
+        std::vector<std::uint32_t> expected(320 * 224, 0xff000000u);
+        for (unsigned y = 0; y < 8; ++y)
+            for (unsigned x = 0; x < 8; ++x)
+                expected[(y + 32) * 320 + x + 40] =
+                    0xff000000u | gex::frame_rgb(atlas[(4 + (flip & 2 ? 7 - y : y)) * 16 + 4 + (flip & 1 ? 7 - x : x)]);
+        ok &= compare(*renderer, expected, 320, 224, "plain and primary flipped sprite alignment");
+    }
+    for (const auto &size : {std::pair<int, int>{8, 8}, {13, 17}, {5, 3}})
+        for (unsigned flip = 0; flip < 4; ++flip) {
+            gex::TexturedQuadCommand quad{};
+            quad.x0 = quad.x2 = 40 + (flip & 1 ? size.first : 0);
+            quad.x1 = quad.x3 = 40 + (flip & 1 ? 0 : size.first);
+            quad.y0 = quad.y1 = 32 + (flip & 2 ? size.second : 0);
+            quad.y2 = quad.y3 = 32 + (flip & 2 ? 0 : size.second);
+            gex::DirectTextureCursor cursor;
+            cursor.tile = &cache;
+            cursor.write_quad_texture(&quad, 8, 8, 0x808080);
+            gex::bind_renderer(renderer.get());
+            gex::draw_quad_payload(&quad, 0x808080, 0, 0, &cursor);
+            ok &= renderer->present() != 0;
+            gex::bind_renderer(nullptr);
+            std::vector<std::uint32_t> expected(320 * 224, 0xff000000u);
+            for (int y = 0; y < size.second; ++y)
+                for (int x = 0; x < size.first; ++x) {
+                    const int tx = ((2 * (flip & 1 ? size.first - 1 - x : x) + 1) * 8) / (2 * size.first);
+                    const int ty = ((2 * (flip & 2 ? size.second - 1 - y : y) + 1) * 8) / (2 * size.second);
+                    const int source_x = 4 + tx;
+                    const int source_y = 4 + ty;
+                    expected[(y + 32) * 320 + x + 40] = 0xff000000u | gex::frame_rgb(atlas[source_y * 16 + source_x]);
+                }
+            ok &= compare(*renderer, expected, 320, 224, "direct sprite texel centers and atlas edges");
+        }
+    {
+        gex::TexturedQuadCommand quad{};
+        quad.x0 = 72;
+        quad.y0 = 32;
+        quad.x1 = 85;
+        quad.y1 = 36;
+        quad.x2 = 74;
+        quad.y2 = 43;
+        quad.x3 = 87;
+        quad.y3 = 47;
+        gex::DirectTextureCursor cursor;
+        cursor.tile = &cache;
+        cursor.write_quad_texture(&quad, 8, 8, 0x808080);
+        gex::bind_renderer(renderer.get());
+        gex::draw_quad_payload(&quad, 0x808080, 0, 0, &cursor);
+        ok &= renderer->present() != 0;
+        gex::bind_renderer(nullptr);
+        std::vector<std::uint32_t> expected(320 * 224, 0xff000000u);
+        for (int y = 32; y < 47; ++y)
+            for (int x = 72; x < 87; ++x) {
+                const double dx = x + 0.5 - 72, dy = y + 0.5 - 32;
+                const double u = (11 * dx - 2 * dy) / 135, v = (-4 * dx + 13 * dy) / 135;
+                if (u >= 0 && u < 1 && v >= 0 && v < 1)
+                    expected[y * 320 + x] =
+                        0xff000000u |
+                        gex::frame_rgb(atlas[(4 + static_cast<int>(v * 8)) * 16 + 4 + static_cast<int>(u * 8)]);
+            }
+        ok &= compare(*renderer, expected, 320, 224, "direct transformed sprite texel centers");
+    }
+
+    ok &= partial_vram_recovery(*renderer);
+    ok &= opaque_batch_order(*renderer);
+
     std::vector<std::uint32_t> source(16 * 12);
     for (unsigned pattern = 0; pattern < 3; ++pattern) {
         std::uint32_t random = 0x1234abcd;
@@ -543,6 +797,7 @@ int main(int argc, char **argv) {
     gex_settings_mut()->windowed_scale = 1;
     gex_settings_mut()->renderer_api = static_cast<int>(requested_api);
     auto display = gex::VideoWindow::create();
+    ok &= renderer_option_selection();
     auto *bound = gex::active_renderer();
     if (!display || !bound)
         ok = false;
@@ -580,6 +835,7 @@ int main(int argc, char **argv) {
     display.reset();
     ok &= gex::active_renderer() == nullptr;
     display = gex::VideoWindow::create();
+    ok &= renderer_option_selection();
     ok &= display && gex::active_renderer() == nullptr;
     if (display)
         ok &= display->present({gex::framebuffer.data(), gex::vram_pitch, 320});
