@@ -194,7 +194,6 @@ PauseResult gex::menu::run_pause_menu() {
     auto next_page = page;
     int menu_mix = 0;
     unsigned heading_phase_units = 0;
-    unsigned pace_phase = 0;
     int row = 0;
     ExitConfirmation confirmation;
     auto result = PauseResult::Resume;
@@ -355,23 +354,20 @@ PauseResult gex::menu::run_pause_menu() {
         }
         draw(0);
         const bool fast = gex_settings_framerate_60() != 0;
-        const bool direct = gex_renderer_uses_direct_submission();
-        if (fast && direct) {
+        const bool fixed_pacing = gex_renderer_paces_game_ticks();
+        if (fast && fixed_pacing) {
             // PVR presents are already paced by VBlank; don't race it with a software deadline.
             gTimerCurrentFrameCount = gex_milliseconds();
         } else {
-            if (fast && pace_phase == 2 && gTimerCurrentFrameCount)
-                ++gTimerCurrentFrameCount; // 33, 33, 34 ms per menu tick.
             UpdateTimer();
         }
-        const auto midpoint = static_cast<std::uint32_t>(gTimerCurrentFrameCount) + (pace_phase == 0 ? 16u : 17u);
-        pace_phase = fast ? (pace_phase + 1) % 3 : 0;
+        const auto midpoint = gex_frame_midpoint();
         update_music_fade(0);
         present();
 
         if (!fast)
             continue;
-        if (!direct) {
+        if (!fixed_pacing) {
             const auto time_until_midpoint = [midpoint] {
                 return static_cast<std::int32_t>(midpoint - gex_milliseconds());
             };

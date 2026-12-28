@@ -20,6 +20,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.RelativeLayout;
+import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 public class GexActivity extends SDLActivity {
@@ -57,6 +58,19 @@ public class GexActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL2", "main" };
+    }
+
+    @Override
+    protected String[] getArguments() {
+        File directory = getExternalFilesDir(null);
+        if (directory != null) {
+            File request = new File(directory, "record-demo.request");
+            if (request.isFile() && request.delete()) {
+                File demo = new File(directory, "demo-" + System.currentTimeMillis() + ".gxdemo");
+                return new String[] { "--skip-intro", "--record-demo", demo.getAbsolutePath() };
+            }
+        }
+        return super.getArguments();
     }
 
     @Override
@@ -118,6 +132,10 @@ public class GexActivity extends SDLActivity {
             inputManager = null;
         }
         super.onDestroy();
+        if (isFinishing()) {
+            // Native game globals have process lifetime; SDL teardown must complete before a fresh session.
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
     }
 
     private boolean hasTouchscreenDevice() {

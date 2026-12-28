@@ -14,6 +14,18 @@ namespace gex {
 
 class BgfxRenderer : public RendererBackend {
   public:
+    struct OverlayFrame {
+        struct Region {
+            int x, y, width, height;
+        };
+        const std::uint32_t *pixels{};
+        // Zero always uploads; a nonzero revision identifies unchanged pixels at the requested size.
+        std::uint64_t revision{};
+        // Partial updates are valid only against this exact previously uploaded revision.
+        std::uint64_t previous_revision{};
+        std::vector<Region> dirty{};
+    };
+
     // Android callers must enable SDL_HINT_VIDEO_EXTERNAL_CONTEXT before creating the window.
     static std::unique_ptr<BgfxRenderer> create(SDL_Window *window, GraphicsApi api = GraphicsApi::automatic);
     static const std::vector<GraphicsApi> &supported_apis();
@@ -23,7 +35,7 @@ class BgfxRenderer : public RendererBackend {
     virtual bool repaint() = 0;
     virtual void suspend() = 0;
     virtual bool resume() = 0;
-    virtual void set_overlay_painter(std::function<const std::uint32_t *(int, int)> painter) = 0;
+    virtual void set_overlay_painter(std::function<OverlayFrame(int, int)> painter) = 0;
     virtual void configure(int scaling, int upscale, int fit, int vsync, int deband) = 0;
     virtual void resize(int width, int height) = 0;
     virtual bool read_pixels(std::vector<std::uint32_t> &pixels, int &width, int &height) = 0;

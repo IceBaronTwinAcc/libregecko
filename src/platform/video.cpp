@@ -2,6 +2,7 @@
 #include "gex/platform/timer.h"
 #include "gex/platform/graphics_api.h"
 #include "gex/platform/renderer.h"
+#include "gex/platform/input_demo.h"
 #ifdef GEX_HAVE_BGFX
 #include "bgfx/renderer.h"
 #endif
@@ -113,9 +114,17 @@ gex::VideoPlayerBackend *gex::active_video_player() {
 extern "C" void gex_read_actions(gex::InputFrame *frame, bool sample_primary) {
     const bool closing = posted_close.exchange(false, std::memory_order_relaxed);
     const bool open = display && !closing && display->pump();
+    if (gex::demo::replaying() && (!display || open)) {
+        if (!gex::demo::replay_poll(*frame, sample_primary))
+            gGameMainLoopState = 2;
+        gWindowGameFocused = frame->focused;
+        return;
+    }
+    gex::demo::begin_poll();
     if (input_backend && (!display || open)) {
         *frame = input_backend->poll(sample_primary);
         gWindowGameFocused = frame->focused;
+        gex::demo::record_poll(*frame, sample_primary);
         return;
     }
     *frame = open ? display->read_actions(sample_primary) : gex::InputFrame{};
@@ -126,6 +135,7 @@ extern "C" void gex_read_actions(gex::InputFrame *frame, bool sample_primary) {
         gGameMainLoopState = 2;
         gex::bind_video_window(nullptr);
     }
+    gex::demo::record_poll(*frame, sample_primary);
 }
 
 extern "C" bool gex_read_joystick(unsigned id, GexJoystickState *state) {

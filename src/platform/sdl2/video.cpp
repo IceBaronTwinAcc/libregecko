@@ -78,11 +78,7 @@ class SdlWindow final : public gex::VideoWindow {
 #endif
 #ifdef GEX_RENDERER_BGFX
         bgfx.reset();
-        gex::sdl::touch_overlay().release_textures();
-        if (overlay_renderer)
-            SDL_DestroyRenderer(overlay_renderer);
-        if (overlay_surface)
-            SDL_FreeSurface(overlay_surface);
+        overlay_raster.reset();
 #endif
         if (sharp_target)
             SDL_DestroyTexture(sharp_target);
@@ -308,7 +304,8 @@ class SdlWindow final : public gex::VideoWindow {
                 return false;
 #if !defined(GEX_WIIU) && !defined(GEX_UWP)
             if (touch.handle_event(event, winW, winH, outW, outH)) {
-                need_repaint = true;
+                // Gameplay presents on its own deadlines; input must not insert duplicate frames.
+                need_repaint |= was_editing || touch.editing() || gGraphicsRedrawRequested == 2;
                 continue;
             }
 #endif
@@ -502,7 +499,7 @@ class SdlWindow final : public gex::VideoWindow {
             bgfx->configure(scaling_filter, upscale_filter, image_fit, vsync, deband);
     }
 
-    const std::uint32_t *paint_bgfx_overlay(int w, int h) {
+    gex::BgfxRenderer::OverlayFrame paint_bgfx_overlay(int w, int h) {
         has_frame = true;
         if (pending_aspect_sync && !gCelDrawInHalfStep) {
             pending_aspect_sync = false;
@@ -510,26 +507,12 @@ class SdlWindow final : public gex::VideoWindow {
         }
         auto &touch = gex::sdl::touch_overlay();
         if (!touch.visible() && !touch.editing())
-            return nullptr;
-        if (!overlay_surface || overlay_surface->w != w || overlay_surface->h != h) {
-            touch.release_textures();
-            if (overlay_renderer)
-                SDL_DestroyRenderer(overlay_renderer);
-            if (overlay_surface)
-                SDL_FreeSurface(overlay_surface);
-            overlay_renderer = nullptr;
-            overlay_surface = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
-            if (!overlay_surface)
-                return nullptr;
-            overlay_renderer = SDL_CreateSoftwareRenderer(overlay_surface);
-        }
-        if (!overlay_renderer)
-            return nullptr;
-        SDL_SetRenderDrawColor(overlay_renderer, 0, 0, 0, 0);
-        SDL_RenderClear(overlay_renderer);
-        touch.render(overlay_renderer, w, h);
-        SDL_RenderPresent(overlay_renderer);
-        return static_cast<const std::uint32_t *>(overlay_surface->pixels);
+            return {};
+        const auto &raster = overlay_raster.paint(w, h);
+        gex::BgfxRenderer::OverlayFrame result{raster.pixels, raster.revision, raster.previous_revision};
+        for (const auto &region : raster.dirty)
+            result.dirty.push_back({region.x, region.y, region.w, region.h});
+        return result;
     }
 #endif
 #ifdef __ANDROID__
@@ -948,8 +931,7 @@ class SdlWindow final : public gex::VideoWindow {
     SDL_Window *window = nullptr;
 #ifdef GEX_RENDERER_BGFX
     std::unique_ptr<gex::BgfxRenderer> bgfx;
-    SDL_Surface *overlay_surface = nullptr;
-    SDL_Renderer *overlay_renderer = nullptr;
+    gex::sdl::TouchOverlayRaster overlay_raster{gex::sdl::touch_overlay()};
 #endif
 #if defined(GEX_UWP) || defined(__ANDROID__)
     static int SDLCALL watch_app_events(void *userdata, SDL_Event *event) {

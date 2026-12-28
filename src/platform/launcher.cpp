@@ -5,6 +5,8 @@
 #include "gex/game/string_resources.h"
 #include "gex/platform/asset_setup.h"
 #include "gex/platform/video.h"
+#include "gex/platform/input_demo.h"
+#include "gex/engine/render_api.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -153,12 +155,19 @@ void print_usage(const char *program) {
 
 int main(int argc, char **argv) {
     int skip_intro = 0;
+    const char *record_demo = nullptr;
+    const char *replay_demo = nullptr;
     std::filesystem::path assets_dir_arg;
     std::vector<const char *> positional;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--skip-intro") == 0) {
             skip_intro = 1;
+        } else if (std::strcmp(argv[i], "--record-demo") == 0 || std::strcmp(argv[i], "--replay-demo") == 0) {
+            if (i + 1 >= argc)
+                return 2;
+            auto &path = std::strcmp(argv[i], "--record-demo") == 0 ? record_demo : replay_demo;
+            path = argv[++i];
         } else if (std::strcmp(argv[i], "--assets-dir") == 0) {
             if (i + 1 >= argc) {
                 std::fputs("--assets-dir requires a directory path\n", stderr);
@@ -181,6 +190,32 @@ int main(int argc, char **argv) {
         print_usage(argv[0]);
         return 2;
     }
+
+    if (record_demo && replay_demo)
+        return 2;
+    if ((record_demo && !gex::demo::start_recording(record_demo, skip_intro != 0)) ||
+        (replay_demo && !gex::demo::start_playback(replay_demo))) {
+        std::fputs("Input demo initialization failed\n", stderr);
+        return 1;
+    }
+    struct DemoCleanup {
+        ~DemoCleanup() {
+            gex::demo::finish();
+        }
+    } demo_cleanup;
+    if (replay_demo) {
+        skip_intro = gex::demo::skip_intro();
+        const auto width = std::to_string(gex::demo::width());
+#ifdef _WIN32
+        _putenv_s("GEX_WIDTH", width.c_str());
+#else
+        setenv("GEX_WIDTH", width.c_str(), 1);
+#endif
+    }
+#ifdef __ANDROID__
+    if (record_demo)
+        __android_log_print(ANDROID_LOG_INFO, "GexDemo", "Recording input demo: %s", record_demo);
+#endif
 
     if (positional.size() == 4) {
         if (!assets_dir_arg.empty()) {
@@ -286,6 +321,10 @@ int main(int argc, char **argv) {
     auto window = gex::VideoWindow::create();
     if (!window)
         return 1;
+    if (record_demo && !gex::demo::set_recording_width(gGraphicsFramebufferWidth))
+        return 1;
+    if (replay_demo)
+        gex_renderer_set_viewport_width(gex::demo::width());
     if (!gex::open_sound_bank()) {
         std::fputs("GEX sound bank failed to load; check the retail asset directory\n", stderr);
         return 1;
@@ -297,5 +336,10 @@ int main(int argc, char **argv) {
     const int result = GameMain(skip_intro);
     gex::bind_video_window(nullptr);
     SND_Destroy();
-    return result;
+    const bool demo_ok = gex::demo::finish();
+#ifdef __ANDROID__
+    if (record_demo)
+        __android_log_print(ANDROID_LOG_INFO, "GexDemo", "Input demo finalized: %s", demo_ok ? "PASS" : "FAIL");
+#endif
+    return demo_ok ? result : 1;
 }

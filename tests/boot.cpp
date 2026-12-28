@@ -14,6 +14,7 @@
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
 #include "gex/game/input_record.h"
+#include "gex/platform/input_demo.h"
 #include "gex/game/object.h"
 #include "gex/platform/video.h"
 #include "../src/platform/gamepad.h"
@@ -663,6 +664,7 @@ class BootWindow final : public gex::VideoWindow {
 } // namespace
 
 int main(int argc, char **argv) {
+    const char *record_demo = std::getenv("GEX_BOOT_RECORD_DEMO");
     const bool demos = argc == 3 && std::strcmp(argv[2], "--demos") == 0;
     const bool save_menu = argc == 3 && std::strcmp(argv[2], "--save-menu") == 0;
     const bool pause_menu = argc == 3 && std::strcmp(argv[2], "--pause-menu") == 0;
@@ -675,6 +677,13 @@ int main(int argc, char **argv) {
     }
     const char *silent_env = std::getenv("GEX_BOOT_SILENT");
     const bool silent = argc == 3 || (silent_env && std::strcmp(silent_env, "1") == 0);
+    if (record_demo && !gex::demo::start_recording(record_demo, true))
+        return 1;
+    struct DemoCleanup {
+        ~DemoCleanup() {
+            gex::demo::finish();
+        }
+    } demo_cleanup;
     if (!gex::load_retail_data_from_exe(argv[1]))
         return 1;
     if (save_menu) {
@@ -713,6 +722,8 @@ int main(int argc, char **argv) {
 #endif
     const int configured_width = gex_renderer_configured_width(0, 0);
     gex_renderer_set_viewport_width(configured_width);
+    if (record_demo && !gex::demo::set_recording_width(configured_width))
+        return 1;
     BootWindow window(handle, save_menu, pause_menu, title_exit);
     gex::bind_video_window(&window);
     gex::set_sound_worker_enabled(!silent);
@@ -753,5 +764,5 @@ int main(int argc, char **argv) {
                      window.music_seen);
         return 1;
     }
-    return 0;
+    return gex::demo::finish() ? 0 : 1;
 }

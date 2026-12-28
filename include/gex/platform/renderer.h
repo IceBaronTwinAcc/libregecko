@@ -2,6 +2,8 @@
 
 #include "gex/engine/vram_uploads.h"
 
+#include <cstdint>
+
 namespace gex {
 
 struct SolidRectDraw {
@@ -80,6 +82,9 @@ class RendererBackend {
     virtual void draw_textured_quad(const TexturedQuadDraw &) {}
     // Optional 60 Hz midpoint presentation for direct-submission backends (does not discard current draws).
     virtual int present_half_step() { return 0; }
+    // Accept a deadline only when preparation can run before the final presentation wait.
+    virtual bool set_half_step_deadline(std::uint32_t) { return false; }
+    virtual bool set_full_step_deadline(std::uint32_t) { return false; }
     // Optional 320x240 24-bit RGB (0x00RRGGBB) backdrop drawn behind normal UI/sprite primitives in present().
     virtual void draw_rgb32_backdrop(const uint32_t * /*pixels*/, int /*width*/, int /*height*/, bool /*upload*/) {}
     virtual void clear_rgb32_backdrop() {}

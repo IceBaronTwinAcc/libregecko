@@ -31,6 +31,7 @@ struct RezNoisePalette {
 static_assert(offsetof(RezNoisePalette, noise) == 4, "RezNoisePalette header must immediately precede noise");
 
 extern "C" {
+std::uint32_t gex_frame_midpoint(void);
 extern void *gAviDeviceContext;
 extern unsigned char gGraphicsDisplayViewports[2][0x14];
 extern unsigned char gGraphicsDrawEnvironments[2][0x5c];

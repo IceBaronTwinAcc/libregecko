@@ -1,5 +1,6 @@
 #include "gex/game/save.h"
 #include "gex/game/settings.h"
+#include "gex/platform/input_demo.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -113,9 +114,11 @@ int write_file_bytes(const std::filesystem::path &path, const void *buffer, std:
 #ifdef __EMSCRIPTEN__
     EM_ASM({
         if (typeof FS !== 'undefined' && FS.syncfs) {
-            FS.syncfs(false, function(err) {
-                if (err) console.error('GEX IDBFS sync failed:', err);
-            });
+            FS.syncfs(
+                false, function(err) {
+                    if (err)
+                        console.error('GEX IDBFS sync failed:', err);
+                });
         }
     });
 #endif
@@ -129,18 +132,26 @@ extern "C" int gex_platform_save_available(void) {
 }
 
 extern "C" int gex_platform_save_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
+    if (const int result = gex::demo::storage_read(false, buffer, max_bytes, out_bytes); result >= 0)
+        return result;
     return read_file_bytes(resolve_save_path(), buffer, max_bytes, out_bytes);
 }
 
 extern "C" int gex_platform_save_write(const void *buffer, std::size_t bytes) {
+    if (const int result = gex::demo::storage_write(false, buffer, bytes); result >= 0)
+        return result;
     return write_file_bytes(resolve_save_path(), buffer, bytes);
 }
 
 extern "C" int gex_platform_settings_read(void *buffer, std::size_t max_bytes, std::size_t *out_bytes) {
+    if (const int result = gex::demo::storage_read(true, buffer, max_bytes, out_bytes); result >= 0)
+        return result;
     return read_file_bytes(resolve_settings_path(), buffer, max_bytes, out_bytes);
 }
 
 extern "C" int gex_platform_settings_write(const void *buffer, std::size_t bytes) {
+    if (const int result = gex::demo::storage_write(true, buffer, bytes); result >= 0)
+        return result;
     return write_file_bytes(resolve_settings_path(), buffer, bytes);
 }
 

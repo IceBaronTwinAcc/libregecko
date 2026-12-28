@@ -19,6 +19,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <utility>
 #if defined(_WIN32) && !defined(GEX_UWP)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -316,6 +317,50 @@ SDL_Color scale_alpha(SDL_Color c, float alpha_factor) {
     return c;
 }
 
+template <typename T> void append_render_value(std::vector<std::uint32_t> &key, T value) {
+    std::uint32_t bits = 0;
+    static_assert(sizeof(value) <= sizeof(bits));
+    std::memcpy(&bits, &value, sizeof(value));
+    key.push_back(bits);
+}
+
+void append_item_layout(std::vector<std::uint32_t> &key, const TouchControlItem &item) {
+    append_render_value(key, item.id);
+    append_render_value(key, item.type);
+    append_render_value(key, item.x);
+    append_render_value(key, item.y);
+    append_render_value(key, item.scale);
+}
+
+void expand_control_regions(std::vector<SDL_Rect> &regions, const std::vector<SDL_Rect> &bounds) {
+    regions.erase(std::remove_if(regions.begin(), regions.end(), [](const SDL_Rect &r) { return !r.w || !r.h; }),
+                  regions.end());
+    // Keep overlapping controls whole so clipping cannot alter icon sampling or blend order.
+    for (auto &region : regions) {
+        bool expanded;
+        do {
+            expanded = false;
+            for (const auto &control : bounds) {
+                if (!SDL_HasIntersection(&region, &control))
+                    continue;
+                SDL_Rect combined;
+                SDL_UnionRect(&region, &control, &combined);
+                if (SDL_RectEquals(&combined, &region) != SDL_TRUE) {
+                    region = combined;
+                    expanded = true;
+                }
+            }
+        } while (expanded);
+    }
+    for (std::size_t i = 0; i < regions.size(); ++i)
+        for (std::size_t j = i + 1; j < regions.size();) {
+            if (SDL_RectEquals(&regions[i], &regions[j]))
+                regions.erase(regions.begin() + j);
+            else
+                ++j;
+        }
+}
+
 } // namespace
 
 TouchOverlay &touch_overlay() {
@@ -498,6 +543,64 @@ bool TouchOverlay::visible() const {
     if (edit_mode_)
         return true;
     return touch_active_ || auto_visible_;
+}
+
+bool TouchOverlay::item_pressed(const TouchControlItem &item) const {
+    if (edit_mode_)
+        return false;
+    if (is_directional(item.type))
+        return has_dir_finger_ && dir_item_id_ == item.id;
+    return std::any_of(button_fingers_.begin(), button_fingers_.end(),
+                       [&](const FingerState &finger) { return finger.item_id == item.id; });
+}
+
+void TouchOverlay::append_render_settings(std::vector<std::uint32_t> &key) const {
+    const auto append = [&](auto value) { append_render_value(key, value); };
+    append(visible());
+    append(edit_mode_);
+    append(add_picker_open_);
+    append(selected_id_);
+    append(opacity_);
+    append(global_scale_);
+    for (int inset : safe_insets_)
+        append(inset);
+}
+
+void TouchOverlay::append_item_render_key(std::vector<std::uint32_t> &key, const TouchControlItem &item) const {
+    append_item_layout(key, item);
+    const bool pressed = item_pressed(item);
+    append_render_value(key, pressed);
+    if (pressed && item.type == TouchControlType::DPad)
+        append_render_value(key, current_dirs_);
+    if (pressed && item.type == TouchControlType::Stick) {
+        append_render_value(key, stick_nx_ == 0 ? 0.0f : stick_nx_);
+        append_render_value(key, stick_ny_ == 0 ? 0.0f : stick_ny_);
+    }
+}
+
+std::uint64_t TouchOverlay::render_revision() {
+    render_key_scratch_.clear();
+    append_render_settings(render_key_scratch_);
+    for (const auto &item : items_)
+        append_item_render_key(render_key_scratch_, item);
+    if (render_key_ != render_key_scratch_) {
+        render_key_.swap(render_key_scratch_);
+        ++render_revision_;
+    }
+    return render_revision_;
+}
+
+SDL_Rect TouchOverlay::item_bounds(const TouchControlItem &item, int out_w, int out_h) const {
+    const float cx = item_center_x(item, out_w), cy = item_center_y(item, out_h);
+    const float radius = item_radius(item, out_w, out_h);
+    const float text_pixel = std::max(1.5f, radius * 0.075f);
+    const float half_width = std::max(radius, (std::strlen(control_label(item.type)) * 6 - 1) * text_pixel * 0.5f);
+    const float half_height = std::max(radius, 7 * text_pixel * 0.5f);
+    const int left = std::clamp(static_cast<int>(std::floor(cx - half_width - 2)), 0, out_w);
+    const int top = std::clamp(static_cast<int>(std::floor(cy - half_height - 2)), 0, out_h);
+    const int right = std::clamp(static_cast<int>(std::ceil(cx + half_width + 2)), 0, out_w);
+    const int bottom = std::clamp(static_cast<int>(std::ceil(cy + half_height + 2)), 0, out_h);
+    return {left, top, right - left, bottom - top};
 }
 
 void TouchOverlay::open_editor() {
@@ -1311,6 +1414,49 @@ SDL_Texture *TouchOverlay::get_action_icon(SDL_Renderer *r, TouchControlType typ
 }
 
 void TouchOverlay::render(SDL_Renderer *r, int out_w, int out_h) {
+    render(r, out_w, out_h, {});
+}
+
+void TouchOverlay::render_dpad_frame(SDL_Renderer *r, const TouchControlItem &item, int out_w, int out_h) {
+    const float cx = item_center_x(item, out_w), cy = item_center_y(item, out_h);
+    const float rad = item_radius(item, out_w, out_h);
+    const bool pressed = item_pressed(item);
+    const SDL_Color stroke_col = edit_mode_ && item.id == selected_id_ ? SDL_Color{90, 240, 255, 255}
+                                 : pressed                             ? SDL_Color{170, 255, 170, 240}
+                                                                       : SDL_Color{190, 210, 198, 185};
+    const float alpha_factor = edit_mode_ ? 0.92f : (static_cast<float>(opacity_) / 100.0f);
+    draw_ring(r, cx, cy, rad - std::max(1.5f, rad * 0.045f), rad, scale_alpha(stroke_col, alpha_factor), 36);
+
+    const float arm_w = rad * 0.56f;
+    const float arm_len = rad * 0.84f;
+    const SDL_Color cross_col = scale_alpha({48, 60, 52, 215}, alpha_factor);
+    draw_filled_rect(r, {cx - arm_w * 0.5f, cy - arm_len, arm_w, arm_len * 2.0f}, cross_col);
+    draw_filled_rect(r, {cx - arm_len, cy - arm_w * 0.5f, arm_len * 2.0f, arm_w}, cross_col);
+}
+
+void TouchOverlay::render_dpad_arrows(SDL_Renderer *r, const TouchControlItem &item, int out_w, int out_h) {
+    const float cx = item_center_x(item, out_w), cy = item_center_y(item, out_h);
+    const float rad = item_radius(item, out_w, out_h);
+    const bool pressed = item_pressed(item);
+    const float alpha_factor = edit_mode_ ? 0.92f : (static_cast<float>(opacity_) / 100.0f);
+    const float arrow_r = rad * 0.62f;
+    const float arrow_sz = rad * 0.16f;
+    auto arrow_col = [&](unsigned bit) {
+        const bool active = pressed && ((current_dirs_ & (1u << bit)) != 0);
+        return scale_alpha(active ? SDL_Color{140, 255, 140, 255} : SDL_Color{220, 236, 224, 215}, alpha_factor);
+    };
+    draw_triangle(r, cx, cy - arrow_r - arrow_sz, cx - arrow_sz, cy - arrow_r + arrow_sz * 0.5f, cx + arrow_sz,
+                  cy - arrow_r + arrow_sz * 0.5f, arrow_col(0));
+    draw_triangle(r, cx, cy + arrow_r + arrow_sz, cx - arrow_sz, cy + arrow_r - arrow_sz * 0.5f, cx + arrow_sz,
+                  cy + arrow_r - arrow_sz * 0.5f, arrow_col(1));
+    draw_triangle(r, cx - arrow_r - arrow_sz, cy, cx - arrow_r + arrow_sz * 0.5f, cy - arrow_sz,
+                  cx - arrow_r + arrow_sz * 0.5f, cy + arrow_sz, arrow_col(2));
+    draw_triangle(r, cx + arrow_r + arrow_sz, cy, cx + arrow_r - arrow_sz * 0.5f, cy - arrow_sz,
+                  cx + arrow_r - arrow_sz * 0.5f, cy + arrow_sz, arrow_col(3));
+}
+
+void TouchOverlay::render(SDL_Renderer *r, int out_w, int out_h,
+                          const std::function<void(const TouchControlItem &, DPadLayer)> &capture_dpad_background) {
     if (!r || out_w <= 0 || out_h <= 0 || !visible())
         return;
 
@@ -1342,24 +1488,19 @@ void TouchOverlay::render(SDL_Renderer *r, int out_w, int out_h) {
 
     // Draw each control.
     for (const auto &item : items_) {
+        if (!edit_mode_ && SDL_RenderIsClipEnabled(r)) {
+            SDL_Rect clip;
+            SDL_RenderGetClipRect(r, &clip);
+            const auto bounds = item_bounds(item, out_w, out_h);
+            if (!SDL_HasIntersection(&clip, &bounds))
+                continue;
+        }
         const float cx = item_center_x(item, out_w);
         const float cy = item_center_y(item, out_h);
         const float rad = item_radius(item, out_w, out_h);
         const bool selected = edit_mode_ && (item.id == selected_id_);
 
-        bool pressed = false;
-        if (!edit_mode_) {
-            if (is_directional(item.type)) {
-                pressed = has_dir_finger_ && (dir_item_id_ == item.id);
-            } else {
-                for (const auto &f : button_fingers_) {
-                    if (f.item_id == item.id) {
-                        pressed = true;
-                        break;
-                    }
-                }
-            }
-        }
+        const bool pressed = item_pressed(item);
 
         const SDL_Color base_fill = pressed ? SDL_Color{78, 168, 92, 210} : SDL_Color{28, 36, 32, 175};
         const SDL_Color stroke_col =
@@ -1368,33 +1509,12 @@ void TouchOverlay::render(SDL_Renderer *r, int out_w, int out_h) {
 
         if (item.type == TouchControlType::DPad) {
             draw_filled_circle(r, cx, cy, rad, scale_alpha({20, 28, 24, 145}, alpha_factor), 36);
-            draw_ring(r, cx, cy, rad - std::max(1.5f, rad * 0.045f), rad, scale_alpha(stroke_col, alpha_factor), 36);
-
-            const float arm_w = rad * 0.56f;
-            const float arm_len = rad * 0.84f;
-            const SDL_Color cross_col = scale_alpha({48, 60, 52, 215}, alpha_factor);
-            draw_filled_rect(r, {cx - arm_w * 0.5f, cy - arm_len, arm_w, arm_len * 2.0f}, cross_col);
-            draw_filled_rect(r, {cx - arm_len, cy - arm_w * 0.5f, arm_len * 2.0f, arm_w}, cross_col);
-
-            const float arrow_r = rad * 0.62f;
-            const float arrow_sz = rad * 0.16f;
-            auto arrow_col = [&](unsigned bit) {
-                const bool active = pressed && ((current_dirs_ & (1u << bit)) != 0);
-                return scale_alpha(active ? SDL_Color{140, 255, 140, 255} : SDL_Color{220, 236, 224, 215},
-                                   alpha_factor);
-            };
-            // Up
-            draw_triangle(r, cx, cy - arrow_r - arrow_sz, cx - arrow_sz, cy - arrow_r + arrow_sz * 0.5f,
-                          cx + arrow_sz, cy - arrow_r + arrow_sz * 0.5f, arrow_col(0));
-            // Down
-            draw_triangle(r, cx, cy + arrow_r + arrow_sz, cx - arrow_sz, cy + arrow_r - arrow_sz * 0.5f,
-                          cx + arrow_sz, cy + arrow_r - arrow_sz * 0.5f, arrow_col(1));
-            // Left
-            draw_triangle(r, cx - arrow_r - arrow_sz, cy, cx - arrow_r + arrow_sz * 0.5f, cy - arrow_sz,
-                          cx - arrow_r + arrow_sz * 0.5f, cy + arrow_sz, arrow_col(2));
-            // Right
-            draw_triangle(r, cx + arrow_r + arrow_sz, cy, cx + arrow_r - arrow_sz * 0.5f, cy - arrow_sz,
-                          cx + arrow_r - arrow_sz * 0.5f, cy + arrow_sz, arrow_col(3));
+            if (capture_dpad_background && !edit_mode_)
+                capture_dpad_background(item, DPadLayer::disc);
+            render_dpad_frame(r, item, out_w, out_h);
+            if (capture_dpad_background && !edit_mode_)
+                capture_dpad_background(item, pressed ? DPadLayer::pressed : DPadLayer::released);
+            render_dpad_arrows(r, item, out_w, out_h);
         } else if (item.type == TouchControlType::Stick) {
             draw_filled_circle(r, cx, cy, rad, scale_alpha({20, 28, 24, 145}, alpha_factor), 36);
             draw_ring(r, cx, cy, rad - std::max(1.5f, rad * 0.045f), rad, scale_alpha(stroke_col, alpha_factor), 36);
@@ -1498,6 +1618,210 @@ void TouchOverlay::render(SDL_Renderer *r, int out_w, int out_h) {
 
     SDL_SetRenderDrawColor(r, prev_r, prev_g, prev_b, prev_a);
     SDL_SetRenderDrawBlendMode(r, prev_blend);
+}
+
+TouchOverlayRaster::~TouchOverlayRaster() {
+    reset();
+}
+
+void TouchOverlayRaster::reset() {
+    if (renderer_ && overlay_.icon_renderer_ == renderer_)
+        overlay_.release_textures();
+    if (renderer_)
+        SDL_DestroyRenderer(renderer_);
+    if (surface_)
+        SDL_FreeSurface(surface_);
+    renderer_ = nullptr;
+    surface_ = nullptr;
+    revision_ = 0;
+    settings_key_.clear();
+    item_keys_.clear();
+    control_cache_.clear();
+    cached_pixels_ = 0;
+    frame_ = {};
+}
+
+const TouchOverlayRaster::Frame &TouchOverlayRaster::paint(int width, int height) {
+    using DPadLayer = TouchOverlay::DPadLayer;
+    frame_.dirty.clear();
+    frame_.pixels = nullptr;
+    frame_.revision = 0;
+    frame_.previous_revision = revision_;
+    if (width <= 0 || height <= 0 || (!overlay_.visible() && !overlay_.editing()))
+        return frame_;
+    if (!surface_ || surface_->w != width || surface_->h != height) {
+        reset();
+        surface_ = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+        if (surface_)
+            renderer_ = SDL_CreateSoftwareRenderer(surface_);
+        if (!renderer_) {
+            reset();
+            return frame_;
+        }
+    }
+    frame_.pixels = static_cast<const std::uint32_t *>(surface_->pixels);
+    frame_.revision = overlay_.render_revision();
+    if (frame_.revision == revision_)
+        return frame_;
+
+    std::vector<std::uint32_t> settings;
+    overlay_.append_render_settings(settings);
+    for (const auto &item : overlay_.items_)
+        append_item_layout(settings, item);
+    const bool full = !revision_ || settings != settings_key_ || overlay_.editing();
+    std::vector<SDL_Rect> bounds;
+    item_keys_.resize(overlay_.items_.size());
+    for (std::size_t i = 0; i < overlay_.items_.size(); ++i) {
+        const auto &item = overlay_.items_[i];
+        bounds.push_back(overlay_.item_bounds(item, width, height));
+        std::vector<std::uint32_t> key;
+        overlay_.append_item_render_key(key, item);
+        if (!full && key != item_keys_[i] && bounds.back().w && bounds.back().h)
+            frame_.dirty.push_back(bounds.back());
+        item_keys_[i] = std::move(key);
+    }
+    if (full) {
+        frame_.dirty = {{0, 0, width, height}};
+        control_cache_.clear();
+        cached_pixels_ = 0;
+    } else {
+        expand_control_regions(frame_.dirty, bounds);
+    }
+    const auto region_key = [&](const SDL_Rect &region) {
+        std::vector<std::uint32_t> key;
+        for (std::size_t i = 0; i < bounds.size(); ++i)
+            if (SDL_HasIntersection(&region, &bounds[i])) {
+                key.push_back(static_cast<std::uint32_t>(item_keys_[i].size()));
+                key.insert(key.end(), item_keys_[i].begin(), item_keys_[i].end());
+            }
+        return key;
+    };
+    const auto isolated_dpad = [&](const SDL_Rect &region) {
+        for (std::size_t i = 0; i < bounds.size(); ++i) {
+            const auto &item = overlay_.items_[i];
+            if (item.type != TouchControlType::DPad || !SDL_RectEquals(&region, &bounds[i]))
+                continue;
+            bool isolated = true;
+            for (std::size_t j = 0; j < bounds.size(); ++j)
+                if (i != j && SDL_HasIntersection(&region, &bounds[j])) {
+                    isolated = false;
+                    break;
+                }
+            if (isolated)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+    const auto remember = [&](const SDL_Rect &region, std::vector<std::uint32_t> key, int dpad_background = -1,
+                              DPadLayer layer = DPadLayer::disc) {
+        constexpr std::size_t pixel_budget = 8 * 1024 * 1024 / sizeof(std::uint32_t);
+        const auto count = static_cast<std::size_t>(region.w) * region.h;
+        if (count > pixel_budget)
+            return;
+        if (dpad_background < 0) {
+            if (isolated_dpad(region) >= 0)
+                return;
+            std::size_t background_pixels = 0, backgrounds = 0;
+            for (const auto &image : control_cache_)
+                if (image.dpad_index >= 0) {
+                    background_pixels += image.pixels.size();
+                    ++backgrounds;
+                }
+            if (background_pixels + count > pixel_budget || backgrounds >= 32)
+                return;
+        }
+        while (!control_cache_.empty() && (cached_pixels_ + count > pixel_budget || control_cache_.size() >= 32)) {
+            auto oldest = std::find_if(control_cache_.begin(), control_cache_.end(),
+                                       [](const CachedRegion &image) { return image.dpad_index < 0; });
+            if (oldest == control_cache_.end())
+                oldest = control_cache_.begin();
+            cached_pixels_ -= oldest->pixels.size();
+            control_cache_.erase(oldest);
+        }
+        CachedRegion cached{region, std::move(key), std::vector<std::uint32_t>(count), dpad_background, layer};
+        for (int y = 0; y < region.h; ++y)
+            std::memcpy(cached.pixels.data() + y * region.w,
+                        static_cast<const std::uint8_t *>(surface_->pixels) + (region.y + y) * surface_->pitch +
+                            region.x * sizeof(std::uint32_t),
+                        region.w * sizeof(std::uint32_t));
+        cached_pixels_ += count;
+        control_cache_.push_back(std::move(cached));
+    };
+    const auto restore = [&](const CachedRegion &image) {
+        const auto &rect = image.bounds;
+        for (int y = 0; y < rect.h; ++y)
+            std::memcpy(static_cast<std::uint8_t *>(surface_->pixels) + (rect.y + y) * surface_->pitch +
+                            rect.x * sizeof(std::uint32_t),
+                        image.pixels.data() + y * rect.w, rect.w * sizeof(std::uint32_t));
+    };
+    const auto repaint = [&](const SDL_Rect &rect) {
+        SDL_RenderSetClipRect(renderer_, &rect);
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_NONE);
+        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 0);
+        SDL_RenderFillRect(renderer_, &rect);
+        overlay_.render(renderer_, width, height, [&](const TouchControlItem &item, DPadLayer layer) {
+            const auto background = overlay_.item_bounds(item, width, height);
+            const int dpad = isolated_dpad(background);
+            if (dpad >= 0 && std::none_of(control_cache_.begin(), control_cache_.end(), [&](const CachedRegion &image) {
+                    return image.dpad_index == dpad && image.layer == layer;
+                })) {
+                SDL_RenderFlush(renderer_);
+                remember(background, {}, dpad, layer);
+            }
+        });
+        SDL_RenderFlush(renderer_);
+    };
+    for (const auto &dirty : frame_.dirty) {
+        auto key = region_key(dirty);
+        const auto cached = std::find_if(control_cache_.begin(), control_cache_.end(), [&](const CachedRegion &image) {
+            return image.dpad_index < 0 && SDL_RectEquals(&dirty, &image.bounds) && image.key == key;
+        });
+        if (!full && cached != control_cache_.end()) {
+            restore(*cached);
+            std::rotate(cached, cached + 1, control_cache_.end());
+            continue;
+        }
+        const int dpad = full ? -1 : isolated_dpad(dirty);
+        const auto layer =
+            dpad >= 0 && overlay_.item_pressed(overlay_.items_[dpad]) ? DPadLayer::pressed : DPadLayer::released;
+        const auto find_background = [&](DPadLayer wanted) {
+            return std::find_if(control_cache_.begin(), control_cache_.end(), [&](const CachedRegion &image) {
+                return dpad >= 0 && image.dpad_index == dpad && image.layer == wanted &&
+                       SDL_RectEquals(&dirty, &image.bounds);
+            });
+        };
+        auto variant = find_background(layer);
+        if (variant == control_cache_.end())
+            variant = find_background(DPadLayer::disc);
+        if (variant != control_cache_.end()) {
+            const bool needs_frame = variant->layer == DPadLayer::disc;
+            restore(*variant);
+            SDL_RenderSetClipRect(renderer_, &dirty);
+            SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+            if (needs_frame) {
+                overlay_.render_dpad_frame(renderer_, overlay_.items_[dpad], width, height);
+                SDL_RenderFlush(renderer_);
+                remember(dirty, {}, dpad, layer);
+            }
+            overlay_.render_dpad_arrows(renderer_, overlay_.items_[dpad], width, height);
+            SDL_RenderFlush(renderer_);
+        } else {
+            repaint(dirty);
+        }
+        if (!full)
+            remember(dirty, std::move(key));
+    }
+    SDL_RenderSetClipRect(renderer_, nullptr);
+    SDL_RenderPresent(renderer_);
+    if (full && !overlay_.editing()) {
+        auto regions = bounds;
+        expand_control_regions(regions, bounds);
+        for (const auto &region : regions)
+            remember(region, region_key(region));
+    }
+    settings_key_ = std::move(settings);
+    revision_ = frame_.revision;
+    return frame_;
 }
 
 } // namespace gex::sdl

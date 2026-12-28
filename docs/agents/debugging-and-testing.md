@@ -116,6 +116,32 @@ window, pacing, and FMV checks. A hidden Wayland window can stall while waiting
 for presentation callbacks. Xvfb is not suitable for hardware performance
 measurements because missing DRI3 support can force software rendering.
 
+## Input Demo Capture
+
+The launcher accepts `--record-demo PATH` and `--replay-demo PATH` for developer
+reproduction runs. Record from a fresh process and exit through the game's Quit
+action to finalize the stream. Recordings contain the initial save/settings,
+logical input polls and sampling phases, level/frame/player/camera checkpoints,
+RNG diagnostics, monotonic poll timestamps and the initial logical viewport width.
+They contain no retail assets. Keep recordings private under `build/` or `bin/`,
+not in git.
+
+On Android, create `record-demo.request` in the app's external files directory
+(`/sdcard/Android/data/com.gex.port/files/`) before manually launching the game.
+The request is consumed once, skips startup movies and writes
+`demo-TIMESTAMP.gxdemo` there. Pull the file after quitting; a force-stop can
+leave an unfinished recording. `GEX_BOOT_RECORD_DEMO=PATH` also records the
+headless retail boot fixture's scripted title-to-hub route.
+
+Playback uses the captured save/settings in memory, including subsequent writes,
+and must not overwrite normal saves/settings. It restores the captured width and
+rejects input-phase or gameplay checkpoint mismatches rather than correcting
+positions or silently accepting divergence. The `input-demo-roundtrip` CTest
+covers roundtrip, input-side pause effects, storage isolation, divergence and
+corrupt/truncated files. Use the same game assets and matching source build for
+retail playback; synthetic tests alone do not prove a recorded route deterministic.
+Keep automated replays headless and silent.
+
 ## Common Failure Modes & Where to Look
 
 | Symptom | Likely Cause & Fix |

@@ -6,6 +6,7 @@
 #include "gex/engine/tile_packet_links.h"
 #include "gex/game/settings.h"
 #include "gex/platform/pixel_scaler.h"
+#include "gex/platform/timer.h"
 
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -19,6 +20,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <type_traits>
 #include <vector>
 
@@ -266,6 +268,30 @@ bool outside_clip(const std::array<Vertex, 4> &vertices, int left, int right, in
            std::max({a.y, b.y, c.y, d.y}) < 0 || std::min({a.y, b.y, c.y, d.y}) >= height;
 }
 
+struct DrawBounds {
+    float left, top, right, bottom;
+
+    bool overlaps(const DrawBounds &other) const {
+        return left < other.right && other.left < right && top < other.bottom && other.top < bottom;
+    }
+};
+
+struct PerformanceLine {
+    bgfx::DynamicVertexBufferHandle buffer = BGFX_INVALID_HANDLE;
+    std::vector<Vertex> vertices;
+    std::array<char, sizeof(PerfOverlaySnapshot::line1)> text{};
+    std::array<unsigned, 2> first{}, count{};
+};
+
+DrawBounds draw_bounds(const std::array<Vertex, 4> &vertices, int left, int right, int height) {
+    const auto &a = vertices[0], &b = vertices[1], &c = vertices[2], &d = vertices[3];
+    // Include the maximum edge used by legacy scanline quads.
+    return {std::max(static_cast<float>(left), std::min({a.x, b.x, c.x, d.x})),
+            std::max(0.0f, std::min({a.y, b.y, c.y, d.y})),
+            std::min(static_cast<float>(right), std::max({a.x, b.x, c.x, d.x}) + 1),
+            std::min(static_cast<float>(height), std::max({a.y, b.y, c.y, d.y}) + 1)};
+}
+
 std::array<Vertex, 4> rectangle(double x, double y, double w, double h, double u0 = 0, double v0 = 0, double u1 = 1,
                                 double v1 = 1) {
     const auto vertex = [](double x, double y, double u, double v) {
@@ -364,7 +390,7 @@ class Renderer final : public BgfxRenderer {
             return false;
 #endif
 #endif
-        init.reset = vsync_ ? BGFX_RESET_VSYNC : BGFX_RESET_NONE;
+        init.reset = reset_flags();
         swap_chain_ = init.swapChain;
         if (!bgfx::init(init))
             return false;
@@ -517,12 +543,35 @@ class Renderer final : public BgfxRenderer {
     }
 
     int present() override {
-        return render(false);
+        const auto deadline = full_step_deadline_;
+        full_step_deadline_.reset();
+        half_step_deadline_.reset();
+        const int presented = render(false, deadline);
+        if (!presented && deadline) {
+            PerfWaitScope wait_scope;
+            gex_wait_until(*deadline);
+        }
+        return presented;
+    }
+    bool set_full_step_deadline(std::uint32_t deadline) override {
+        if (!initialized_)
+            return false;
+        full_step_deadline_ = deadline;
+        return true;
+    }
+    bool set_half_step_deadline(std::uint32_t deadline) override {
+        if (!initialized_)
+            return false;
+        half_step_deadline_ = deadline;
+        return true;
     }
     int present_half_step() override {
+        const auto deadline = half_step_deadline_;
+        half_step_deadline_.reset();
+        full_step_deadline_.reset();
         if (viewport_.freeze_frame || draws_.empty())
             return 0;
-        return render(true);
+        return render(true, deadline);
     }
 
     bool present_frame(FrameView frame) override {
@@ -537,6 +586,8 @@ class Renderer final : public BgfxRenderer {
     }
 
     bool present_rgb(RgbFrameView frame) override {
+        half_step_deadline_.reset();
+        full_step_deadline_.reset();
         if (!ready() || !frame.pixels || frame.width <= 0 || frame.width > std::numeric_limits<int>::max() / 4 ||
             frame.height <= 0 || frame.pitch_bytes < frame.width * 4)
             return false;
@@ -588,6 +639,12 @@ class Renderer final : public BgfxRenderer {
     }
 
     bool repaint() override {
+        half_step_deadline_.reset();
+        full_step_deadline_.reset();
+        return repaint_at({});
+    }
+
+    bool repaint_at(std::optional<std::uint32_t> deadline) {
         if (!ready() || !final_ || !bgfx::isValid(final_->texture))
             return false;
         if (filters_dirty_ && source_ && !finish(*source_, source_filters_))
@@ -604,6 +661,15 @@ class Renderer final : public BgfxRenderer {
         bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
         if (!paint_presentation(view, out_width_, out_height_))
             return false;
+        if (deadline) {
+#ifdef __ANDROID__
+            // Prepare the complete backbuffer without presenting it before its deadline.
+            bgfx::frame(BGFX_FRAME_FLUSH);
+            next_view_ = 0;
+#endif
+            PerfWaitScope wait_scope;
+            gex_wait_until(*deadline);
+        }
         bgfx::frame();
         next_view_ = 0;
 #ifdef __EMSCRIPTEN__
@@ -627,12 +693,14 @@ class Renderer final : public BgfxRenderer {
         if (!paint_performance_overlay(view, fit))
             return false;
         if (overlay_painter_)
-            if (const auto *pixels = overlay_painter_(width, height)) {
+            if (const auto overlay = overlay_painter_(width, height); overlay.pixels) {
                 const int limit = static_cast<int>(bgfx::getCaps()->limits.maxTextureSize);
                 if (width > limit || height > limit ||
                     static_cast<std::uint64_t>(width) * height > std::numeric_limits<int>::max() / 4)
                     return false;
-                if (overlay_width_ != width || overlay_height_ != height) {
+                const bool recreate =
+                    overlay_width_ != width || overlay_height_ != height || !bgfx::isValid(overlay_texture_);
+                if (recreate) {
                     if (bgfx::isValid(overlay_texture_))
                         bgfx::destroy(overlay_texture_);
                     overlay_texture_ =
@@ -642,14 +710,38 @@ class Renderer final : public BgfxRenderer {
                 }
                 if (!bgfx::isValid(overlay_texture_))
                     return false;
-                const auto *memory = bgfx::alloc(width * height * 4);
-                for (int i = 0; i < width * height; ++i) {
-                    memory->data[i * 4] = pixels[i] >> 16;
-                    memory->data[i * 4 + 1] = pixels[i] >> 8;
-                    memory->data[i * 4 + 2] = pixels[i];
-                    memory->data[i * 4 + 3] = pixels[i] >> 24;
+                if (recreate || !overlay.revision || overlay.revision != overlay_revision_) {
+                    const auto valid_region = [&](const OverlayFrame::Region &region) {
+                        return region.x >= 0 && region.y >= 0 && region.width > 0 && region.height > 0 &&
+                               region.x <= width - region.width && region.y <= height - region.height;
+                    };
+                    const auto upload = [&](const OverlayFrame::Region &region) {
+                        const auto *memory = bgfx::alloc(region.width * region.height * 4);
+                        auto *destination = memory->data;
+                        for (int y = 0; y < region.height; ++y) {
+                            const auto *source = overlay.pixels + (region.y + y) * width + region.x;
+                            for (int x = 0; x < region.width; ++x) {
+                                const auto pixel = source[x];
+                                *destination++ = pixel >> 16;
+                                *destination++ = pixel >> 8;
+                                *destination++ = pixel;
+                                *destination++ = pixel >> 24;
+                            }
+                        }
+                        bgfx::updateTexture2D(overlay_texture_, 0, 0, region.x, region.y, region.width, region.height,
+                                              memory);
+                    };
+                    const bool partial = !recreate && overlay.revision && overlay.previous_revision &&
+                                         overlay.previous_revision == overlay_revision_ && !overlay.dirty.empty() &&
+                                         std::all_of(overlay.dirty.begin(), overlay.dirty.end(), valid_region);
+                    if (partial) {
+                        for (const auto &region : overlay.dirty)
+                            upload(region);
+                    } else {
+                        upload({0, 0, width, height});
+                    }
+                    overlay_revision_ = overlay.revision;
                 }
-                bgfx::updateTexture2D(overlay_texture_, 0, 0, 0, 0, width, height, memory);
                 const float effect[]{0, 1, 1, 1};
                 bgfx::setUniform(effect_uniform_, effect);
                 bgfx::setTexture(0, samplers_[0], overlay_texture_, point_sampler);
@@ -661,8 +753,9 @@ class Renderer final : public BgfxRenderer {
         return true;
     }
 
-    void set_overlay_painter(std::function<const std::uint32_t *(int, int)> painter) override {
+    void set_overlay_painter(std::function<OverlayFrame(int, int)> painter) override {
         overlay_painter_ = std::move(painter);
+        overlay_revision_ = 0;
     }
 
     void configure(int scaling, int upscale, int fit, int vsync, int deband) override {
@@ -684,7 +777,7 @@ class Renderer final : public BgfxRenderer {
         if (initialized_) {
             swap_chain_.width = out_width_;
             swap_chain_.height = out_height_;
-            bgfx::reset(vsync_ ? BGFX_RESET_VSYNC : BGFX_RESET_NONE, &swap_chain_);
+            bgfx::reset(reset_flags(), &swap_chain_);
         }
     }
 
@@ -830,31 +923,67 @@ class Renderer final : public BgfxRenderer {
         color(0x98000000u);
         if (!submit(id, programs_[2], geometry(box_x, box_y, box_width, len2 ? 21 : 11), state))
             return false;
-        const auto line = [&](const char *text, std::size_t length, int y, std::uint32_t argb) {
-            for (bool shadow : {true, false}) {
-                std::vector<Vertex> vertices;
-                int x = (logical_width_ - static_cast<int>(length) * kPerfOverlayCharStep) / 2;
-                for (std::size_t i = 0; i < length; ++i, x += kPerfOverlayCharStep) {
-                    const auto *glyph = std::strchr(kPerfOverlayGlyphChars, text[i]);
-                    if (!glyph)
-                        continue;
-                    for (int row = 0; row < kPerfOverlayGlyphHeight; ++row)
-                        for (int col = 0; col < kPerfOverlayGlyphWidth; ++col)
-                            if (kPerfOverlayGlyphs[glyph - kPerfOverlayGlyphChars][row] & (0x10u >> col)) {
-                                const auto quad =
-                                    geometry(x + col + (shadow ? 2 : 1), y + row + (shadow ? 1 : 0), 1, 1);
-                                for (unsigned index : {0u, 1u, 2u, 2u, 1u, 3u})
-                                    vertices.push_back(quad[index]);
-                            }
+        const bool changed = !performance_geometry_valid_ || performance_width_ != logical_width_ ||
+                             performance_height_ != logical_height_ || performance_fit_.x != fit.x ||
+                             performance_fit_.y != fit.y || performance_fit_.w != fit.w || performance_fit_.h != fit.h;
+        const auto line = [&](PerformanceLine &cached, const char *text, std::size_t length, int y,
+                              std::uint32_t argb) {
+            if (changed || std::strcmp(cached.text.data(), text)) {
+                cached.vertices.clear();
+                unsigned part = 0;
+                for (bool shadow : {true, false}) {
+                    cached.first[part] = static_cast<unsigned>(cached.vertices.size());
+                    int x = (logical_width_ - static_cast<int>(length) * kPerfOverlayCharStep) / 2;
+                    for (std::size_t i = 0; i < length; ++i, x += kPerfOverlayCharStep) {
+                        const auto *glyph = std::strchr(kPerfOverlayGlyphChars, text[i]);
+                        if (!glyph)
+                            continue;
+                        for (int row = 0; row < kPerfOverlayGlyphHeight; ++row)
+                            for (int col = 0; col < kPerfOverlayGlyphWidth; ++col)
+                                if (kPerfOverlayGlyphs[glyph - kPerfOverlayGlyphChars][row] & (0x10u >> col)) {
+                                    const auto quad =
+                                        geometry(x + col + (shadow ? 2 : 1), y + row + (shadow ? 1 : 0), 1, 1);
+                                    for (unsigned index : {0u, 1u, 2u, 2u, 1u, 3u})
+                                        cached.vertices.push_back(quad[index]);
+                                }
+                    }
+                    cached.count[part] = static_cast<unsigned>(cached.vertices.size()) - cached.first[part];
+                    ++part;
                 }
-                color(shadow ? 0xff000000u : argb);
-                if (!submit_triangles(id, programs_[2], vertices.data(), static_cast<unsigned>(vertices.size()), state))
-                    return false;
+                if (!cached.vertices.empty()) {
+                    if (!bgfx::isValid(cached.buffer))
+                        cached.buffer = bgfx::createDynamicVertexBuffer(1, layout_, BGFX_BUFFER_ALLOW_RESIZE);
+                    if (!bgfx::isValid(cached.buffer))
+                        return false;
+                    bgfx::update(cached.buffer, 0,
+                                 bgfx::copy(cached.vertices.data(),
+                                            static_cast<std::uint32_t>(cached.vertices.size() * sizeof(Vertex))));
+                }
+                std::strcpy(cached.text.data(), text);
+            }
+            for (unsigned part = 0; part < 2; ++part) {
+                if (!cached.count[part])
+                    continue;
+                color(part == 0 ? 0xff000000u : argb);
+                const float frame[]{static_cast<float>(frame_width_), static_cast<float>(frame_height_),
+                                    origin_bottom_left_ ? 1.0f : 0.0f, 0};
+                bgfx::setUniform(frame_uniform_, frame);
+                bgfx::setVertexBuffer(0, cached.buffer, cached.first[part], cached.count[part]);
+                bgfx::setState(state);
+                bgfx::submit(id, programs_[2]);
             }
             return true;
         };
-        return line(snapshot.line1, len1, box_y + 2, snapshot.line1_argb) &&
-               (!len2 || line(snapshot.line2, len2, box_y + 12, 0xffffffffu));
+        if (!line(performance_lines_[0], snapshot.line1, len1, box_y + 2, snapshot.line1_argb) ||
+            !line(performance_lines_[1], snapshot.line2, len2, box_y + 12, 0xffffffffu))
+            return false;
+        if (changed) {
+            performance_fit_ = fit;
+            performance_width_ = logical_width_;
+            performance_height_ = logical_height_;
+            performance_geometry_valid_ = true;
+        }
+        return true;
     }
 
     bool ready() {
@@ -930,8 +1059,16 @@ class Renderer final : public BgfxRenderer {
     }
 
     void shutdown() {
+        half_step_deadline_.reset();
+        full_step_deadline_.reset();
         if (!initialized_)
             return;
+        for (auto &line : performance_lines_) {
+            if (bgfx::isValid(line.buffer))
+                bgfx::destroy(line.buffer);
+            line.buffer = BGFX_INVALID_HANDLE;
+        }
+        performance_geometry_valid_ = false;
         for (auto *surface : {&scene_, &snapshot_, &image_, &resolved_, &horizontal_, &vertical_, &scaled_, &mask_,
                               &pause_, &presentation_})
             surface->destroy();
@@ -966,6 +1103,15 @@ class Renderer final : public BgfxRenderer {
     void set_frame(int w, int h) {
         frame_width_ = w;
         frame_height_ = h;
+    }
+
+    std::uint32_t reset_flags() const {
+        const auto flags = vsync_ ? BGFX_RESET_VSYNC : BGFX_RESET_NONE;
+#ifdef __ANDROID__
+        return flags | BGFX_RESET_FLIP_AFTER_RENDER;
+#else
+        return flags;
+#endif
     }
 
     bgfx::ViewId view(Surface &target, bool clear = false) {
@@ -1178,11 +1324,11 @@ class Renderer final : public BgfxRenderer {
         return true;
     }
 
-    int render(bool half_step) {
+    int render(bool half_step, std::optional<std::uint32_t> deadline = {}) {
         if (!ready())
             return 0;
         if (viewport_.freeze_frame)
-            return repaint();
+            return repaint_at(deadline);
         const int w = std::clamp(viewport_.framebuffer_width, 1, vram_pitch);
         const int h = backdrop_active_ ? 240 : std::clamp(viewport_.framebuffer_height, 1, 240);
         if (!scene_.ensure(w, h) || !snapshot_.ensure(w, h) || !resolved_.ensure(w, h))
@@ -1192,6 +1338,11 @@ class Renderer final : public BgfxRenderer {
             const int width = vram_dirty_right_ - vram_dirty_left_;
             const int height = vram_dirty_bottom_ - vram_dirty_top_;
             const auto *memory = bgfx::alloc(width * height * 2);
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+            for (int y = 0; y < height; ++y)
+                std::memcpy(memory->data + y * width * 2,
+                            vram_.data() + (vram_dirty_top_ + y) * vram_pitch + vram_dirty_left_, width * 2);
+#else
             for (int y = 0; y < height; ++y)
                 for (int x = 0; x < width; ++x) {
                     const auto value = vram_[(vram_dirty_top_ + y) * vram_pitch + vram_dirty_left_ + x];
@@ -1199,6 +1350,7 @@ class Renderer final : public BgfxRenderer {
                     memory->data[offset] = static_cast<std::uint8_t>(value);
                     memory->data[offset + 1] = static_cast<std::uint8_t>(value >> 8);
                 }
+#endif
             bgfx::updateTexture2D(vram_texture_, 0, 0, vram_dirty_left_, vram_dirty_top_, width, height, memory);
             vram_dirty_left_ = vram_pitch;
             vram_dirty_top_ = vram_height;
@@ -1228,6 +1380,18 @@ class Renderer final : public BgfxRenderer {
         const int left = std::clamp(viewport_.clip_left, 0, w);
         const int right = std::clamp(viewport_.clip_right, left, w);
         const int clip_height = std::clamp(viewport_.framebuffer_height, 0, h);
+        bool snapshot_valid = false;
+        snapshot_writes_.clear();
+        const auto track_write = [&](const std::array<Vertex, 4> &vertices) {
+            if (!snapshot_valid)
+                return;
+            if (snapshot_writes_.size() == 256) {
+                snapshot_valid = false;
+                snapshot_writes_.clear();
+            } else {
+                snapshot_writes_.push_back(draw_bounds(vertices, left, right, clip_height));
+            }
+        };
         for (std::size_t index = 0; index < draws_.size(); ++index) {
             const auto &draw = draws_[index];
             if (right == left || !clip_height)
@@ -1236,9 +1400,16 @@ class Renderer final : public BgfxRenderer {
             if (outside_clip(vertices, left, right, clip_height))
                 continue;
             if (draw.opacity < 255 || draw.semi) {
-                if (!copy(snapshot_, scene_.texture))
-                    return 0;
-                current_view = view(scene_);
+                const auto bounds = draw_bounds(vertices, left, right, clip_height);
+                if (!snapshot_valid ||
+                    std::any_of(snapshot_writes_.begin(), snapshot_writes_.end(),
+                                [&](const DrawBounds &written) { return bounds.overlaps(written); })) {
+                    if (!copy(snapshot_, scene_.texture))
+                        return 0;
+                    current_view = view(scene_);
+                    snapshot_valid = true;
+                    snapshot_writes_.clear();
+                }
             }
             set_frame(w, h);
             bgfx::setTexture(2, samplers_[2], vram_texture_, point_sampler);
@@ -1248,6 +1419,7 @@ class Renderer final : public BgfxRenderer {
             if (batchable(draw)) {
                 batch_vertices_.clear();
                 const auto append = [&](const std::array<Vertex, 4> &quad) {
+                    track_write(quad);
                     const auto vertices = draw_vertices(quad, draws_[index]);
                     for (unsigned vertex : {0u, 1u, 2u, 2u, 1u, 3u})
                         batch_vertices_.push_back(vertices[vertex]);
@@ -1263,9 +1435,12 @@ class Renderer final : public BgfxRenderer {
                 if (!submit_triangles(current_view, programs_[0], batch_vertices_.data(),
                                       static_cast<unsigned>(batch_vertices_.size())))
                     return 0;
-            } else if (!(draw.quad ? submit_quad(current_view, vertices, left, right, clip_height, draw)
-                                   : submit(current_view, programs_[0], draw_vertices(vertices, draw))))
-                return 0;
+            } else {
+                track_write(vertices);
+                if (!(draw.quad ? submit_quad(current_view, vertices, left, right, clip_height, draw)
+                                : submit(current_view, programs_[0], draw_vertices(vertices, draw))))
+                    return 0;
+            }
         }
         Surface *source = &scene_;
         const unsigned alpha = bgfx::isValid(pause_.texture) ? pause_alpha_ : 0;
@@ -1289,7 +1464,7 @@ class Renderer final : public BgfxRenderer {
         last_backdrop_pixels_ = backdrop_pixels_;
         last_half_ = half_step;
         last_was_rgb_ = false;
-        return repaint();
+        return repaint_at(deadline);
     }
 
     void packets(int link, bool full_step) {
@@ -1382,7 +1557,10 @@ class Renderer final : public BgfxRenderer {
     int vram_dirty_left_{}, vram_dirty_top_{}, vram_dirty_right_{vram_pitch}, vram_dirty_bottom_{vram_height};
     bool vsync_{true}, deband_{};
     bool filters_dirty_{}, source_filters_{};
-    std::function<const std::uint32_t *(int, int)> overlay_painter_;
+    std::optional<std::uint32_t> half_step_deadline_;
+    std::optional<std::uint32_t> full_step_deadline_;
+    std::function<OverlayFrame(int, int)> overlay_painter_;
+    std::uint64_t overlay_revision_{};
     int overlay_width_{}, overlay_height_{};
     bgfx::SwapChain swap_chain_;
     int scaling_{GEX_SCALING_NEAREST}, upscale_{GEX_UPSCALE_NONE}, fit_{GEX_IMAGE_FIT_FIT};
@@ -1395,6 +1573,11 @@ class Renderer final : public BgfxRenderer {
     std::vector<std::uint16_t> vram_;
     std::vector<Draw> draws_;
     std::vector<DrawVertex> batch_vertices_;
+    std::vector<DrawBounds> snapshot_writes_;
+    std::array<PerformanceLine, 2> performance_lines_;
+    FitRect performance_fit_{};
+    int performance_width_{}, performance_height_{};
+    bool performance_geometry_valid_{};
     std::vector<std::uint32_t> cpu_pixels_, backdrop_pixels_;
     Surface scene_, snapshot_, image_, resolved_, horizontal_, vertical_, scaled_, mask_, pause_, presentation_;
     Surface *final_{};

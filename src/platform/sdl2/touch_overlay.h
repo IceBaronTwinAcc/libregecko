@@ -5,6 +5,7 @@
 #include <SDL.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,7 @@ class TouchOverlay {
         return edit_mode_;
     }
     bool visible() const;
+    std::uint64_t render_revision();
 
     // Returns true if the event was consumed by the overlay.
     bool handle_event(const SDL_Event &event, int win_w, int win_h, int out_w, int out_h);
@@ -53,6 +55,7 @@ class TouchOverlay {
     void release_textures();
 
   private:
+    friend class TouchOverlayRaster;
     struct FingerState {
         SDL_FingerID id{};
         float x{};
@@ -98,6 +101,18 @@ class TouchOverlay {
     TouchControlItem *find_item(int id);
     const TouchControlItem *find_item(int id) const;
     SDL_Texture *get_action_icon(SDL_Renderer *renderer, TouchControlType type);
+    bool item_pressed(const TouchControlItem &item) const;
+    SDL_Rect item_bounds(const TouchControlItem &item, int out_w, int out_h) const;
+    enum class DPadLayer { disc, released, pressed };
+    void render_dpad_frame(SDL_Renderer *renderer, const TouchControlItem &item, int out_w, int out_h);
+    void render_dpad_arrows(SDL_Renderer *renderer, const TouchControlItem &item, int out_w, int out_h);
+    void render(SDL_Renderer *renderer, int out_w, int out_h,
+                const std::function<void(const TouchControlItem &, DPadLayer)> &capture_dpad_background);
+    void append_render_settings(std::vector<std::uint32_t> &key) const;
+    void append_item_render_key(std::vector<std::uint32_t> &key, const TouchControlItem &item) const;
+
+    std::vector<std::uint32_t> render_key_, render_key_scratch_;
+    std::uint64_t render_revision_{};
 
     bool initialized_{false};
     bool settings_initialized_{false};
@@ -153,6 +168,40 @@ class TouchOverlay {
 
     SDL_Renderer *icon_renderer_{nullptr};
     SDL_Texture *action_icons_[4]{nullptr, nullptr, nullptr, nullptr};
+};
+
+class TouchOverlayRaster {
+  public:
+    struct Frame {
+        const std::uint32_t *pixels{};
+        std::uint64_t revision{}, previous_revision{};
+        std::vector<SDL_Rect> dirty;
+    };
+
+    explicit TouchOverlayRaster(TouchOverlay &overlay) : overlay_(overlay) {}
+    ~TouchOverlayRaster();
+    TouchOverlayRaster(const TouchOverlayRaster &) = delete;
+    TouchOverlayRaster &operator=(const TouchOverlayRaster &) = delete;
+    const Frame &paint(int width, int height);
+    void reset();
+
+  private:
+    struct CachedRegion {
+        SDL_Rect bounds;
+        std::vector<std::uint32_t> key, pixels;
+        int dpad_index{-1};
+        TouchOverlay::DPadLayer layer{TouchOverlay::DPadLayer::disc};
+    };
+
+    TouchOverlay &overlay_;
+    SDL_Surface *surface_{};
+    SDL_Renderer *renderer_{};
+    std::uint64_t revision_{};
+    std::vector<std::uint32_t> settings_key_;
+    std::vector<std::vector<std::uint32_t>> item_keys_;
+    std::vector<CachedRegion> control_cache_;
+    std::size_t cached_pixels_{};
+    Frame frame_;
 };
 
 TouchOverlay &touch_overlay();

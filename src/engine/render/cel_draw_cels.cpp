@@ -14,7 +14,6 @@ bool gex_60hz_enabled() {
 }
 
 int gCelDrawUseFullStepNext = 0;
-unsigned gCelDrawPacePhase = 0;
 } // namespace
 
 extern "C" {
@@ -54,16 +53,11 @@ int CEL_PresentInterpolatedHalfStep(void) {
         return presented;
     }
 
-    // 33, 33, 34 ms per 30 Hz tick -> exact 100 ms / 3 ticks = 60.000 Hz presentation.
-    const int phaseBonus = (gCelDrawPacePhase == 2) ? 1 : 0;
-    const int midpoint = gTimerCurrentFrameCount + 16 + phaseBonus;
-    gCelDrawPacePhase = (gCelDrawPacePhase + 1) % 3;
-    if (phaseBonus)
-        gTimerCurrentFrameCount += 1;
+    const auto midpoint = gex_frame_midpoint();
 
     // Skip the half-step subframe only if we are genuinely well past the midpoint
     // (not merely +1 ms from 60 Hz vblank tick quantization, e.g. 50 ms vs 49 ms).
-    if (static_cast<int>(gex_milliseconds()) - midpoint >= 8)
+    if (static_cast<std::int32_t>(gex_milliseconds() - midpoint) >= 8)
         return 0;
 
     submit_vram_uploads();
@@ -72,7 +66,7 @@ int CEL_PresentInterpolatedHalfStep(void) {
         gex_renderer_submit_packets(gCelDrawBuffers[gCelDrawBufferIndex]);
     }
 
-    {
+    if (!direct || !gex::active_renderer()->set_half_step_deadline(midpoint)) {
         gex::PerfWaitScope wait_scope;
         gex_wait_until(static_cast<std::uint32_t>(midpoint));
     }
@@ -84,6 +78,7 @@ int CEL_PresentInterpolatedHalfStep(void) {
     else
         GFX_Flush();
     gCelDrawInHalfStep = 0;
+    gCelDrawDirectHalfStepPresented = direct && presented ? 1 : 0;
     gCelDrawUseFullStepNext = presented ? 1 : 0;
     return presented;
 }

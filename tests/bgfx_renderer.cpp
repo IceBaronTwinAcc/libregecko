@@ -7,6 +7,8 @@
 #include "gex/game/renderer_option.h"
 #include "gex/engine/graphics_storage.h"
 #include "gex/game/settings.h"
+#include "gex/game/level_api.h"
+#include "gex/game/player_api.h"
 #include "gex/platform/pixel_scaler.h"
 #include "gex/platform/timer.h"
 
@@ -134,7 +136,15 @@ bool partial_vram_recovery(gex::BgfxRenderer &renderer) {
         std::copy_n(patch + y * 3, 3, texture.begin() + (y + 1) * 16 + 5);
     ok &= present();
     ok &= compare(renderer, expected(), 320, 224, "odd-width multirow VRAM upload pitch");
-    ok &= present() && renderer.present_half_step() != 0;
+    ok &= present();
+    const auto deadline = gex_milliseconds() + 40;
+    ok &= renderer.set_half_step_deadline(deadline) && renderer.present_half_step() != 0;
+    ok &= static_cast<std::int32_t>(gex_milliseconds() - deadline) >= 0;
+    ok &= compare(renderer, expected(), 320, 224, "scheduled midpoint preserves pixels");
+    const auto full_deadline = gex_milliseconds() + 40;
+    ok &= renderer.set_full_step_deadline(full_deadline) && renderer.present() != 0;
+    ok &= static_cast<std::int32_t>(gex_milliseconds() - full_deadline) >= 0;
+    ok &= compare(renderer, expected(), 320, 224, "scheduled full step preserves pixels");
     const auto held = expected();
     renderer.capture_pause_backdrop();
     renderer.set_viewport({320, 224, 0, 320, true});
@@ -215,6 +225,231 @@ bool opaque_batch_order(gex::BgfxRenderer &renderer) {
         ok &= (half_step ? renderer.present_half_step() : renderer.present()) != 0;
         ok &= compare(renderer, software_pixels(), 320, 224, "opaque batches preserve order, clipping and offsets");
     }
+    return ok;
+}
+
+bool blend_snapshot_dependencies(gex::BgfxRenderer &renderer) {
+    std::vector<std::uint16_t> texture(16 * 8, 0x9d73);
+    bool ok = renderer.upload_vram({256, 0, 16, 8}, texture.data(), VramPixelEncoding::native);
+    for (int y = 0; y < 8; ++y)
+        std::copy_n(texture.begin() + y * 16, 16, gex::vram.begin() + y * gex::vram_pitch + 256);
+    for (unsigned blend = 0; blend < 4; ++blend)
+        for (bool half_step : {false, true}) {
+            renderer.begin_frame();
+            std::fill(gex::framebuffer.begin(), gex::framebuffer.end(), 0);
+            const auto page = static_cast<std::uint16_t>(260 | (blend << 5));
+            gex::DrawModeCommand mode{0, page, 0, gex::kOpcodeDrawMode, 0};
+            inner_graphics_tiles(&mode);
+            const auto sprite = [&](std::int16_t x, std::int16_t y, bool semi, std::int16_t dx = 0) {
+                gex::SpriteCommand packet{0,
+                                          128,
+                                          128,
+                                          128,
+                                          static_cast<std::uint8_t>(gex::kOpcodeSprite | (semi ? 2 : 0)),
+                                          static_cast<std::int16_t>(x + (half_step ? 0 : dx)),
+                                          y,
+                                          0,
+                                          0,
+                                          0,
+                                          8,
+                                          4};
+                inner_graphics_tiles(&packet);
+                renderer.draw_sprite(
+                    {x, y, 8, 4, 0, 0, page, 0, 128, 128, 128, static_cast<std::uint8_t>(blend), semi, true, dx, 0});
+            };
+            const auto rect = [&](std::int16_t x, std::int16_t y, unsigned opacity) {
+                gex::AlphaRectCommand packet{{0, 40, 248, 152, gex::kOpcodeAlphaRect, x, y, 8, 4}, opacity};
+                inner_graphics_tiles(&packet);
+                renderer.draw_solid_rect({x, y, 8, 4, 40, 248, 152, 0, false, static_cast<std::uint8_t>(opacity)});
+            };
+            sprite(8, 8, true);
+            sprite(80, 8, true);
+            rect(152, 8, 129);
+            sprite(8, 8, true);
+            sprite(216, 8, false);
+            sprite(232, 8, false);
+            sprite(232, 8, true);
+            rect(152, 8, 129);
+            sprite(-8, 16, true, 12);
+            sprite(4, 16, true);
+            sprite(320, 24, true, -12);
+            sprite(308, 24, true);
+            gex::TexturedQuadCommand quad{};
+            quad.red = quad.green = quad.blue = 128;
+            quad.opcode = gex::kOpcodeTexturedQuad | 2;
+            quad.x0 = quad.x2 = 24;
+            quad.x1 = quad.x3 = 32;
+            quad.y0 = quad.y1 = 40;
+            quad.y2 = quad.y3 = 44;
+            quad.u1 = quad.u3 = 8;
+            quad.v2 = quad.v3 = 4;
+            quad.tpage = page;
+            inner_graphics_tiles(&quad);
+            renderer.draw_textured_quad({{24, 32, 24, 32},
+                                         {40, 40, 44, 44},
+                                         {0, 8, 0, 8},
+                                         {0, 0, 4, 4},
+                                         page,
+                                         0,
+                                         128,
+                                         128,
+                                         128,
+                                         static_cast<std::uint8_t>(blend),
+                                         true});
+            rect(32, 40, 129);
+            sprite(280, 100, true);
+            for (unsigned i = 0; i < 260; ++i)
+                sprite(0, 200, false);
+            sprite(0, 200, true);
+            ok &= (half_step ? renderer.present_half_step() : renderer.present()) != 0;
+            ok &= compare(renderer, software_pixels(), 320, 224,
+                          "blend snapshot dependencies, opaque batches, edge coverage and bounded fallback");
+        }
+    return ok;
+}
+
+bool cached_performance_location(gex::BgfxRenderer &renderer) {
+    const auto saved_player = gPlayerObject;
+    const auto saved_level = gBlockAnims;
+    const int saved_loaded = gLevelLoadedLevelIndex, saved_current = gCurrentLevelIndex;
+    const int saved_drawing = gLevelTileDrawingEnabled;
+    GXObject player{};
+    unsigned char map{};
+    gex::LevelState level{};
+    level.map = &map;
+    gPlayerObject = &player;
+    gBlockAnims = &level;
+    gLevelLoadedLevelIndex = gCurrentLevelIndex = 2;
+    gLevelTileDrawingEnabled = 1;
+    gex_settings_mut()->performance_overlay = 1;
+    const std::vector<std::uint32_t> black(320 * 240, 0xff000000u);
+    bool ok = renderer.present_rgb({black.data(), 320 * 4, 320, 240, false});
+    for (int x : {10, 10, 20, 1000, 1000}) {
+        player.gob_xpos = x * 65536;
+        gex::perf_overlay_sample_window(30, 1000000, 0, false);
+        auto expected = black;
+        gex::perf_overlay_draw_rgb32(expected.data(), 320, 240, 320);
+        std::vector<std::uint32_t> actual;
+        ok &= renderer.read_presented_pixels(actual, 320, 240) && actual == expected;
+    }
+    gLevelTileDrawingEnabled = 0;
+    auto expected = black;
+    gex::perf_overlay_draw_rgb32(expected.data(), 320, 240, 320);
+    std::vector<std::uint32_t> actual;
+    ok &= renderer.read_presented_pixels(actual, 320, 240) && actual == expected;
+    gPlayerObject = saved_player;
+    gBlockAnims = saved_level;
+    gLevelLoadedLevelIndex = saved_loaded;
+    gCurrentLevelIndex = saved_current;
+    gLevelTileDrawingEnabled = saved_drawing;
+    gex_settings_mut()->performance_overlay = 0;
+    if (!ok)
+        std::fputs("cached performance location text: FAIL\n", stderr);
+    return ok;
+}
+
+bool cached_touch_overlay(gex::BgfxRenderer &renderer) {
+    bool ok = true, visible = true;
+    std::uint64_t revision = 1;
+    std::uint32_t color = 0xff123456u;
+    std::vector<std::uint32_t> pixels;
+    const auto painter = [&](int width, int height) -> gex::BgfxRenderer::OverlayFrame {
+        pixels.assign(width * height, color);
+        return visible ? gex::BgfxRenderer::OverlayFrame{pixels.data(), revision} : gex::BgfxRenderer::OverlayFrame{};
+    };
+    renderer.set_overlay_painter(painter);
+    const std::uint32_t black = 0xff000000u;
+    renderer.configure(GEX_SCALING_NEAREST, GEX_UPSCALE_NONE, GEX_IMAGE_FIT_FIT, 0, 0);
+    ok &= renderer.present_rgb({&black, 4, 1, 1, false});
+    const auto check = [&](std::uint32_t expected, int width = 32, int height = 24) {
+        std::vector<std::uint32_t> presented;
+        return renderer.read_presented_pixels(presented, width, height) &&
+               presented == std::vector<std::uint32_t>(width * height, expected);
+    };
+    ok &= check(color);
+    color = 0xff654321u;
+    ok &= check(0xff123456u);
+    ++revision;
+    ok &= check(color);
+    visible = false;
+    ok &= check(black);
+    visible = true;
+    ok &= check(color);
+    ok &= check(color, 64, 32);
+    color = 0xffabcdefu;
+    renderer.set_overlay_painter(painter);
+    ok &= check(color);
+    renderer.suspend();
+    ok &= renderer.resume() && check(color);
+    revision = 0;
+    color = 0xff13579bu;
+    ok &= check(color);
+    color = 0xff2468acu;
+    ok &= check(color);
+
+    int patch_width = 32, patch_height = 24;
+    std::uint64_t previous_revision = 0;
+    revision = 100;
+    std::vector<gex::BgfxRenderer::OverlayFrame::Region> dirty;
+    pixels.assign(patch_width * patch_height, 0xff123456u);
+    auto expected = pixels;
+    renderer.set_overlay_painter([&](int width, int height) -> gex::BgfxRenderer::OverlayFrame {
+        if (!visible || width != patch_width || height != patch_height)
+            return {};
+        return {pixels.data(), revision, previous_revision, dirty};
+    });
+    const auto check_patch = [&](const char *name) {
+        std::vector<std::uint32_t> presented;
+        const bool matches =
+            renderer.read_presented_pixels(presented, patch_width, patch_height) && presented == expected;
+        if (!matches)
+            std::fprintf(stderr, "Touch overlay partial upload failed: %s\n", name);
+        return matches;
+    };
+    ok &= check_patch("initial full upload");
+    previous_revision = revision++;
+    dirty = {{2, 3, 7, 5}, {20, 16, 5, 4}};
+    for (const auto &rect : dirty)
+        for (int y = rect.y; y < rect.y + rect.height; ++y)
+            for (int x = rect.x; x < rect.x + rect.width; ++x)
+                expected[y * patch_width + x] = pixels[y * patch_width + x] = 0xff336699u + x * 37 + y * 113;
+    pixels[0] = 0xffabcdefu;
+    ok &= check_patch("multiple regions preserve pixels outside damage");
+    pixels[1] = 0xff987654u;
+    ok &= check_patch("unchanged revision does not upload");
+    ++revision;
+    previous_revision = revision++;
+    expected = pixels;
+    ok &= check_patch("missed CPU revision forces full upload");
+    visible = false;
+    expected.assign(pixels.size(), black);
+    ok &= check_patch("hidden");
+    ++revision;
+    previous_revision = revision++;
+    pixels[2] = 0xff2468acu;
+    visible = true;
+    expected = pixels;
+    ok &= check_patch("missed hidden updates");
+    patch_width = 64;
+    patch_height = 32;
+    pixels.assign(patch_width * patch_height, 0xff13579bu);
+    expected = pixels;
+    previous_revision = revision++;
+    ok &= check_patch("resize forces full upload");
+    pixels[3] = 0xff123456u;
+    expected = pixels;
+    renderer.suspend();
+    ok &= renderer.resume() && check_patch("recovery forces full upload");
+    previous_revision = revision++;
+    dirty = {{-1, 0, 4, 4}};
+    pixels[4] = 0xff654321u;
+    expected = pixels;
+    ok &= check_patch("invalid damage falls back to full upload");
+
+    renderer.set_overlay_painter({});
+    ok &= check(black);
+    if (!ok)
+        std::fputs("Cached touch overlay upload, visibility, resize or recovery failed\n", stderr);
     return ok;
 }
 
@@ -315,6 +550,37 @@ int main(int argc, char **argv) {
     SDL_SetMainReady();
     const auto requested_api =
         argc > 1 ? static_cast<gex::GraphicsApi>(std::atoi(argv[1])) : gex::GraphicsApi::automatic;
+#ifdef __ANDROID__
+    if (argc > 2 && std::strcmp(argv[2], "--android-session") == 0) {
+        SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+        gex_settings_init();
+        gex_settings_mut()->renderer_api = static_cast<int>(requested_api);
+        bool ok = gGameMainLoopState == 0;
+        auto display = gex::VideoWindow::create();
+        ok &= display && gex::active_graphics_api() == requested_api;
+        if (display) {
+            ok &= display->present({gex::framebuffer.data(), gex::vram_pitch, 320});
+            SDL_AddEventWatch(watch_lifecycle, nullptr);
+            SDL_Log("bgfx Android session: READY api=%d", static_cast<int>(requested_api));
+            const auto deadline = SDL_GetTicks64() + 30000;
+            while (returned_foreground == 0 && SDL_GetTicks64() < deadline) {
+                if (!display->pump()) {
+                    ok = false;
+                    break;
+                }
+                SDL_Delay(10);
+            }
+            ok &= returned_foreground == 1;
+            ok &= display->pump() && display->present({gex::framebuffer.data(), gex::vram_pitch, 320});
+            ok &= gex::active_graphics_api() == requested_api;
+            SDL_DelEventWatch(watch_lifecycle, nullptr);
+        }
+        display.reset();
+        gGameMainLoopState = 2;
+        SDL_Log("bgfx Android session: %s api=%d", ok ? "PASS" : "FAIL", static_cast<int>(requested_api));
+        return ok ? 0 : 1;
+    }
+#endif
     if (argc > 2 && (std::strcmp(argv[2], "--window") == 0 || std::strcmp(argv[2], "--software-fallback") == 0 ||
                      std::strcmp(argv[2], "--pacing") == 0)) {
         auto *settings = gex_settings_mut();
@@ -403,8 +669,18 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     SDL_Log("Graphics API: %s", gex::graphics_api_name(renderer->graphics_api()));
 #endif
+    renderer->set_viewport({320, 224, 0, 320, true});
+    const auto failed_deadline = gex_milliseconds() + 40;
+    bool ok = renderer->set_full_step_deadline(failed_deadline);
+    ok &= renderer->present() == 0;
+    ok &= static_cast<std::int32_t>(gex_milliseconds() - failed_deadline) >= 0;
+    const auto cancelled_deadline = gex_milliseconds() + 2000;
+    ok &= renderer->set_full_step_deadline(cancelled_deadline);
+    ok &= renderer->set_half_step_deadline(cancelled_deadline);
+    ok &= !renderer->repaint() && renderer->present_half_step() == 0 && renderer->present() == 0;
+    ok &= static_cast<std::int32_t>(gex_milliseconds() - cancelled_deadline) < 0;
     renderer->set_viewport({320, 224, 0, 320, false});
-    bool ok = graphics_init_vram_and_modulation_table() != 0;
+    ok &= graphics_init_vram_and_modulation_table() != 0;
     if (requested_api != gex::GraphicsApi::automatic)
         ok &= requested_api == renderer->graphics_api();
     gFramebufferPtr = gex::framebuffer.data();
@@ -760,6 +1036,7 @@ int main(int argc, char **argv) {
 
     ok &= partial_vram_recovery(*renderer);
     ok &= opaque_batch_order(*renderer);
+    ok &= blend_snapshot_dependencies(*renderer);
     ok &= cross_material_batches(*renderer);
 
     std::vector<std::uint32_t> source(16 * 12);
@@ -828,7 +1105,7 @@ int main(int argc, char **argv) {
     gex_settings_mut()->performance_overlay = 1;
     gex::perf_overlay_reset();
     ok &= renderer->present_rgb({black.data(), 320 * 4, 320, 240, false});
-    for (unsigned frames : {30u, 25u, 10u}) {
+    for (unsigned frames : {30u, 30u, 25u, 10u, 30u}) {
         gex::perf_overlay_sample_window(frames, 1000000, 0, false);
         auto expected = black;
         gex::perf_overlay_draw_rgb32(expected.data(), 320, 240, 320);
@@ -837,6 +1114,18 @@ int main(int argc, char **argv) {
         ok &= presented == expected;
         if (presented != expected)
             std::fputs("GPU performance overlay failed\n", stderr);
+    }
+    for (bool fps60 : {false, true, false}) {
+        gex::perf_overlay_sample_window(30, 1000000, 0, fps60);
+        auto expected = black;
+        gex::perf_overlay_draw_rgb32(expected.data(), 320, 240, 320);
+        std::vector<std::uint32_t> presented;
+        ok &= renderer->read_presented_pixels(presented, 320, 240) && presented == expected;
+        std::vector<std::uint32_t> enlarged(640 * 480);
+        for (int y = 0; y < 480; ++y)
+            for (int x = 0; x < 640; ++x)
+                enlarged[y * 640 + x] = expected[(y / 2) * 320 + x / 2];
+        ok &= renderer->read_presented_pixels(presented, 640, 480) && presented == enlarged;
     }
     renderer->suspend();
     ok &= renderer->resume();
@@ -882,6 +1171,8 @@ int main(int argc, char **argv) {
     ok &= renderer->read_presented_pixels(overlay_disabled, 320, 224);
     ok &= overlay_disabled == std::vector<std::uint32_t>(320 * 224, 0xff000000u);
 
+    ok &= cached_performance_location(*renderer);
+    ok &= cached_touch_overlay(*renderer);
     renderer.reset();
     SDL_DestroyWindow(window);
     SDL_Quit();

@@ -92,7 +92,7 @@ int main() {
     const auto cpu_begin = std::clock();
     for (int tick = 0; tick < 4; ++tick)
         UpdateTimer();
-    if (static_cast<unsigned>(gTimerCurrentFrameCount) - initial != 132 ||
+    if (static_cast<unsigned>(gTimerCurrentFrameCount) - initial != 133 ||
         steady_clock::now() - begin < milliseconds(120)) {
         std::fputs("recovered timer did not advance on the host's millisecond schedule\n", stderr);
         return 1;
