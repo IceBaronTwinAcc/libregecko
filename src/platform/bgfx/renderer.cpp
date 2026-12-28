@@ -19,10 +19,12 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 #ifdef GEX_BGFX_SHADER_ESSL
 #include "essl/vs_draw.h"
+#include "essl/vs_screen.h"
 #include "essl/fs_draw.h"
 #include "essl/fs_copy.h"
 #include "essl/fs_present.h"
@@ -31,6 +33,7 @@
 #endif
 #ifdef GEX_BGFX_SHADER_DX11
 #include "dx11/vs_draw.h"
+#include "dx11/vs_screen.h"
 #include "dx11/fs_draw.h"
 #include "dx11/fs_copy.h"
 #include "dx11/fs_present.h"
@@ -39,6 +42,7 @@
 #endif
 #ifdef GEX_BGFX_SHADER_METAL
 #include "metal/vs_draw.h"
+#include "metal/vs_screen.h"
 #include "metal/fs_draw.h"
 #include "metal/fs_copy.h"
 #include "metal/fs_present.h"
@@ -47,6 +51,7 @@
 #endif
 #ifdef GEX_BGFX_SHADER_GLSL
 #include "glsl/vs_draw.h"
+#include "glsl/vs_screen.h"
 #include "glsl/fs_draw.h"
 #include "glsl/fs_copy.h"
 #include "glsl/fs_present.h"
@@ -55,6 +60,7 @@
 #endif
 #ifdef GEX_BGFX_SHADER_SPIRV
 #include "spirv/vs_draw.h"
+#include "spirv/vs_screen.h"
 #include "spirv/fs_draw.h"
 #include "spirv/fs_copy.h"
 #include "spirv/fs_present.h"
@@ -77,6 +83,7 @@ struct ShaderBinary {
 
 struct ShaderSet {
     ShaderBinary vertex;
+    ShaderBinary screen_vertex;
     std::array<ShaderBinary, 5> fragments;
 };
 
@@ -86,6 +93,7 @@ struct ShaderSet {
     }
 #define GEX_SHADER_SET(profile)                                                                                        \
     static const ShaderSet profile{GEX_SHADER_BINARY(vs_draw, profile),                                                \
+                                   GEX_SHADER_BINARY(vs_screen, profile),                                              \
                                    {{GEX_SHADER_BINARY(fs_draw, profile), GEX_SHADER_BINARY(fs_copy, profile),         \
                                      GEX_SHADER_BINARY(fs_present, profile), GEX_SHADER_BINARY(fs_filter, profile),    \
                                      GEX_SHADER_BINARY(fs_xbrz_mask, profile)}}};                                      \
@@ -151,7 +159,7 @@ bgfx::RendererType::Enum renderer_type(GraphicsApi api) {
 bool required_capabilities(const bgfx::Caps &caps) {
     const auto sampled = BGFX_CAPS_FORMAT_TEXTURE_2D | BGFX_CAPS_FORMAT_TEXTURE_2D_EMULATED;
     return caps.limits.maxTextureSize >= 2048 && caps.limits.maxTextureSamplers >= 5 && caps.limits.maxViews >= 16 &&
-           caps.limits.maxVertexAttributes >= 2 && (caps.formats[bgfx::TextureFormat::RG8] & sampled) != 0 &&
+           caps.limits.maxVertexAttributes >= 5 && (caps.formats[bgfx::TextureFormat::RG8] & sampled) != 0 &&
            (caps.formats[bgfx::TextureFormat::RGBA8] & sampled) != 0 &&
            (caps.formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) != 0;
 }
@@ -159,6 +167,15 @@ bool required_capabilities(const bgfx::Caps &caps) {
 struct Vertex {
     float x, y, u, v;
 };
+
+struct DrawVertex {
+    Vertex position;
+    std::array<float, 4> material;
+    std::array<std::uint8_t, 4> color;
+    std::array<float, 4> bounds;
+};
+
+static_assert(sizeof(Vertex) == 16 && sizeof(DrawVertex) == 52);
 
 struct Surface {
     bgfx::FrameBufferHandle framebuffer = BGFX_INVALID_HANDLE;
@@ -204,10 +221,32 @@ struct Draw {
     bool textured{}, semi{}, quad{}, continuous_uv{};
 };
 
-bool same_opaque_material(const Draw &a, const Draw &b) {
-    return !a.quad && !b.quad && !a.semi && !b.semi && a.opacity == 255 && b.opacity == 255 &&
-           a.textured == b.textured && a.tpage == b.tpage && a.clut == b.clut && a.red == b.red && a.green == b.green &&
-           a.blue == b.blue;
+// Keep retained/recovery draws compact; expand material attributes only for GPU submission.
+static_assert(sizeof(Draw) == 80);
+
+bool batchable(const Draw &draw) {
+    return (!draw.quad || draw.continuous_uv) && !draw.semi && draw.opacity == 255;
+}
+
+std::array<DrawVertex, 4> draw_vertices(const std::array<Vertex, 4> &positions, const Draw &draw) {
+    std::array<float, 4> bounds{};
+    if (draw.continuous_uv) {
+        bounds = {std::min({draw.vertices[0].u, draw.vertices[1].u, draw.vertices[2].u, draw.vertices[3].u}),
+                  std::min({draw.vertices[0].v, draw.vertices[1].v, draw.vertices[2].v, draw.vertices[3].v}),
+                  std::max({draw.vertices[0].u, draw.vertices[1].u, draw.vertices[2].u, draw.vertices[3].u}) - 1,
+                  std::max({draw.vertices[0].v, draw.vertices[1].v, draw.vertices[2].v, draw.vertices[3].v}) - 1};
+        bounds[2] = std::max(bounds[0], bounds[2]);
+        bounds[3] = std::max(bounds[1], bounds[3]);
+    }
+    const std::array<float, 4> material{static_cast<float>(draw.tpage), static_cast<float>(draw.clut),
+                                        draw.textured ? (draw.continuous_uv ? 3.0f : (draw.quad ? 2.0f : 1.0f)) : 0.0f,
+                                        static_cast<float>(draw.opacity)};
+    const std::array<std::uint8_t, 4> color{draw.red, draw.green, draw.blue,
+                                            static_cast<std::uint8_t>(draw.semi ? 255 : 0)};
+    std::array<DrawVertex, 4> vertices;
+    for (unsigned i = 0; i < vertices.size(); ++i)
+        vertices[i] = {positions[i], material, color, bounds};
+    return vertices;
 }
 
 std::array<Vertex, 4> positioned_vertices(const Draw &draw, bool half_step) {
@@ -341,8 +380,15 @@ class Renderer final : public BgfxRenderer {
             .add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
             .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
             .end();
+        draw_layout_.begin()
+            .add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::TexCoord1, 4, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+            .add(bgfx::Attrib::TexCoord2, 4, bgfx::AttribType::Float)
+            .end();
         for (unsigned i = 0; i < programs_.size(); ++i)
-            programs_[i] = program(shaders->vertex, shaders->fragments[i]);
+            programs_[i] = program(i == 0 ? shaders->vertex : shaders->screen_vertex, shaders->fragments[i]);
         for (const auto handle : programs_)
             if (!bgfx::isValid(handle))
                 return false;
@@ -938,24 +984,26 @@ class Renderer final : public BgfxRenderer {
         return id;
     }
 
-    bool submit(bgfx::ViewId view, bgfx::ProgramHandle program, const std::array<Vertex, 4> &vertices,
+    template <typename T>
+    bool submit(bgfx::ViewId view, bgfx::ProgramHandle program, const std::array<T, 4> &vertices,
                 std::uint64_t state = color_write) {
-        const std::array<Vertex, 6> triangles{vertices[0], vertices[1], vertices[2],
-                                              vertices[2], vertices[1], vertices[3]};
+        const std::array<T, 6> triangles{vertices[0], vertices[1], vertices[2], vertices[2], vertices[1], vertices[3]};
         return submit_triangles(view, program, triangles.data(), static_cast<unsigned>(triangles.size()), state);
     }
 
-    bool submit_triangles(bgfx::ViewId view, bgfx::ProgramHandle program, const Vertex *vertices, unsigned count,
+    template <typename T>
+    bool submit_triangles(bgfx::ViewId view, bgfx::ProgramHandle program, const T *vertices, unsigned count,
                           std::uint64_t state = color_write) {
         if (!count) {
             bgfx::discard();
             return true;
         }
+        const auto &layout = std::is_same_v<T, DrawVertex> ? draw_layout_ : layout_;
         bgfx::TransientVertexBuffer buffer;
-        if (bgfx::getAvailTransientVertexBuffer(count, layout_) < count)
+        if (bgfx::getAvailTransientVertexBuffer(count, layout) < count)
             return false;
-        bgfx::allocTransientVertexBuffer(&buffer, count, layout_);
-        std::memcpy(buffer.data, vertices, count * sizeof(Vertex));
+        bgfx::allocTransientVertexBuffer(&buffer, count, layout);
+        std::memcpy(buffer.data, vertices, count * sizeof(T));
         const float frame[]{static_cast<float>(frame_width_), static_cast<float>(frame_height_),
                             origin_bottom_left_ ? 1.0f : 0.0f, 0};
         bgfx::setUniform(frame_uniform_, frame);
@@ -966,9 +1014,9 @@ class Renderer final : public BgfxRenderer {
     }
 
     bool submit_quad(bgfx::ViewId id, const std::array<Vertex, 4> &vertices, int left, int right, int height,
-                     bool continuous) {
-        if (continuous)
-            return submit(id, programs_[0], vertices);
+                     const Draw &draw) {
+        if (draw.continuous_uv)
+            return submit(id, programs_[0], draw_vertices(vertices, draw));
         const auto &a = vertices[0];
         const auto &b = vertices[1];
         const auto &c = vertices[2];
@@ -981,7 +1029,7 @@ class Renderer final : public BgfxRenderer {
                 vertex.u += u_offset;
                 vertex.v += v_offset;
             }
-            return submit(id, programs_[0], adjusted);
+            return submit(id, programs_[0], draw_vertices(adjusted, draw));
         }
 
         // The recovered quad rasterizer uses inclusive, fixed-point scanline spans, not triangle coverage.
@@ -1021,8 +1069,9 @@ class Renderer final : public BgfxRenderer {
             bgfx::discard();
             return true;
         }
-        std::vector<Vertex> triangles;
+        std::vector<DrawVertex> triangles;
         triangles.reserve(static_cast<std::size_t>(last_y - first_y) * 6);
+        auto vertex = draw_vertices(vertices, draw)[0];
         for (int y = first_y; y < last_y; ++y) {
             EdgePoint start{}, end{};
             if (!edge_at(y, forward, start) || !edge_at(y, reverse, end))
@@ -1046,8 +1095,10 @@ class Renderer final : public BgfxRenderer {
                 rectangle(first, y, last - first, 1, static_cast<double>(u) / 65536, static_cast<double>(v) / 65536,
                           static_cast<double>(u + du * (last - first)) / 65536, static_cast<double>(v) / 65536);
             row[1].v = row[3].v = static_cast<float>(static_cast<double>(v + dv * (last - first)) / 65536);
-            for (unsigned index : {0u, 1u, 2u, 2u, 1u, 3u})
-                triangles.push_back(row[index]);
+            for (unsigned index : {0u, 1u, 2u, 2u, 1u, 3u}) {
+                vertex.position = row[index];
+                triangles.push_back(vertex);
+            }
         }
         return submit_triangles(id, programs_[0], triangles.data(), static_cast<unsigned>(triangles.size()));
     }
@@ -1190,44 +1241,21 @@ class Renderer final : public BgfxRenderer {
                 current_view = view(scene_);
             }
             set_frame(w, h);
-            const float color[]{static_cast<float>(draw.red), static_cast<float>(draw.green),
-                                static_cast<float>(draw.blue), 255};
-            const float material[]{static_cast<float>((draw.tpage & 15) * 64),
-                                   static_cast<float>((draw.tpage & 16) * 16),
-                                   static_cast<float>((draw.tpage >> 7) & 3),
-                                   static_cast<float>(draw.clut * 16),
-                                   draw.textured ? 1.0f : 0.0f,
-                                   draw.semi ? 1.0f : 0.0f,
-                                   draw.continuous_uv ? 3.0f : (draw.quad ? 2.0f : 1.0f),
-                                   static_cast<float>(draw.opacity)};
-            bgfx::setUniform(color_uniform_, color);
-            bgfx::setUniform(material_uniform_, material, 2);
-            if (draw.continuous_uv) {
-                const float u0 =
-                    std::min({draw.vertices[0].u, draw.vertices[1].u, draw.vertices[2].u, draw.vertices[3].u});
-                const float v0 =
-                    std::min({draw.vertices[0].v, draw.vertices[1].v, draw.vertices[2].v, draw.vertices[3].v});
-                const float u1 =
-                    std::max({draw.vertices[0].u, draw.vertices[1].u, draw.vertices[2].u, draw.vertices[3].u});
-                const float v1 =
-                    std::max({draw.vertices[0].v, draw.vertices[1].v, draw.vertices[2].v, draw.vertices[3].v});
-                const float bounds[]{u0, v0, std::max(u0, u1 - 1), std::max(v0, v1 - 1)};
-                bgfx::setUniform(effect_uniform_, bounds);
-            }
             bgfx::setTexture(2, samplers_[2], vram_texture_, point_sampler);
             bgfx::setTexture(1, samplers_[1], draw.opacity < 255 || draw.semi ? snapshot_.texture : dummy_texture_,
                              point_sampler);
             bgfx::setScissor(left, 0, right - left, clip_height);
-            if (!draw.quad && !draw.semi && draw.opacity == 255) {
+            if (batchable(draw)) {
                 batch_vertices_.clear();
                 const auto append = [&](const std::array<Vertex, 4> &quad) {
+                    const auto vertices = draw_vertices(quad, draws_[index]);
                     for (unsigned vertex : {0u, 1u, 2u, 2u, 1u, 3u})
-                        batch_vertices_.push_back(quad[vertex]);
+                        batch_vertices_.push_back(vertices[vertex]);
                 };
                 append(vertices);
                 constexpr unsigned max_batch_vertices = 1024 * 6;
                 while (index + 1 < draws_.size() && batch_vertices_.size() < max_batch_vertices &&
-                       same_opaque_material(draw, draws_[index + 1])) {
+                       batchable(draws_[index + 1])) {
                     const auto next = positioned_vertices(draws_[++index], half_step);
                     if (!outside_clip(next, left, right, clip_height))
                         append(next);
@@ -1235,8 +1263,8 @@ class Renderer final : public BgfxRenderer {
                 if (!submit_triangles(current_view, programs_[0], batch_vertices_.data(),
                                       static_cast<unsigned>(batch_vertices_.size())))
                     return 0;
-            } else if (!(draw.quad ? submit_quad(current_view, vertices, left, right, clip_height, draw.continuous_uv)
-                                   : submit(current_view, programs_[0], vertices)))
+            } else if (!(draw.quad ? submit_quad(current_view, vertices, left, right, clip_height, draw)
+                                   : submit(current_view, programs_[0], draw_vertices(vertices, draw))))
                 return 0;
         }
         Surface *source = &scene_;
@@ -1363,10 +1391,10 @@ class Renderer final : public BgfxRenderer {
     unsigned pause_brightness_{}, pause_alpha_{}, pause_overlay_brightness_{256};
     bgfx::ViewId next_view_{};
     RenderViewport viewport_{};
-    bgfx::VertexLayout layout_;
+    bgfx::VertexLayout layout_, draw_layout_;
     std::vector<std::uint16_t> vram_;
     std::vector<Draw> draws_;
-    std::vector<Vertex> batch_vertices_;
+    std::vector<DrawVertex> batch_vertices_;
     std::vector<std::uint32_t> cpu_pixels_, backdrop_pixels_;
     Surface scene_, snapshot_, image_, resolved_, horizontal_, vertical_, scaled_, mask_, pause_, presentation_;
     Surface *final_{};

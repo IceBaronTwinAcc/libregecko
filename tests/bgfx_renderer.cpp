@@ -217,6 +217,98 @@ bool opaque_batch_order(gex::BgfxRenderer &renderer) {
     }
     return ok;
 }
+
+bool cross_material_batches(gex::BgfxRenderer &renderer) {
+    bool ok = true;
+    const auto upload = [&](Rect16 rect, const std::vector<std::uint16_t> &pixels) {
+        ok &= renderer.upload_vram(rect, pixels.data(), VramPixelEncoding::native);
+        for (int y = 0; y < rect.h; ++y)
+            std::copy_n(pixels.begin() + y * rect.w, rect.w,
+                        gex::vram.begin() + (rect.y + y) * gex::vram_pitch + rect.x);
+    };
+    std::vector<std::uint16_t> palette(16);
+    for (unsigned i = 1; i < palette.size(); ++i)
+        palette[i] = static_cast<std::uint16_t>((i & 1 ? 0x8000 : 0) | i | ((31 - i) << 5) | ((i * 2) << 10));
+    upload({0, 480, 16, 1}, palette);
+    std::reverse(palette.begin(), palette.end());
+    upload({1008, 511, 16, 1}, palette);
+    for (int y : {0, 256})
+        for (unsigned depth = 0; depth < 3; ++depth) {
+            const int divisor = depth == 0 ? 4 : (depth == 1 ? 2 : 1);
+            const int width = 16 / divisor;
+            std::vector<std::uint16_t> texture(width * 8);
+            for (int row = 0; row < 8; ++row)
+                for (int x = 0; x < 16; ++x) {
+                    const unsigned index = (x + row * 3) % 16;
+                    if (depth == 2)
+                        texture[row * width + x] = palette[index];
+                    else
+                        texture[row * width + x / divisor] |= index << ((x % divisor) * (depth == 0 ? 4 : 8));
+                }
+            upload({static_cast<std::int16_t>(256 + depth * 64), static_cast<std::int16_t>(y),
+                    static_cast<std::int16_t>(width), 8},
+                   texture);
+        }
+    for (bool half_step : {false, true}) {
+        renderer.begin_frame();
+        std::fill(gex::framebuffer.begin(), gex::framebuffer.end(), 0);
+        for (int i = 0; i < 2304; ++i) {
+            const auto x = static_cast<std::int16_t>(i * 17 % 380 - 30);
+            const auto y = static_cast<std::int16_t>(i * 11 % 250 - 10);
+            const bool solid = i % 17 == 0;
+            const bool continuous = !solid && i % 7 == 0;
+            const auto dx = static_cast<std::int16_t>(solid ? 0 : i % 7 - 3);
+            const auto dy = static_cast<std::int16_t>(solid ? 0 : i % 5 - 2);
+            const auto red = static_cast<std::uint8_t>(continuous ? 128 : i * 19 % 255);
+            const auto green = static_cast<std::uint8_t>(continuous ? 128 : i * 37 % 255);
+            const auto blue = static_cast<std::uint8_t>(continuous ? 128 : i * 53 % 255);
+            const auto px = static_cast<std::int16_t>(x + (half_step ? 0 : dx));
+            const auto py = static_cast<std::int16_t>(y + (half_step ? 0 : dy));
+            const bool semi = i >= 1100 && i < 1104;
+            if (solid) {
+                gex::SolidRectCommand rect{
+                    0,  red, green, blue, static_cast<std::uint8_t>(gex::kOpcodeSolidRect | (semi ? 2 : 0)),
+                    px, py,  8,     4};
+                inner_graphics_tiles(&rect);
+                renderer.draw_solid_rect({x, y, 8, 4, red, green, blue, 0, semi});
+                continue;
+            }
+            const auto page = static_cast<std::uint16_t>((4 + i % 3) | ((i / 6 % 2) << 4) | ((i % 3) << 7));
+            const auto clut = static_cast<std::uint16_t>(i & 1 ? 32767 : 480 * 64);
+            const auto u = static_cast<std::uint8_t>(i % 8);
+            const auto v = static_cast<std::uint8_t>(i / 8 % 4);
+            gex::DrawModeCommand mode{0, page, 0, gex::kOpcodeDrawMode, 0};
+            inner_graphics_tiles(&mode);
+            gex::SpriteCommand sprite{
+                0, red,  green, blue, static_cast<std::uint8_t>(gex::kOpcodeSprite | (semi ? 2 : 0)), px, py, u,
+                v, clut, 8,     4};
+            inner_graphics_tiles(&sprite);
+            if (continuous)
+                renderer.draw_textured_quad(
+                    {{x, static_cast<std::int16_t>(x + 8), x, static_cast<std::int16_t>(x + 8)},
+                     {y, y, static_cast<std::int16_t>(y + 4), static_cast<std::int16_t>(y + 4)},
+                     {u, static_cast<std::uint16_t>(u + 8), u, static_cast<std::uint16_t>(u + 8)},
+                     {v, v, static_cast<std::uint16_t>(v + 4), static_cast<std::uint16_t>(v + 4)},
+                     page,
+                     clut,
+                     red,
+                     green,
+                     blue,
+                     0,
+                     semi,
+                     dx,
+                     dy,
+                     255,
+                     true});
+            else
+                renderer.draw_sprite({x, y, 8, 4, u, v, page, clut, red, green, blue, 0, semi, true, dx, dy});
+        }
+        ok &= (half_step ? renderer.present_half_step() : renderer.present()) != 0;
+        ok &= compare(renderer, software_pixels(), 320, 224,
+                      "cross-material batches preserve palettes, depths, colors, UV bounds and midpoint offsets");
+    }
+    return ok;
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -668,6 +760,7 @@ int main(int argc, char **argv) {
 
     ok &= partial_vram_recovery(*renderer);
     ok &= opaque_batch_order(*renderer);
+    ok &= cross_material_batches(*renderer);
 
     std::vector<std::uint32_t> source(16 * 12);
     for (unsigned pattern = 0; pattern < 3; ++pattern) {
