@@ -34,10 +34,14 @@ def keys(*pressed):
 def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sd-image", type=Path, required=True)
+    parser.add_argument("--sd-image", type=Path)
+    parser.add_argument("--scenario", choices=("gameplay", "missing-assets"), default="gameplay")
+    parser.add_argument("--dismiss-button", choices=("A", "Start"), default="A")
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
-    for path in (args.sd_image, root / "build/wiiu/Gex.elf", root / "build/wiiu/Gex.rpx"):
+    if not args.sd_image and args.scenario != "missing-assets":
+        parser.error("--sd-image is required outside the missing-assets scenario")
+    for path in ([args.sd_image] if args.sd_image else []) + [root / "build/wiiu/Gex.elf", root / "build/wiiu/Gex.rpx"]:
         if not path.is_file():
             parser.error(f"Missing input: {path}")
     for tool in ("cemu", "Xvfb", "gdb", "mcopy", "xdotool"):
@@ -51,7 +55,8 @@ def main():
     sd = state / "data/Cemu/sdcard/wiiu/apps/gex"
     config.mkdir(parents=True)
     sd.mkdir(parents=True)
-    subprocess.run(["mcopy", "-s", "-i", str(args.sd_image.resolve()), "::/apps/gex/Gex", str(sd)], check=True)
+    if args.sd_image:
+        subprocess.run(["mcopy", "-s", "-i", str(args.sd_image.resolve()), "::/apps/gex/Gex", str(sd)], check=True)
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -78,6 +83,9 @@ def main():
                GEX_WIIU_SMOKE_DIR=str(state), GEX_WIIU_GDB_PORT=str(port))
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("WAYLAND_SOCKET", None)
+    if args.scenario == "missing-assets":
+        env.update(GEX_CONSOLE_SMOKE_DIR=str(state), GEX_CONSOLE_PLATFORM="wiiu",
+                   GEX_CONSOLE_BUTTON=args.dismiss_button)
 
     def terminate(signum, _frame):
         raise SystemExit(128 + signum)
@@ -123,21 +131,24 @@ def main():
                         owned.add(os.readlink(fd))
                     except FileNotFoundError:
                         pass
-                if listeners & owned:
+                startup_log = state / "data/Cemu/log.txt"
+                if listeners & owned and startup_log.exists() and "------- Run title -------" in startup_log.read_text():
                     break
                 time.sleep(0.1)
             with (state / "gdb.log").open("w") as debug_log:
                 debugger = subprocess.Popen(
                     ["gdb", "--nx", "--nh", "--batch", str(root / "build/wiiu/Gex.elf"),
                      "-ex", f"target remote 127.0.0.1:{port}",
-                     "-x", str(root / "tools/wiiu_cemu_smoke.gdb")],
+                     "-x", str(root / "tools" / ("console_missing_assets.gdb" if args.scenario == "missing-assets"
+                                                else "wiiu_cemu_smoke.gdb"))],
                     env=env, stdout=debug_log, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 processes.append(debugger)
                 result = debugger.wait(timeout=args.timeout)
         output = (state / "gdb.log").read_text()
         print("\n".join(output.splitlines()[-35:]))
-        if result or "WII U SMOKE PASS" not in output:
+        marker = "CONSOLE MISSING ASSETS PASS" if args.scenario == "missing-assets" else "WII U SMOKE PASS"
+        if result or marker not in output:
             raise RuntimeError("Wii U smoke failed; inspect gdb.log")
         return 0
     finally:

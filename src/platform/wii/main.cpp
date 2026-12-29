@@ -11,6 +11,7 @@
 #endif
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unistd.h>
@@ -20,6 +21,67 @@ int GameMain(int skipIntro);
 void SND_Destroy();
 }
 
+namespace {
+#ifdef GEX_GAMECUBE
+constexpr const char *default_asset_directory = "carda:/apps/gex/Gex";
+#else
+constexpr const char *default_asset_directory = "sd:/apps/gex/Gex";
+#endif
+
+void show_missing_assets(const char *directory) {
+    auto *mode = VIDEO_GetPreferredMode(nullptr);
+    auto *buffer = SYS_AllocateFramebuffer(mode);
+    if (!buffer)
+        return;
+    auto *framebuffer = MEM_K0_TO_K1(buffer);
+    VIDEO_ClearFrameBuffer(mode, framebuffer, COLOR_BLACK);
+    console_init(framebuffer, 0, 0, mode->fbWidth, mode->xfbHeight, mode->fbWidth * 2);
+    VIDEO_Configure(mode);
+    VIDEO_SetNextFramebuffer(framebuffer);
+    VIDEO_SetBlack(false);
+    VIDEO_Flush();
+    VIDEO_WaitVSync();
+    std::printf("\x1b[37;1m\x1b[40m\x1b[2J");
+    int columns, rows;
+    CON_GetMetrics(&columns, &rows);
+    const int first_row = (rows - 4) / 2 + 1;
+    int index = 0;
+    for (const char *line :
+         {"No game assets detected.", "Please copy over the original Gex installation to", directory}) {
+        const int length = static_cast<int>(std::strlen(line));
+        const int column = length < columns ? (columns - length) / 2 + 1 : 1;
+        const int row = first_row + index + (index > 0 ? 1 : 0);
+        std::printf("\x1b[%d;%dH%s", row, column, line);
+        ++index;
+    }
+    std::fflush(stdout);
+    PAD_Init();
+    bool released = false;
+    while (SYS_MainLoop()) {
+        PAD_ScanPads();
+#ifdef GEX_WII
+        WPAD_ScanPads();
+#endif
+        bool confirm = false;
+        for (int channel = 0; channel < 4; ++channel) {
+            confirm |= (PAD_ButtonsHeld(channel) & (PAD_BUTTON_A | PAD_BUTTON_START)) != 0;
+#ifdef GEX_WII
+            confirm |= (WPAD_ButtonsHeld(channel) &
+                        (WPAD_BUTTON_A | WPAD_BUTTON_PLUS | WPAD_CLASSIC_BUTTON_A | WPAD_CLASSIC_BUTTON_PLUS)) != 0;
+#endif
+        }
+        if (released && confirm)
+            break;
+        released |= !confirm;
+        VIDEO_WaitVSync();
+    }
+    VIDEO_SetBlack(true);
+    VIDEO_Flush();
+    VIDEO_WaitVSync();
+    std::free(buffer);
+}
+} // namespace
+
 int main(int argc, char **argv) {
     SDL_SetMainReady();
     VIDEO_Init();
@@ -28,8 +90,9 @@ int main(int argc, char **argv) {
 #endif
 
     auto window = gex::VideoWindow::create();
-    if (!window || !fatInitDefault())
+    if (!window)
         return 1;
+    const bool storage_available = fatInitDefault();
 
     const char *asset_directory = nullptr;
     int skip_intro =
@@ -51,18 +114,18 @@ int main(int argc, char **argv) {
         const std::string exe = std::string(directory) + "/GEX.exe";
         return gex::load_retail_data_from_exe(exe.c_str()) && chdir(directory) == 0;
     };
-    bool loaded = asset_directory && load_assets(asset_directory);
-    if (!asset_directory) {
+    bool loaded = storage_available && asset_directory && load_assets(asset_directory);
+    if (storage_available && !asset_directory) {
         for (const char *directory : {
 #ifdef GEX_GAMECUBE
-                 "carda:/apps/gex/Gex",
+                 default_asset_directory,
                  "cardb:/apps/gex/Gex",
                  "sd2:/apps/gex/Gex",
                  "carda:/Gex",
                  "cardb:/Gex",
                  "sd2:/Gex",
 #else
-                 "sd:/apps/gex/Gex",
+                 default_asset_directory,
                  "usb:/apps/gex/Gex",
                  "sd:/Gex",
                  "usb:/Gex",
@@ -74,6 +137,8 @@ int main(int argc, char **argv) {
     }
     if (!loaded) {
         std::fputs("GEX startup metadata could not be loaded from GEX.exe\n", stderr);
+        window.reset();
+        show_missing_assets(asset_directory ? asset_directory : default_asset_directory);
         return 1;
     }
 

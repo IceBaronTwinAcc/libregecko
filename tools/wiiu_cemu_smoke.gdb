@@ -64,7 +64,7 @@ print(f"WII U first frames: level={value('gCurrentLevelIndex')}, frame={value('g
 print(f"WII U joysticks: {invoke('SDL_NumJoysticks')}", flush=True)
 window = gdb.parse_and_eval("'(anonymous namespace)::display'").cast(
     gdb.lookup_type("(anonymous namespace)::SdlWindow").pointer()).dereference()
-controller = int(window["gamepad"]["controller"])
+controller = int(window["input"]["gamepads"]["_M_elems"][0]["controller"])
 assert controller, "Wii U GamePad has no SDL controller mapping"
 subprocess.run(["python3", "-c", "import os,sys; from PIL import ImageGrab; "
                 "ImageGrab.grab(xdisplay=os.environ['DISPLAY']).save(sys.argv[1])",
