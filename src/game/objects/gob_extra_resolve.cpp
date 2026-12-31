@@ -8,11 +8,12 @@ extern char kStrGraphicsRuntimeGOBExtraResolveP[], kStrGraphicsRuntimeSettingUpO
 }
 
 extern "C" void gob_resolve_extra_texture_materials(unsigned char *extra) {
-    if (gex::signed_half_value(gex::archive_half(extra + 0x12)) >= 0 || !(extra[0x10] & 0x40))
+    auto *tag = gex::cache_tag(extra + 0x12);
+    if (gex::signed_half_value(gex::archive_half(tag)) >= 0 || !(extra[0x10] & 0x40))
         return;
 
     TracePrintf_Debug(kStrGraphicsRuntimeGOBExtraResolveP, static_cast<void *>(extra));
-    gex::write_archive_half(extra + 0x12, static_cast<uint16_t>(gob_texture_cache_slot_count));
+    gex::write_archive_half(tag, static_cast<uint16_t>(gob_texture_cache_slot_count));
     const unsigned bank = extra[0x10] & 3u;
     for (auto *header = extra + 0x14; gex::archive_half(header); header += 8) {
         TracePrintf_Debug(kStrGraphicsRuntimeSettingUpOtPrefixP, gob_texture_cache_slot_count,

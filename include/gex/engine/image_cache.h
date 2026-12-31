@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gex/engine/fixed_arithmetic.h"
+#include "gex/engine/cache_tag.h"
 
 struct CachePos {
     int16_t x;

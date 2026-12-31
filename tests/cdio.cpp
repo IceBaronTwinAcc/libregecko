@@ -68,7 +68,8 @@ extern void *gArchiveFileHandles[8];
 extern char gArchiveFileAccessErrorMessage[];
 extern int gArchiveFreeMemoryMarker;
 extern void *gArchiveAllocationPointers[32];
-extern unsigned char *gIDL;
+extern const unsigned char *gIDL;
+extern char kStrArchiveStartupAssetsIdlGex000Idl[];
 extern int gCurrentLevelIndex, gLevelSecondaryFileLoaded, gLevelFileLoaded;
 extern char kStrArchiveRuntimeLEVGex3LEV[32];
 extern int gNumReadRequests, gArchiveLevelFileFieldFive, nblocksFree;
@@ -431,6 +432,39 @@ bool test_unaligned_background_frames() {
     return fallback && skipped;
 }
 
+bool test_mapped_idl() {
+    constexpr char path[] = "cdio-idl.bin";
+    const RemoveFixture cleanup{path};
+    constexpr std::array<unsigned char, 20> file_bytes{};
+    static constexpr std::array<unsigned char, 20> mapped_bytes{0, 0, 0, 0, 0xa5};
+    if (!write_fixture(path, file_bytes.data(), file_bytes.size()))
+        return false;
+    std::array<char, sizeof("IDL\\GEX000.IDL")> saved_path{};
+    std::memcpy(saved_path.data(), kStrArchiveStartupAssetsIdlGex000Idl, saved_path.size());
+    std::strcpy(kStrArchiveStartupAssetsIdlGex000Idl, path);
+    const int allocations = gArchiveFreeMemoryMarker;
+    gex::bind_asset_memory_mapper(
+        +[](void *) -> gex::AssetMemoryView { return {mapped_bytes.data(), mapped_bytes.size()}; });
+    idl_open_archive_file();
+    const bool mapped =
+        gIDL == mapped_bytes.data() && gIDL[4] == 0xa5 && gArchiveFreeMemoryMarker == allocations && !nFileHandles;
+    CDIO_CloseFileSystem();
+    const bool unmapped = !gIDL && gArchiveFreeMemoryMarker == allocations && mapped_bytes[4] == 0xa5;
+    gex::bind_asset_memory_mapper(nullptr);
+    idl_open_archive_file();
+    const bool copied = gIDL && gIDL != mapped_bytes.data() && !gIDL[4] && gArchiveFreeMemoryMarker == allocations + 1;
+    CDIO_CloseFileSystem();
+    gex::bind_asset_memory_mapper(
+        +[](void *) -> gex::AssetMemoryView { return {mapped_bytes.data(), mapped_bytes.size() - 1}; });
+    idl_open_archive_file();
+    const bool mismatched =
+        gIDL && gIDL != mapped_bytes.data() && !gIDL[4] && gArchiveFreeMemoryMarker == allocations + 1;
+    CDIO_CloseFileSystem();
+    gex::bind_asset_memory_mapper(nullptr);
+    std::memcpy(kStrArchiveStartupAssetsIdlGex000Idl, saved_path.data(), saved_path.size());
+    return mapped && unmapped && copied && mismatched && !gIDL && gArchiveFreeMemoryMarker == allocations;
+}
+
 bool test_archive_io() {
     std::strcpy(kStrArchiveRuntimeLEVGex3LEV, "cdio-fixture\\GEX%.3d.LEV");
     constexpr char path[] = "cdio-fixture/GEX016.LEV";
@@ -750,8 +784,9 @@ int main(int argc, char **argv) {
                    stderr);
         return 2;
     }
-    return test_file_io() && test_archive_io() && test_unaligned_object_relocations() && test_unaligned_parallax() &&
-                   test_unaligned_background_frames() && test_glob_extras() && test_collision_block_lookup()
+    return test_file_io() && test_mapped_idl() && test_archive_io() && test_unaligned_object_relocations() &&
+                   test_unaligned_parallax() && test_unaligned_background_frames() && test_glob_extras() &&
+                   test_collision_block_lookup()
 #ifdef GEX_RENDERER_SOFTWARE
                    && test_indexed_rasterizer() && test_sprite_rasterizers_against_original() &&
                    test_textured_quad_rasterizers() && test_vram_upload_queue() && test_solid_rasterizer() &&

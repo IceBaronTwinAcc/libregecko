@@ -165,11 +165,15 @@ int main() {
             return 1;
         other[0] = asset;
         other[1] = second + 1;
+        good &= gex::find_glob(asset) == glob;
         auto *copy = gex::build_glob(other, asset);
         good &= copy != glob && gex::glob_frame(copy, 0, 0) != frame &&
                 gex::glob_frame(copy, 0, 0) == gex::glob_frame(copy, 1, 0) && resolves == iteration + 2;
+        good &= gex::find_glob(asset) == copy && gex::find_glob(copy) == copy && gex::find_glob(glob) == glob;
+        good &= gex::find_glob(asset) == copy && gex::find_glob(glob) == glob && gex::find_glob(asset) == copy;
         gex::release_sector_table(other);
-        good &= gex::build_glob(sectors, asset) == glob && gex::glob_frame(glob, 0, 0) == frame;
+        good &= gex::find_glob(asset) == glob && !gex::find_glob(copy) && gex::build_glob(sectors, asset) == glob &&
+                gex::glob_frame(glob, 0, 0) == frame;
     }
     gex::release_sector_table(sectors);
     good &=

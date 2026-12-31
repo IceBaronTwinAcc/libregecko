@@ -132,10 +132,10 @@ int gex_renderer_configured_width(int windowWidth, int windowHeight) {
         if (std::strcmp(aspectEnv, "auto") != 0) {
             double num = 0.0, den = 0.0;
             if (std::sscanf(aspectEnv, "%lf:%lf", &num, &den) == 2 && num > 0.0 && den > 0.0)
-                return clamp_viewport_width(static_cast<int>(std::lround(224.0 * num / den)));
+                return clamp_viewport_width(static_cast<int>(::lround(224.0 * num / den)));
             const double ratio = std::atof(aspectEnv);
             if (ratio > 0.5)
-                return clamp_viewport_width(static_cast<int>(std::lround(224.0 * ratio)));
+                return clamp_viewport_width(static_cast<int>(::lround(224.0 * ratio)));
         }
     }
     if (const GexSettings *settings = gex_settings_get()) {
@@ -145,7 +145,8 @@ int gex_renderer_configured_width(int windowWidth, int windowHeight) {
             return 398;
     }
     if (windowWidth > 0 && windowHeight > 0)
-        return clamp_viewport_width(static_cast<int>(std::lround(224.0 * static_cast<double>(windowWidth) / windowHeight)));
+        return clamp_viewport_width(
+            static_cast<int>(::lround(224.0 * static_cast<double>(windowWidth) / windowHeight)));
     return 320;
 }
 
@@ -217,9 +218,9 @@ void gex_renderer_begin_level_frame(int mapWidthFixed, int camXFixed, int minCam
     // Title (63), Results (68), pre-level transition loading cards, and static-backed
     // overworld transitions fill the full widescreen width with tiled static while
     // centering sprites/text/HUD.
-    const bool isWidescreenStaticScreen =
-        gLevelM1ExitLevelStateFlag != 0 || activeLevelIndex == 63 || activeLevelIndex == 68 ||
-        (activeLevelIndex == 55 && gGraphicsBackgroundPacketsReady != 0);
+    const bool isWidescreenStaticScreen = gLevelM1ExitLevelStateFlag != 0 || activeLevelIndex == 63 ||
+                                          activeLevelIndex == 68 ||
+                                          (activeLevelIndex == 55 && gGraphicsBackgroundPacketsReady != 0);
     // World maps / overworld hub (49..55) and other menu screens (64..69) stay
     // centered 4:3 even when their backing tilemap is wider than 320px.
     const bool isMapScreen = activeLevelIndex >= 49 && activeLevelIndex <= 55;

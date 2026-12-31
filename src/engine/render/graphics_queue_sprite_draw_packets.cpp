@@ -24,7 +24,7 @@ extern "C" void graphics_operation_primary(char *spriteData, int16_t originX, in
     ImageCacheEntry *tile = nullptr;
     DrawCacheEntry *cached = nullptr;
     if (table)
-        tile = gGobTextureCacheEntries + gex::signed_half_value(gex::archive_half(image + 18));
+        tile = gGobTextureCacheEntries + gex::signed_half_value(gex::archive_half(gex::cache_tag(image + 18)));
     else
         cached = gex::archive_half(image + 28) ? image_operation(image) : image_clean_one(image);
     const uint16_t clut = mode == 2 ? 0 : select_tile_clean_one(palette, paletteEncoding);

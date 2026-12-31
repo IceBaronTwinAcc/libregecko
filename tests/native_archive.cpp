@@ -8,7 +8,7 @@
 extern "C" {
 int FILE_Open(void *, void *, int);
 int FILE_ReadMaybeFromIDL(void *, void *, uint32_t);
-unsigned char *gIDL = nullptr;
+const unsigned char *gIDL = nullptr;
 char kStrArchiveRuntimeLEVGex3LEV[] = "LEV\\GEX%3d.LEV";
 }
 

@@ -2,6 +2,7 @@
 
 #include "gex/engine/archive_file.h"
 #include "gex/engine/fixed_arithmetic.h"
+#include "gex/engine/cache_tag.h"
 
 namespace gex {
 
@@ -19,7 +20,7 @@ inline SpriteImageHeader read_sprite_image_header(const unsigned char *image) {
             signed_word_value(archive_word(image + 8)),
             signed_word_value(archive_word(image + 12)),
             image[16],
-            signed_half_value(archive_half(image + 18)),
+            signed_half_value(archive_half(cache_tag(image + 18))),
             archive_half(image + 28) != 0};
 }
 

@@ -18,7 +18,7 @@ int compute_effective_music_volume() {
         return -10000;
     if (g_music_pause_fade_gain >= 256)
         return gMusicPlaybackVolume;
-    const int delta = static_cast<int>(std::lround(2000.0 * std::log10(g_music_pause_fade_gain / 256.0)));
+    const int delta = static_cast<int>(::lround(2000.0 * std::log10(g_music_pause_fade_gain / 256.0)));
     return std::max(-10000, gMusicPlaybackVolume + delta);
 }
 } // namespace

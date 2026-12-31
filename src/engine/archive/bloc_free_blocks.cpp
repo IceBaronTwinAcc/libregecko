@@ -5,6 +5,10 @@ extern "C" {
 void BLOC_FreeBlocks(unsigned char **levelDataArray) {
     if (levelDataArray == 0)
         return;
+    if (gex::is_mapped_sector_table(levelDataArray)) {
+        gex::release_sector_table(levelDataArray);
+        return;
+    }
     auto *sector = levelDataArray;
     while (*sector != 0) {
         *(gFreeBlockTable + gNumFreeDRAMBlocks) = *sector++;

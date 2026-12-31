@@ -5,19 +5,61 @@
 #include "gex/platform/fs.h"
 #include "gex/engine/glob_runtime.h"
 #include "gex/engine/script_images.h"
+#include "gex/engine/cache_tag.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <functional>
+#include <new>
+#include <unordered_map>
 
 namespace gex {
 namespace {
+using CacheTags = std::unordered_map<const unsigned char *, std::array<unsigned char, 2>>;
 struct SectorTableOwner {
     unsigned char **sectors;
     int count;
     SectorTableOwner *next;
+    const unsigned char *mapped;
+    uint32_t mapped_size;
+    CacheTags *cache_tags;
 };
 
 SectorTableOwner *sector_tables;
+uintptr_t mapped_lower = ~uintptr_t(0), mapped_upper;
+
+void include_mapping(const SectorTableOwner &owner) {
+    const auto first = reinterpret_cast<uintptr_t>(owner.mapped);
+    const auto span = owner.mapped_size - 2;
+    const auto last = first > ~uintptr_t(0) - span ? ~uintptr_t(0) : first + span;
+    mapped_lower = std::min(mapped_lower, first);
+    mapped_upper = std::max(mapped_upper, last);
+}
+
+unsigned char *mapped_cache_tag(const unsigned char *address) {
+    const auto location = reinterpret_cast<uintptr_t>(address);
+    if (location < mapped_lower || location > mapped_upper)
+        return const_cast<unsigned char *>(address);
+    for (auto *owner = sector_tables; owner; owner = owner->next) {
+        const auto base = reinterpret_cast<uintptr_t>(owner->mapped);
+        if (!owner->mapped || location < base || location - base > owner->mapped_size - 2)
+            continue;
+        if (!owner->cache_tags)
+            owner->cache_tags = new (std::nothrow) CacheTags;
+        if (!owner->cache_tags) {
+            gex_cdio_debug("Read-only archive cache-tag allocation failed\n");
+            gex_debug_break();
+            std::abort();
+        }
+        const auto found = owner->cache_tags->find(address);
+        if (found != owner->cache_tags->end())
+            return found->second.data();
+        return owner->cache_tags->emplace(address, std::array<unsigned char, 2>{{address[0], address[1]}})
+            .first->second.data();
+    }
+    return const_cast<unsigned char *>(address);
+}
 } // namespace
 
 unsigned char **allocate_sector_table(int count) {
@@ -36,9 +78,36 @@ unsigned char **allocate_sector_table(int count) {
     }
     std::fill_n(owner->sectors, slots, nullptr);
     owner->count = count;
+    owner->mapped = nullptr;
+    owner->mapped_size = 0;
+    owner->cache_tags = nullptr;
     owner->next = sector_tables;
     sector_tables = owner;
     return owner->sectors;
+}
+
+unsigned char **map_sector_table(const unsigned char *data, uint32_t size) {
+    const auto count = static_cast<int>((uint64_t{size} + retail_block_bytes - 1) / retail_block_bytes);
+    if (!data || !count || size < (uint64_t{static_cast<unsigned>(count)} + 1) * retail_block_word_bytes + 4)
+        return nullptr;
+    auto **table = allocate_sector_table(count);
+    if (!table)
+        return nullptr;
+    auto *owner = sector_tables;
+    owner->mapped = data;
+    owner->mapped_size = size;
+    include_mapping(*owner);
+    for (int i = 0; i < count; ++i)
+        table[i] = const_cast<unsigned char *>(data + static_cast<size_t>(i) * retail_block_bytes);
+    detail::cache_tag_mapper() = mapped_cache_tag;
+    return table;
+}
+
+bool is_mapped_sector_table(unsigned char **table) {
+    for (auto *owner = sector_tables; owner; owner = owner->next)
+        if (owner->sectors == table)
+            return owner->mapped != nullptr;
+    return false;
 }
 
 unsigned char **find_sector_table(const void *asset) {
@@ -67,8 +136,19 @@ void release_sector_table(unsigned char **table) {
     for (int i = 0; i < owner->count; ++i)
         unregister_script_image(owner->sectors[i]);
     *link = owner->next;
+    delete owner->cache_tags;
     gex_deallocate(table);
     gex_deallocate(owner);
+    bool has_mapping = false;
+    mapped_lower = ~uintptr_t(0);
+    mapped_upper = 0;
+    for (auto *remaining = sector_tables; remaining; remaining = remaining->next)
+        if (remaining->mapped) {
+            has_mapping = true;
+            include_mapping(*remaining);
+        }
+    if (!has_mapping)
+        detail::cache_tag_mapper() = nullptr;
 }
 
 void close_sector_tables() {

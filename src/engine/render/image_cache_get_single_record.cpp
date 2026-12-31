@@ -16,7 +16,7 @@ extern "C" DrawCacheEntry *image_clean_one(unsigned char *image) {
     auto *data = image + 20;
     if (!gex::archive_half(data))
         assert_fail(kStrGraphicsRuntimeEmptyImageP, static_cast<void *>(image));
-    auto *owner = image + 18;
+    auto *owner = gex::cache_tag(image + 18);
     const auto index = gex::signed_half_value(gex::archive_half(owner));
     if (index < -1 || index >= image_cache_slot_count) {
         assert_fail(kStrGraphicsRuntimeInvalidCacheSlotNumber, index);

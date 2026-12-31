@@ -1,4 +1,5 @@
 #include "gex/engine/block_requests.h"
+#include "gex/engine/cache_tag.h"
 #include "native_fixture_errors.h"
 
 #include <cstdio>
@@ -92,6 +93,48 @@ bool test_native_blocks() {
             ok &= gArchiveBlockLoadRequests[0].total == counts[i] && !reads && nblocksFree == 2;
         }
     }
+    reset();
+    static const unsigned char mapped_bytes[gex::retail_block_bytes + 19]{0xff, 0xff};
+    auto **mapped = gex::map_sector_table(mapped_bytes, sizeof(mapped_bytes));
+    ok &= mapped && gex::is_mapped_sector_table(mapped) && mapped[0] == mapped_bytes &&
+          mapped[1] == mapped_bytes + gex::retail_block_bytes && mapped[2] == nullptr && nblocksFree == 2;
+    auto *tag = gex::cache_tag(mapped_bytes);
+    ok &= tag != mapped_bytes && gex::archive_half(tag) == 0xffff;
+    gex::write_archive_half(tag, 123);
+    ok &= gex::cache_tag(mapped_bytes) == tag && gex::archive_half(gex::cache_tag(mapped_bytes)) == 123 &&
+          mapped_bytes[0] == 0xff && mapped_bytes[1] == 0xff && gex::cache_tag(bytes + 1) == bytes + 1;
+    for (unsigned i = 1; i <= 256; ++i)
+        gex::write_archive_half(gex::cache_tag(mapped_bytes + i * 2), static_cast<uint16_t>(i));
+    ok &= gex::cache_tag(mapped_bytes) == tag && gex::archive_half(tag) == 123;
+    auto **alias = gex::map_sector_table(mapped_bytes, sizeof(mapped_bytes));
+    ok &= alias != nullptr;
+    auto *alias_tag = gex::cache_tag(mapped_bytes);
+    ok &= alias_tag != tag && gex::archive_half(alias_tag) == 0xffff;
+    gex::write_archive_half(alias_tag, 456);
+    ok &= gex::archive_half(gex::cache_tag(mapped_bytes)) == 456 && gex::archive_half(tag) == 123;
+    BLOC_FreeBlocks(alias);
+    ok &= gex::cache_tag(mapped_bytes) == tag && gex::archive_half(tag) == 123;
+    static const unsigned char other_bytes[gex::retail_block_bytes + 19]{0x34, 0x12};
+    auto **other = gex::map_sector_table(other_bytes, sizeof(other_bytes));
+    ok &= other != nullptr;
+    auto *other_tag = gex::cache_tag(other_bytes);
+    ok &= gex::archive_half(other_tag) == 0x1234 && gex::cache_tag(mapped_bytes) == tag;
+    const auto ring_position = gNumFreeDRAMBlocks;
+    BLOC_FreeBlocks(mapped);
+    ok &= nblocksFree == 2 && gNumFreeDRAMBlocks == ring_position && !gex::find_sector_table(mapped_bytes) &&
+          gex::cache_tag(mapped_bytes) == mapped_bytes && gex::cache_tag(other_bytes) == other_tag;
+    BLOC_FreeBlocks(other);
+    static const unsigned char regions[128]{};
+    auto **left = gex::map_sector_table(regions, 24);
+    auto **right = gex::map_sector_table(regions + 64, 24);
+    ok &= left && right && gex::cache_tag(regions + 22) != regions + 22 &&
+          gex::cache_tag(regions + 23) == regions + 23 && gex::cache_tag(regions + 48) == regions + 48 &&
+          gex::cache_tag(regions + 86) != regions + 86 && gex::cache_tag(regions + 87) == regions + 87;
+    BLOC_FreeBlocks(left);
+    ok &= gex::cache_tag(regions) == regions && gex::cache_tag(regions + 64) != regions + 64;
+    BLOC_FreeBlocks(right);
+    ok &= gex::cache_tag(regions + 64) == regions + 64;
+    ok &= !gex::map_sector_table(mapped_bytes, 0) && !gex::map_sector_table(mapped_bytes, 8);
     gFreeBlockTable = nullptr;
     for (auto &request : gArchiveBlockLoadRequests)
         request = {};

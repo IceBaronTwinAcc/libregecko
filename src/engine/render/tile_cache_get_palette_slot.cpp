@@ -17,7 +17,7 @@ extern "C" unsigned short select_tile_clean_one(void *palette, VramPixelEncoding
         return 0;
     }
     auto *header = static_cast<unsigned char *>(palette) - 4;
-    auto *owner = header + 2;
+    auto *owner = gex::cache_tag(header + 2);
     const auto index = gex::signed_half_value(gex::archive_half(owner));
     const bool large = header[0] != 0;
     auto *head = large ? &gGraphicsDrawCacheClearTableSlot5 : &gGraphicsDrawCacheClearTable;

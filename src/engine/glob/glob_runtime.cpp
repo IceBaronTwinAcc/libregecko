@@ -6,9 +6,13 @@
 #include "gex/platform/fs.h"
 
 #include <cstdlib>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <new>
+#include <type_traits>
 #include <unordered_map>
+#include <vector>
 
 extern "C" {
 void assert_fail(const char *, ...);
@@ -18,30 +22,42 @@ void gob_resolve_extra_texture_materials(unsigned char *);
 namespace {
 enum class Kind { glob, frame, extra, frame_links, hit_boxes, contour, hotspots, array };
 struct AllocationKey {
-    unsigned char **sectors;
     const unsigned char *asset;
     Kind kind;
 
     bool operator==(const AllocationKey &other) const {
-        return sectors == other.sectors && asset == other.asset && kind == other.kind;
+        return asset == other.asset && kind == other.kind;
     }
 };
 struct AllocationHash {
     size_t operator()(const AllocationKey &key) const {
         const std::hash<const void *> hash;
-        return hash(key.sectors) ^ (hash(key.asset) << 1) ^ static_cast<size_t>(key.kind);
+        return (hash(key.asset) << 1) ^ static_cast<size_t>(key.kind);
     }
 };
-std::unordered_map<AllocationKey, void *, AllocationHash> allocation_index;
-struct Allocation {
-    Allocation *next;
-    unsigned char **sectors;
-    const unsigned char *asset;
-    Kind kind;
-    void *data;
-    void (*destroy)(void *);
+struct alignas(std::max_align_t) Slab {
+    Slab *next;
+    size_t used, capacity;
 };
-Allocation *allocations;
+struct Runtime {
+    Runtime *next;
+    unsigned char **sectors;
+    Slab *slabs;
+    std::unordered_map<AllocationKey, void *, AllocationHash> index;
+    std::vector<Glob *> globs;
+};
+Runtime *runtimes;
+constexpr size_t glob_cache_slots = 256;
+struct CachedGlob {
+    const void *address;
+    Glob *glob;
+};
+CachedGlob glob_cache[glob_cache_slots];
+
+void clear_glob_cache() {
+    for (auto &entry : glob_cache)
+        entry = {};
+}
 
 [[noreturn]] void invalid(const char *message) {
     assert_fail("%s", message);
@@ -49,28 +65,53 @@ Allocation *allocations;
     std::abort();
 }
 
-template <class T> void destroy(void *data) {
-    delete[] static_cast<T *>(data);
+Runtime *runtime_for(unsigned char **sectors) {
+    for (auto *runtime = runtimes; runtime; runtime = runtime->next)
+        if (runtime->sectors == sectors)
+            return runtime;
+    return nullptr;
 }
 
 template <class T> T *allocate(unsigned char **sectors, const unsigned char *asset, Kind kind, size_t count = 1) {
-    auto *data = new (std::nothrow) T[count]{};
-    if (!data)
-        invalid("GLOB runtime allocation failed");
-    auto *owner = new (std::nothrow) Allocation{allocations, sectors, asset, kind, data, destroy<T>};
-    if (!owner) {
-        delete[] data;
-        invalid("GLOB runtime ownership allocation failed");
+    static_assert(std::is_trivially_destructible<T>::value, "GLOB arena records must be trivially destructible");
+    if (count > SIZE_MAX / sizeof(T))
+        invalid("GLOB runtime allocation size overflow");
+    auto *runtime = runtime_for(sectors);
+    if (!runtime) {
+        runtime = new (std::nothrow) Runtime{runtimes, sectors, nullptr, {}, {}};
+        if (!runtime)
+            invalid("GLOB runtime ownership allocation failed");
+        runtimes = runtime;
     }
-    allocations = owner;
+    const size_t bytes = count ? count * sizeof(T) : sizeof(T);
+    auto *slab = runtime->slabs;
+    size_t offset = slab ? (slab->used + alignof(T) - 1) & ~(alignof(T) - 1) : 0;
+    if (!slab || offset > slab->capacity || bytes > slab->capacity - offset) {
+        const size_t capacity = bytes > 4096 ? bytes : 4096;
+        if (capacity > SIZE_MAX - sizeof(Slab))
+            invalid("GLOB runtime allocation size overflow");
+        auto *storage = std::malloc(sizeof(Slab) + capacity);
+        if (!storage)
+            invalid("GLOB runtime allocation failed");
+        slab = new (storage) Slab{runtime->slabs, 0, capacity};
+        runtime->slabs = slab;
+        offset = 0;
+    }
+    auto *data = reinterpret_cast<T *>(reinterpret_cast<unsigned char *>(slab) + sizeof(Slab) + offset);
+    for (size_t i = 0; i < count; ++i)
+        new (data + i) T{};
+    slab->used = offset + bytes;
     if (asset)
-        allocation_index.emplace(AllocationKey{sectors, asset, kind}, data);
+        runtime->index.emplace(AllocationKey{asset, kind}, data);
     return data;
 }
 
 template <class T> T *existing(unsigned char **sectors, const unsigned char *asset, Kind kind) {
-    const auto found = allocation_index.find({sectors, asset, kind});
-    return found == allocation_index.end() ? nullptr : static_cast<T *>(found->second);
+    auto *runtime = runtime_for(sectors);
+    if (!runtime)
+        return nullptr;
+    const auto found = runtime->index.find({asset, kind});
+    return found == runtime->index.end() ? nullptr : static_cast<T *>(found->second);
 }
 
 unsigned char *reference(unsigned char **sectors, const unsigned char *field) {
@@ -200,6 +241,9 @@ Glob *gex::build_glob(unsigned char **sectors, const unsigned char *asset) {
     if (auto *result = existing<Glob>(sectors, asset, Kind::glob))
         return result;
     auto *result = allocate<Glob>(sectors, asset, Kind::glob);
+    // Different archives can register the same packed address with distinct ownership.
+    clear_glob_cache();
+    runtime_for(sectors)->globs.push_back(result);
     result->asset = asset;
     result->sectors = sectors;
     result->gxlob_version = archive_word(asset + 8);
@@ -236,9 +280,16 @@ Glob *gex::build_glob(unsigned char **sectors, const unsigned char *asset) {
 }
 
 Glob *gex::find_glob(const void *address) {
-    for (auto *owner = allocations; owner; owner = owner->next)
-        if (owner->kind == Kind::glob && (owner->asset == address || owner->data == address))
-            return static_cast<Glob *>(owner->data);
+    const auto key = reinterpret_cast<std::uintptr_t>(address);
+    auto &cached = glob_cache[((key >> 4) ^ (key >> 12)) & (glob_cache_slots - 1)];
+    if (cached.glob && cached.address == address)
+        return cached.glob;
+    for (auto *runtime = runtimes; runtime; runtime = runtime->next)
+        for (auto *glob : runtime->globs)
+            if (glob->asset == address || glob == address) {
+                cached = {address, glob};
+                return glob;
+            }
     return nullptr;
 }
 
@@ -251,19 +302,20 @@ GXObFrame *gex::glob_frame(Glob *glob, int32_t group, int32_t index) {
 }
 
 void gex::release_glob_runtime(unsigned char **sectors) {
-    auto **link = &allocations;
-    while (*link) {
-        auto *owner = *link;
-        if (owner->sectors != sectors) {
-            link = &owner->next;
-            continue;
-        }
-        *link = owner->next;
-        if (owner->asset)
-            allocation_index.erase({owner->sectors, owner->asset, owner->kind});
-        owner->destroy(owner->data);
-        delete owner;
+    auto **link = &runtimes;
+    while (*link && (*link)->sectors != sectors)
+        link = &(*link)->next;
+    if (!*link)
+        return;
+    clear_glob_cache();
+    auto *runtime = *link;
+    *link = runtime->next;
+    for (auto *slab = runtime->slabs; slab;) {
+        auto *next = slab->next;
+        std::free(slab);
+        slab = next;
     }
+    delete runtime;
 }
 
 unsigned char *gex::first_glob_script_set(const void *address) {

@@ -7,7 +7,7 @@ enum class ArchiveMode { Closed, LooseFiles, PackedFile, MemoryImage };
 
 struct ArchiveDirectory {
     int32_t count;
-    void *entries;
+    const void *entries;
     void *handle;
     ArchiveMode mode;
 };

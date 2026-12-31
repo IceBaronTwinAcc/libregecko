@@ -37,6 +37,288 @@ No retail game files or extracted data tables are required to build LibreGecko. 
 
 ## Building
 
+### Experimental Atari Jaguar Demo (Not Playable Yet)
+
+Development of this experimental port is paused. Its sources and verification
+tooling are retained for possible future work.
+
+The initial Jaguar setup uses RetroHQ's modern GNU toolchain, not the historical
+`m68k-aout` compiler in `cubanismo/jaguar-sdk`. It builds `m68k-jaguar-elf`
+(68000) and `jrisc-elf` (GPU/DSP, including separate DSP runtime multilibs)
+C and C++ compilers. The linked soundless demo runs the original first Graveyard
+level, with live gameplay and controller input, from a private development
+cartridge. It remains far below playable speed: approximately 1.56-2.05 game ticks
+per second on the verified stock-clock BigPEmu routes, not the intended 30 Hz. It is not a finished
+port, a normal bootable cartridge, or a hardware-tested release.
+
+On Linux, provide a host C/C++ compiler, GNU Make, Git, Bison, Flex, Texinfo,
+and GMP/MPFR/MPC development libraries. CMake, Ninja, and Python 3 are needed
+for the standalone smoke fixture:
+
+```sh
+JOBS=4 sh tools/build_jaguar_sdk.sh
+export TMPDIR="${GEX_JAGUAR_SDK:-$PWD/bin/Jaguar/SDK}/tmp"
+cmake -S tests/jaguar_sdk -B bin/Jaguar/sdk-smoke -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/jaguar.cmake" -DCMAKE_BUILD_TYPE=MinSizeRel
+cmake --build bin/Jaguar/sdk-smoke
+ctest --test-dir bin/Jaguar/sdk-smoke --output-on-failure --no-tests=error
+```
+
+Sources, build directories, compiler temporary files, logs, and installed tools
+stay under `bin/Jaguar/SDK`. Set `GEX_JAGUAR_SDK` in the environment for both
+the builder and CMake to use another SDK location; CMake also accepts
+`-DGEX_JAGUAR_SDK=/absolute/path`. Builds are incremental; keep the same host
+compiler and flags when reusing an SDK build directory. The builder selects
+a pre-C++20 host default for compatibility with the pinned GCC's libcody;
+this does not restrict the target C++ language version.
+
+The source revisions are pinned from the upstream `jrisc` branches:
+
+| Component | Source | Revision |
+| --- | --- | --- |
+| Binutils | [RetroHQ/jrisc-binutils-gdb](https://github.com/RetroHQ/jrisc-binutils-gdb/tree/jrisc) | `279e4129cb1ca843009504f225dbb87f0339f333` |
+| GCC | [RetroHQ/jrisc-gcc](https://github.com/RetroHQ/jrisc-gcc/tree/jrisc) | `385bf10be63e2c8081321386ac20cb5c77cebefe` |
+
+These GNU tools use GPL licensing, including GPL-3.0-or-later components.
+The installed Jaguar startup/support code and libgcc carry the GCC Runtime
+Library Exception where specified by their source headers; linker script
+templates carry their own permissive notices. Keep the upstream license
+texts with any redistributed tools or runtime components. The setup downloads
+sources into the ignored SDK directory rather than vendoring them into git.
+
+The base builder installs compiler front ends, libgcc, and minimal Jaguar
+startup/memory/core helpers. The fixture verifies freestanding C++17 language
+support, C interoperability, both GPU/DSP kernels, and cartridge code versus
+writable RAM placement. The layout test does not execute guest code; the
+separate emulator runner below verifies actual CPU/GPU/DSP execution.
+
+The fixture emits `sdk-smoke.elf`, a linker map, and `sdk-smoke.bin`.
+The `.bin` is a **headerless payload** linked at cartridge address `0x802000`,
+with initialized data copied to `0x4000` in RAM. It is not a bootable cartridge
+ROM or a game release. The CTest check inspects the actual ELF and raw payload,
+including GPU/DSP local-RAM destinations and embedded initialization images;
+it never tries to execute the cross-compiled binary on the host.
+
+For the game cross-build, first install the size-optimized embedded
+runtime. This downloads checksum-verified newlib 4.6.0.20260123 from
+[Sourceware](https://sourceware.org/pub/newlib/) and builds matching libstdc++
+from the pinned GCC source, without threads, exceptions, timezone data, or
+floating-point printf support:
+
+```sh
+JOBS=4 sh tools/build_jaguar_runtime.sh
+cmake -S . -B bin/Jaguar/Debug -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/jaguar.cmake" -DCMAKE_BUILD_TYPE=MinSizeRel
+cmake --build bin/Jaguar/Debug --target gex_jaguar
+```
+
+`Gex.elf` and `Gex.bin` contain no retail assets. The separate private cartridge
+contains the user's executable metadata and game files. The PAL maps immutable
+archive data from ROM; writable resources retain a 68-block archive pool.
+Texture pages use ROM views or bounded copy-on-write RAM storage. The V4 atlas
+also indexes raw pages independently of palette and tint, reusing existing
+cartridge bytes or adding raw-only pages without four converted bitmap views.
+The DSP resolves uploads against this index using a fingerprint followed by
+complete word comparison; a fingerprint alone never authorizes a ROM mapping.
+Partial uploads can return completed pages to ROM after either CPU or DSP
+conversion, while replaced native pages remain alive until their displayed
+frame finishes. Lookup services VBlank restoration between bounded rows,
+index steps, and collision candidates. The Object
+Processor scans out native indexed and RGB16 assets, and the GPU rasterizes exact
+fallback regions using GPU-local command snapshots. The DSP prunes covered native
+objects and finalizes display lists, servicing VBlank header restoration between
+bounded preparation steps. It also converts writable texture uploads and ROM
+copy-on-write pages, checking for VBlank restoration before each bounded row of
+at most eight words. This does not establish an SFX voice budget.
+Paired vertical branches skip inactive groups of eight bitmaps without
+reordering draws. Screen-edge tiles can retain aligned ROM views by padding
+only texels that the viewport clips. Packed 4-bit GPU sprites support horizontal
+and vertical mirroring without the general rasterizer; packed writes stay within
+the selected 16-pixel coverage blocks. The fixed-size native atlas cache uses
+alternate buckets and retains decoded bitmap metadata without additional RAM.
+Shaded GPU palettes can be reused within one dispatch, while texture pages are
+immutable. A bounded 8 KiB command cache reuses unchanged cartridge-backed native
+objects, including translations, and invalidates overlapping texture or palette uploads.
+The 512-command GPU queue uses 56-byte commands with original 16-bit triangle
+vertices, saving 12 KiB without reducing capacity. The Blitter clears the back
+framebuffer in phrase mode at normal bus priority. Previous-frame fallback
+coverage schedules an early GPU pass while the CPU prepares native objects;
+newly needed blocks use a second, disjoint pass. Both passes replay the complete
+current scene in order. Native pruning uses current coverage, not the scheduling
+hint, and all work finishes before the next game tick. Coverage buffers have
+explicit GPU-compatible longword alignment. The reported `gpu_wait` is the
+remaining wait after CPU preparation, not total GPU busy time.
+The core and PAL use `-O3`; the private filesystem starts at cartridge offset
+`0xb0000`, leaving the existing program-overlap guard and 6 MiB cartridge limit intact.
+Each RISC kernel has a bounded local stack
+and a guarded 1 KiB main-RAM stack. The 68000 has a separate 16 KiB stack;
+allocation above `0x1fc000` fails.
+
+A 90-tick headless route has verified actual Right/A-button input, jumping,
+landing, camera movement, and allocation below the 2 MiB limit. This is not a
+whole-level memory proof. Its heap peak is `0x1c04f4`, leaving 244,492 bytes below
+the allocation ceiling, not a measurement of live allocations. The normal route
+averages approximately 2.05 game ticks per second in stock-clock BigPEmu 1.221;
+it is not playable. CPU scene preparation and GPU fallback rasterization remain
+major performance blockers. Independent validation of all 90 input-route frames
+compares every pixel to a separately rasterized full scene; native views do not
+relax pixel comparisons.
+
+A fixed 2 KiB exact-pointer-to-GLOB cache avoids repeated linear lookups. Registering
+or releasing an archive's GLOBs invalidates it, preserving ownership and lookup
+precedence when different archives share packed bytes. The measured lookup time
+on the short profiling route fell from 18.5 to 3.3 milliseconds per tick.
+Atlas invalidation accumulates exact 8-word-by-16-row pixel-page dependencies and
+16-word-by-one-row palette dependencies in 4.5 KiB of dirty bitmaps. The next
+eligible atlas sample invalidates affected entries before reading them, scanning
+the cache once for the accumulated uploads rather than once per upload. Palette
+updates do not invalidate neighboring palette rows. Command-cache invalidation
+remains immediate, with equivalent vertical and palette early-outs. On the same
+short profiling route, the complete tick fell from 515.5 to 485.5 milliseconds;
+this is not a playable frame rate. A checked mapped-address envelope avoids
+archive/tag lookups for addresses outside all read-only mappings, using eight
+bytes of target metadata. Addresses inside the envelope still require exact
+owner-range checks, and releasing an owner recomputes the bounds. Mapped-tag work
+fell from 16.5 to 5.6 milliseconds per tick. An additional 1 KiB pointer-cache
+experiment did not improve the complete tick and was removed.
+The corrected horizontal display origin exposes all 320 logical columns.
+The complete 320-by-224 physical image matches the framebuffer under the existing
+RGB16 quantization, without discarding the formerly clipped right edge.
+
+The one-level cartridge now uses the normal exit/free/load/enter lifecycle to
+restart the first level after death or a requested level change, without loading
+the unavailable hub or game-over sequence. A 1,200-tick controller stress route
+captured all 1,200 frames and crossed two natural deaths, returning the player and
+camera to the starting area and restoring three hit points on each restart.
+The archive pool returned to seven
+free blocks near the start of all three visits. Its heap high-water mark was
+`0x1c8c54`, leaving 209,836 bytes below the allocation ceiling; this is not a
+live-allocation or indefinite leak-freedom measurement. The longer route averages
+approximately 1.56 game ticks per second. Actual level completion and the entire
+level's memory requirements remain unverified; this is still not a playable demo.
+
+Newlib is a collection of file-specific licenses, including BSD-style and
+other permissive notices, not a single blanket license. Preserve its complete
+`COPYING.NEWLIB` and applicable file-level notices before redistributing any
+runtime or linked artifact. Libstdc++ has the GCC Runtime Library Exception
+where specified upstream.
+
+#### Headless Jaguar Emulator
+
+For local development, extract the official Linux x64 BigPEmu 1.221 package
+from [the author's download page](https://www.richwhitehouse.com/jaguar/index.php?content=download)
+under `bin/Jaguar/BigPEmu/`, preserving the package's `bigpemu/` directory.
+Use `GEX_BIGPEMU=/absolute/path/to/bigpemu` for another installation.
+BigPEmu is an external, non-commercial-use testing tool, not a game dependency;
+do not vendor it or include it in LibreGecko releases. Preserve its unmodified
+`ReadMe.txt`, copyright notices, and third-party licenses.
+
+```sh
+sh tools/run_jaguar_headless.sh
+# Or pass a supported homebrew image as the first argument.
+sh tools/run_jaguar_headless.sh /absolute/path/to/demo.abs
+```
+
+The launcher requires Xvfb, `xvfb-run`, and `xauth`. It creates a private X11
+display, forces SDL's X11/dummy-audio drivers, removes inherited X11, Wayland,
+and desktop D-Bus connections, and uses an isolated runtime directory.
+Configuration, temporary files, and emulator user data stay under `bin/Jaguar/`.
+The native/Wine isolation regression tests also deliberately supply desktop
+connection variables and verify that the launched process instead reaches
+only the private 640x480 X server. They run in the SDK CTest suite when the
+host has `xwininfo`, `xvfb-run`, and `xauth`. Starting the emulator without an
+image verifies the emulator frontend only, not the SDK payload or game.
+
+The official Linux 1.221 package cannot compile the read-only execution probe
+with its bundled scripting toolchain. As a development-tool workaround,
+extract the official Windows 1.221 package under
+`bin/Jaguar/BigPEmu/Windows/` and provide Wine. The runner compiles its own
+probe with that external tool under the same isolated X server policy, then
+executes the portable probe module in **native Linux BigPEmu**:
+
+```sh
+SDL_AUDIODRIVER=dummy python3 tests/jaguar_sdk/run_emulator.py bin/Jaguar/sdk-smoke
+```
+
+Use `--compiler-emulator /absolute/path/to/BigPEmu.exe` for another compiler
+installation, or `--compiled-probe /absolute/path/to/libregecko_probe.bigpcvm`
+to reuse a module compiled for the current fixture's symbol addresses.
+The runner requires a fresh guest report with CPU/GPU/DSP results `48/22/22`
+and both coprocessors stopped; it does not modify guest state or accelerate
+the emulated hardware. Compilation/execution logs remain in the fixture
+build directory. `GEX_BIGPEMU_CONFIG` overrides the launcher's configuration
+file, including relative paths. Neither emulator package nor its scripting
+runtime belongs in game releases.
+
+#### Private First-Level Cartridge
+
+Put locally supplied `GEX.exe`, `IDL/GEX000.IDL`, `LEV/GEX001.LEV`,
+`LEV/GEX002.LEV`, and `LEV/GEX008.LEV` under `bin/Jaguar/Assets`, preserving the
+directories. Do not commit or distribute these files, captured textures, or
+the resulting cartridge. All generated private assets must remain under the
+ignored `bin/Jaguar/` directory.
+
+```sh
+python3 tools/pack_jaguar_demo.py --assets bin/Jaguar/Assets \
+  --program bin/Jaguar/Debug/Gex.bin --output bin/Jaguar/Debug/Gex-private.rom
+SDL_AUDIODRIVER=dummy python3 tests/jaguar_sdk/run_game.py bin/Jaguar/Debug \
+  --frames 3 --timeout 180 --capture-textures
+python3 tools/pack_jaguar_textures.py \
+  --captures bin/Jaguar/Debug/texture-dumps --output bin/Jaguar/Debug/textures.op
+python3 tools/pack_jaguar_demo.py --assets bin/Jaguar/Assets \
+  --program bin/Jaguar/Debug/Gex.bin --textures bin/Jaguar/Debug/textures.op \
+  --output bin/Jaguar/Debug/Gex-private.rom
+SDL_AUDIODRIVER=dummy python3 tests/jaguar_sdk/run_game.py bin/Jaguar/Debug \
+  --frames 90 --timeout 240 --exercise-input --capture-textures
+```
+
+The optional texture atlas replaces whole-archive nibble-swapped mirrors with
+validated cartridge-native views in all four flip orientations. Frequently used
+views can use exact fixed 4-bit palettes without color quantization; RGB16 views
+remain available for alignment and color fallbacks. Texture capture observes live asset data,
+not prerecorded game frames or gameplay states. Unseen assets retain exact
+fallback rendering. Rebuild the atlas and repack after longer capture runs to
+cover more animation frames.
+
+`--capture-raw-pages` separately saves the latest retained RAM texture pages
+under `raw-page-dumps/`, including pages not sampled by eligible native draws.
+It reads guest memory without changing game state. Both capture modes preserve
+their files on failure as well as success. Keep separate capture directories
+when extending coverage: a later capture replaces the same numbered files.
+Raw-only captures can be added without expanding the converted-view set:
+
+```sh
+SDL_AUDIODRIVER=dummy python3 tests/jaguar_sdk/run_game.py bin/Jaguar/Debug \
+  --frames 300 --timeout 900 --stress-input --capture-raw-pages
+python3 tools/pack_jaguar_textures.py \
+  --captures bin/Jaguar/Debug/texture-dumps \
+  --raw-captures bin/Jaguar/Debug/raw-page-dumps --output bin/Jaguar/Debug/textures.op
+```
+
+Repack the private cartridge after rebuilding its atlas. Additional
+`--raw-captures` directories are merged and deduplicated. Cartridge capacity,
+heap bounds, and exact rendering checks remain unchanged; observing one route
+does not establish coverage of the entire level.
+
+To require repeated natural-death recovery rather than merely reaching a frame
+count:
+
+```sh
+SDL_AUDIODRIVER=dummy python3 tests/jaguar_sdk/run_game.py bin/Jaguar/Debug \
+  --frames 1200 --timeout 3600 --stress-input --expect-restarts 2
+```
+
+The restart check observes live first-level gameplay with restored hit points;
+it does not inject player state or change the rendering comparisons.
+
+For the independent pixel check, configure with
+`-DGEX_JAGUAR_VALIDATE_OBJECTS=ON`, rebuild and repack, then run `run_game.py`
+with `--frames 3 --compare-reference`. Return that option to `OFF`, rebuild
+and repack before measuring normal performance. Both modes use the same
+isolated headless launcher, silent audio, and stock emulator clocks. The game
+runner saves both a reconstructed framebuffer and an actual emulator-window
+capture inside the build directory.
+
 ### Optional bgfx Renderer
 
 Enable bgfx in a fresh desktop, UWP, Android, or WebAssembly build directory:

@@ -11,7 +11,8 @@ void assert_fail(const char *, ...);
 
 extern "C" void image_cache_release_draw_entry(char *palette) {
     auto *header = reinterpret_cast<unsigned char *>(palette) - 4;
-    const auto index = gex::signed_half_value(gex::archive_half(header + 2));
+    auto *tag = gex::cache_tag(header + 2);
+    const auto index = gex::signed_half_value(gex::archive_half(tag));
     if (index < 0)
         return;
     const bool large = header[0] != 0;
@@ -24,5 +25,5 @@ extern "C" void image_cache_release_draw_entry(char *palette) {
     }
     auto *cache = large ? gGraphicsDrawCacheClearTableSlot2 : gGraphicsDrawCacheClearTableSlot3;
     cache[index].owner = nullptr;
-    gex::write_archive_half(header + 2, 0xffff);
+    gex::write_archive_half(tag, 0xffff);
 }

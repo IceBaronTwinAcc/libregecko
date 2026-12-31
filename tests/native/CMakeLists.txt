@@ -58,6 +58,28 @@ target_compile_definitions(native-retail-data PRIVATE GEX_NATIVE_RETAIL_PROBE)
 add_executable(native-dc-textures "${port}/tests/dreamcast_texture_memory.cpp"
     "${port}/src/platform/dreamcast/texture_memory.cpp")
 add_executable(native-dc-audio "${port}/tests/dreamcast_audio_gain.cpp")
+add_executable(native-jaguar-textures "${port}/tests/jaguar_textures.cpp"
+    "${port}/src/platform/jaguar/texture_memory.cpp" "${port}/src/platform/jaguar/render_kernel.c")
+set_source_files_properties("${port}/src/platform/jaguar/render_kernel.c" PROPERTIES
+    LANGUAGE CXX COMPILE_DEFINITIONS
+    "main=jaguar_raster;pages=gpu_pages;draws=gpu_draws;draw_count=gpu_draw_count;framebuffer=gpu_framebuffer;object_list=gpu_object_list;coverage=gpu_coverage")
+target_include_directories(native-jaguar-textures PRIVATE "${port}/include")
+target_compile_features(native-jaguar-textures PRIVATE cxx_std_17)
+add_executable(native-jaguar-cartridge "${port}/tests/jaguar_cartridge.cpp"
+    "${port}/src/platform/jaguar/cartridge.cpp")
+target_compile_features(native-jaguar-cartridge PRIVATE cxx_std_17)
+add_executable(native-jaguar-runtime "${port}/tests/jaguar_runtime.cpp")
+target_include_directories(native-jaguar-runtime PRIVATE "${port}/include")
+target_compile_features(native-jaguar-runtime PRIVATE cxx_std_17)
+add_executable(native-jaguar-objects "${port}/tests/jaguar_objects.cpp"
+    "${port}/src/platform/jaguar/object_processor.cpp" "${port}/src/platform/jaguar/cartridge.cpp")
+target_include_directories(native-jaguar-objects PRIVATE "${port}/include")
+target_compile_features(native-jaguar-objects PRIVATE cxx_std_17)
+add_executable(native-jaguar-atlas "${port}/tests/jaguar_atlas.cpp"
+    "${port}/src/platform/jaguar/native_atlas.cpp" "${port}/src/platform/jaguar/texture_memory.cpp")
+target_include_directories(native-jaguar-atlas PRIVATE "${port}/include")
+target_compile_features(native-jaguar-atlas PRIVATE cxx_std_17)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 target_compile_features(native-dc-audio PRIVATE cxx_std_17)
 target_include_directories(native-dc-textures PRIVATE "${port}/include")
 target_compile_features(native-dc-textures PRIVATE cxx_std_17)
@@ -90,6 +112,14 @@ endforeach()
 enable_testing()
 add_test(NAME native-dc-textures COMMAND native-dc-textures)
 add_test(NAME native-dc-audio COMMAND native-dc-audio)
+add_test(NAME native-jaguar-textures COMMAND native-jaguar-textures)
+add_test(NAME native-jaguar-cartridge COMMAND native-jaguar-cartridge)
+add_test(NAME native-jaguar-runtime COMMAND native-jaguar-runtime)
+add_test(NAME native-jaguar-objects COMMAND native-jaguar-objects)
+add_test(NAME native-jaguar-atlas COMMAND "${Python3_EXECUTABLE}"
+    "${port}/tests/jaguar_sdk/test_atlas.py" "$<TARGET_FILE:native-jaguar-atlas>")
+set_tests_properties(native-jaguar-atlas PROPERTIES
+    ENVIRONMENT "PYTHONPYCACHEPREFIX=${CMAKE_BINARY_DIR}/pycache;SDL_AUDIODRIVER=dummy")
 add_test(NAME native-script-callbacks COMMAND native-script-callbacks)
 add_test(NAME native-runtime COMMAND native-runtime)
 add_test(NAME native-vram COMMAND native-vram)

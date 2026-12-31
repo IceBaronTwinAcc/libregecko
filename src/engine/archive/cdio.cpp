@@ -11,7 +11,7 @@ extern "C" {
 int CDIO_CloseDirectory(Directory *dir) {
     if (dir->mode == gex::ArchiveMode::PackedFile) {
         CDIO_FileClose(dir->handle);
-        free_memory(dir->entries);
+        free_memory(const_cast<void *>(dir->entries));
     }
     *dir = {};
     return 0;
@@ -37,9 +37,7 @@ void CDIO_CloseFileSystem(void) {
         }
         nFileHandles = 0;
     }
-    if (gIDL)
-        free_memory(gIDL);
-    gIDL = 0;
+    idl_close_archive_file();
 }
 }
 
@@ -78,8 +76,9 @@ int CDIO_ReadFileTables(FileTables *tables) {
     gArchiveCurrentFileSize = gex::archive_word(count);
     tableSize = (gArchiveCurrentFileSize + 1) * gex::archive_entry_bytes;
     tables->count = gArchiveCurrentFileSize;
-    tables->entries = MEM_AllocMem(tableSize);
-    CDIO_FileRead(tables->handle, tables->entries, tableSize);
+    auto *entries = MEM_AllocMem(tableSize);
+    CDIO_FileRead(tables->handle, entries, tableSize);
+    tables->entries = entries;
     return 1;
 }
 }

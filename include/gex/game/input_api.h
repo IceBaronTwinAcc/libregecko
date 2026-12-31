@@ -8,7 +8,7 @@ namespace {
 struct PadActions {
     unsigned char held[15];
     unsigned char just_pressed[15];
-    int direction;
+    alignas(4) int direction;
 };
 } // namespace
 

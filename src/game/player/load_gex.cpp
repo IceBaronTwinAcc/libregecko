@@ -13,7 +13,7 @@ extern "C" void LoadGex(void) {
     if (gScriptCurrentGlob == 0) {
         draw_cache_clear(1);
         TracePrintf_Debug(kStrArchiveStartupAssetsLoadingGxData);
-        BLOC_LoadBlocks(gArchiveIdlDirectory, 2, &gArchiveCurrentObjectLoadBuffer, &pGlobOffset);
+        BLOC_LoadReadOnlyBlocks(gArchiveIdlDirectory, 2, &gArchiveCurrentObjectLoadBuffer, &pGlobOffset);
         GEX_IsResolving = 1;
     }
 }

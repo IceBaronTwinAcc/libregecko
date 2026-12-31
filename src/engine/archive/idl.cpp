@@ -5,6 +5,18 @@
 #include "gex/engine/block_requests.h"
 #include "gex/engine/image_cache.h"
 #include "gex/game/globals.h"
+#include "gex/platform/fs.h"
+
+namespace {
+void *owned_idl_image;
+}
+
+extern "C" void idl_close_archive_file(void) {
+    if (owned_idl_image)
+        free_memory(owned_idl_image);
+    owned_idl_image = nullptr;
+    gIDL = nullptr;
+}
 
 // --- idl_free ---
 extern "C" {
@@ -25,12 +37,19 @@ extern "C" void IDL_Free() {
 extern "C" char kStrArchiveStartupAssetsIdlGex000Idl[];
 
 extern "C" int idl_open_archive_file(void) {
+    idl_close_archive_file();
     gArchiveIdlDirectory->count = 0;
     gArchiveIdlDirectory->mode = gex::ArchiveMode::LooseFiles;
     void *idlFileHandle = CDIO_FileOpen(kStrArchiveStartupAssetsIdlGex000Idl);
     int idlFileSize = CDIO_FileSize(idlFileHandle);
-    gIDL = static_cast<unsigned char *>(MEM_AllocMem(idlFileSize));
-    CDIO_FileRead(idlFileHandle, gIDL, idlFileSize);
+    const auto mapped = gex::map_asset_memory(idlFileHandle);
+    if (mapped.data && mapped.size == static_cast<std::uint32_t>(idlFileSize)) {
+        gIDL = mapped.data;
+    } else {
+        owned_idl_image = MEM_AllocMem(idlFileSize);
+        CDIO_FileRead(idlFileHandle, owned_idl_image, idlFileSize);
+        gIDL = static_cast<const unsigned char *>(owned_idl_image);
+    }
     CDIO_FileClose(idlFileHandle);
     return 1;
 }

@@ -5,6 +5,7 @@
 #include "gex/engine/perf_overlay.h"
 #include "gex/engine/block_requests.h"
 #include "gex/engine/glob_runtime.h"
+#include "gex/engine/cache_tag.h"
 #include "gex/engine/globals.h"
 #include "gex/game/input_api.h"
 #include "gex/game/object.h"
@@ -163,7 +164,7 @@ void gex::menu::cache_pause_font(GXObject &title_font) {
                 return;
             }
             // The archive data can contain live cache indices written by the title screen.
-            gex::write_archive_half(extra.image + 18, 0xffffu);
+            gex::write_archive_half(gex::cache_tag(extra.image + 18), 0xffffu);
             if (extra.palette)
                 gex::write_archive_half(extra.palette - 2, 0xffffu);
             glyph.extras.push_back(extra);

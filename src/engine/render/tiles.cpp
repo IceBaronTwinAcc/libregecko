@@ -492,7 +492,7 @@ extern "C" void draw_tiles_inner(const unsigned char *tileData, const gex::Level
                         if (asset && gex::archive_half(asset + 0x14) && !(gex::archive_word(asset + 8) & 0x80000000u)) {
                             boolean_1 = asset[0x16];
                             spriteHeight = (unsigned int)asset[0x17];
-                            const auto slot = static_cast<int16_t>(gex::archive_half(asset + 0x12));
+                            const auto slot = static_cast<int16_t>(gex::archive_half(gex::cache_tag(asset + 0x12)));
                             const auto cacheKey = static_cast<uint32_t>(gGraphicsRmTextureCacheEntries[slot].id);
                             const auto material = static_cast<uint16_t>(cacheKey);
                             const auto uv = static_cast<uint16_t>(cacheKey >> 16);

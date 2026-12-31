@@ -10,7 +10,7 @@ extern "C" {
 gex::ArchiveDirectory *gArchiveIdlDirectory = &idl_directory;
 char kStrArchiveStartupAssetsIdlGex000Idl[] = "IDL\\GEX000.IDL";
 char kStrArchiveStartupAssetsCDIOHaveDOpenFilesOnClos[] = "CDIO: have %d open Files on CloseFileSystem\n";
-unsigned char *gIDL;
+const unsigned char *gIDL;
 void *gGraphicsTxtStateFlag;
 int gGraphicsTxtCounter, gGraphicsTxtStateFlagSlot2;
 int *gObjectFloatingScoreTextMotionAnchor;
